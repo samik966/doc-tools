@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Regenerates the test fixtures. Needs python3, qpdf and LibreOffice (soffice).
+# All content is synthetic, so the files are license-free.
+set -euo pipefail
+cd "$(dirname "$0")"
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+
+# 1. text-2p.pdf: real-world-style PDF (embedded fonts) from LibreOffice.
+cat > "$tmp/text-2p.html" <<'HTML'
+<html><body>
+<h1>Fixture page one</h1><p>Plain paragraph with <b>bold</b> and <i>italic</i> text. Ünïcödé ✓</p>
+<p style="page-break-before: always">Fixture page two.</p>
+</body></html>
+HTML
+soffice --headless --convert-to pdf:writer_web_pdf_Export --outdir "$tmp" "$tmp/text-2p.html" >/dev/null
+cp "$tmp/text-2p.pdf" text-2p.pdf
+
+# 2. inherited-3p.pdf: Resources, MediaBox and Rotate only on the page-tree root.
+python3 - "$tmp/inherited-raw.pdf" <<'PY'
+import sys
+objs = [
+  b"<< /Type /Catalog /Pages 2 0 R >>",
+  b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 300 200] /Rotate 90 /Resources << /Font << /F1 6 0 R >> >> >>",
+]
+for n in range(3):
+  objs.append(b"<< /Type /Page /Parent 2 0 R /Contents %d 0 R >>" % (7 + n))
+objs.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+for n in range(3):
+  s = b"BT /F1 24 Tf 20 100 Td (Inherited page %d) Tj ET" % (n + 1)
+  objs.append(b"<< /Length %d >>\nstream\n" % len(s) + s + b"\nendstream")
+out = bytearray(b"%PDF-1.4\n"); offs = []
+for i, o in enumerate(objs, 1):
+  offs.append(len(out)); out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+x = len(out); out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+for o in offs: out += b"%010d 00000 n \n" % o
+out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, x)
+open(sys.argv[1], "wb").write(out)
+PY
+qpdf --object-streams=disable "$tmp/inherited-raw.pdf" inherited-3p.pdf
+
+# 3. xref-stream.pdf: object streams + cross-reference stream (PDF 1.5+).
+qpdf --object-streams=generate text-2p.pdf xref-stream.pdf
+
+# 4. broken-xref.pdf: valid objects, wrong startxref offset (needs repair).
+python3 - <<'PY'
+d = open("text-2p.pdf", "rb").read()
+i = d.rfind(b"startxref")
+open("broken-xref.pdf", "wb").write(d[:i] + b"startxref\n123\n%%EOF\n")
+PY
+
+# 5. Encrypted (AES-256): owner password only, and user + owner password.
+qpdf --encrypt "" owner-secret 256 -- text-2p.pdf encrypted-owner.pdf
+qpdf --encrypt user-secret owner-secret 256 -- text-2p.pdf encrypted-user.pdf
+
+ls -l *.pdf

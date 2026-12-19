@@ -1,0 +1,14 @@
+[package]
+name = "pdf-ops"
+version = "0.1.0"
+description = "PDF structure operations (merge, split, rotate, …). Pure Rust: no wasm, no I/O."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+hayro-syntax.workspace = true
+pdf-writer.workspace = true
+
+[lints]
+workspace = true

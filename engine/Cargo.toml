@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "wasm/*"]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+rust-version = "1.85"
+
+# Every dependency is recorded in docs/DEPENDENCIES.md (versions pinned, default features off).
+[workspace.dependencies]
+hayro-syntax = { version = "=0.10.0", default-features = false, features = ["std"] }
+pdf-writer = { version = "=0.16.0", default-features = false }
+wasm-bindgen = { version = "=0.2.130", default-features = false, features = ["std"] }
+pdf-ops = { path = "crates/pdf-ops" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+
+# Size-tuned: see docs/ARCHITECTURE.md (performance rules). Measure before changing.
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = false   # wasm-bindgen needs the target_features section; wasm-opt strips afterwards

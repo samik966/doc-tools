@@ -1,0 +1,15 @@
+# Test fixtures
+
+Small, synthetic, license-free files shared by the Rust tests (`engine/`) and the e2e tests (`web/e2e/`).
+Regenerate them all with `./generate.sh` (needs python3, qpdf, LibreOffice).
+
+| File | What it exercises |
+|---|---|
+| `text-2p.pdf` | Real-world style output (LibreOffice, embedded fonts), 2 pages |
+| `inherited-3p.pdf` | `Resources`, `MediaBox`, `Rotate` inherited from the page-tree root |
+| `xref-stream.pdf` | Object streams + cross-reference stream (PDF 1.5+) |
+| `broken-xref.pdf` | Wrong `startxref` offset; must be repaired on read |
+| `encrypted-owner.pdf` | AES-256, owner password only (opens without a password) |
+| `encrypted-user.pdf` | AES-256, user password `user-secret` (must be rejected with a clear error) |
+
+Keep new fixtures under 200 KB and add them to `generate.sh`.
