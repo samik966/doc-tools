@@ -4,7 +4,7 @@
 |---|---|---|
 | M0 | Engine/web scaffold, CI, Pages deploy, Merge PDF | Done |
 | M1 | Split, rotate, extract/delete pages, images → PDF, page numbers, watermark, lossless compression | Done |
-| M2 | Page rendering (thumbnails, PDF → image, visual page organizer), image conversion | In progress |
+| M2 | Page rendering (thumbnails, PDF → image, visual page organizer), image conversion | Done |
 | M3 | Unlock (password removal), protect (AES-256, permissions) | Planned |
 | UI | Design pass: visual system, motion, optimistic feedback, progress for long jobs | Planned |
 | M4 | DOCX → PDF with real text: style resolution, line breaking, pagination, font subsetting | Planned |
@@ -40,6 +40,6 @@
 
 ## Known limitations
 
-- Merge and split don't carry bookmarks or form fields across documents yet. Single-document operations keep them.
+- Merge, split and reordering pages don't carry bookmarks or form fields yet, since they refer to pages. Operations that keep every page in order keep them.
 - Text stamps (page numbers, watermark) use the standard Helvetica font, so characters outside Latin-1 aren't supported until M4 adds font embedding.
 - Legacy `.doc` (pre-2007 binary) isn't supported.

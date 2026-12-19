@@ -39,7 +39,7 @@ doc-tools/
 │     ├─ engines/<engine>/   client.ts (public API) · worker.ts · pkg/ (WASM engines; generated, git-ignored)
 │     ├─ platform/           worker RPC, files, errors; small format helpers used by
 │     │                      several tools or engines (page ranges, ZIP)
-│     └─ ui/                 ToolLayout, FilePicker, FileList, Choice, Field, ResultCard, useJob, …
+│     └─ ui/                 ToolLayout, FilePicker, FileList, Thumbnail, Choice, Field, ResultCard, useJob, …
 ├─ tests/fixtures/           sample files shared by Rust and web tests
 ├─ scripts/                  build-engine.sh, check-size.mjs
 └─ .github/workflows/        ci.yml (checks, then Pages deploy on main)

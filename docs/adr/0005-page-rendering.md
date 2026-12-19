@@ -29,4 +29,6 @@ hayro, as its own engine: `engine/crates/pdf-render` for the logic and `engine/w
 - Engines are built one cargo invocation each. Built together, Cargo unifies features across the workspace, and the PDF engine would link hayro-syntax's image decoders.
 - The render engine is compiled with WebAssembly SIMD (`engine/wasm/render/rustflags`): 1.27 MB gzip instead of 1.33 MB, and 20–37% faster per page. It needs Chrome 91, Firefox 89 or Safari 16.4; the PDF engine has no such requirement.
 - Rendering grows the worker's wasm memory to the largest page drawn, and wasm memory never shrinks. The render worker is terminated after a minute idle.
+- Thumbnails keep the document open in the worker and come back as transferred `ImageBitmap`s, drawn with a `bitmaprenderer` canvas: no encoding and no copy on the main thread. The client reopens the document if the worker was replaced.
+- Each render starts with an empty `RenderCache`: hayro ties the cache's lifetime to the parsed document, so sharing one across renders would need a self-referential struct. Fonts are parsed again per page; a shared cache is a later optimisation if profiling asks for it.
 - hayro is younger than pdf.js. New fixture classes (scanned JBIG2 and JPEG 2000 pages, CJK) are added as they come up.
