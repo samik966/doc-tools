@@ -54,6 +54,50 @@ pub fn rotate(data: Vec<u8>, turns: Vec<u8>) -> Result<Vec<u8>, JsError> {
     pdf_ops::rotate(&single(data), &turns).map_err(to_js)
 }
 
+/// Add page numbers. `template` holds `{n}` and `{total}`; `position` indexes
+/// `pdf_ops::Position::ALL`; `first_page` is 0-based. Sizes are in points.
+#[wasm_bindgen]
+pub fn page_numbers(
+    data: Vec<u8>,
+    template: &str,
+    position: u8,
+    start: u32,
+    first_page: u32,
+    size: f32,
+    margin: f32,
+) -> Result<Vec<u8>, JsError> {
+    let position = *pdf_ops::Position::ALL
+        .get(usize::from(position))
+        .ok_or_else(|| to_js(pdf_ops::Error::BadRequest))?;
+    let options = pdf_ops::PageNumbers {
+        template,
+        position,
+        start,
+        first_page: first_page as usize, // usize is 32 bits on wasm32
+        size,
+        margin,
+    };
+    pdf_ops::page_numbers(&single(data), &options).map_err(to_js)
+}
+
+/// Add a text watermark to every page. `size` 0 fits the text to each page.
+#[wasm_bindgen]
+pub fn watermark(
+    data: Vec<u8>,
+    text: &str,
+    size: f32,
+    opacity: f32,
+    diagonal: bool,
+) -> Result<Vec<u8>, JsError> {
+    let options = pdf_ops::Watermark {
+        text,
+        size: (size != 0.0).then_some(size),
+        opacity,
+        diagonal,
+    };
+    pdf_ops::watermark(&single(data), &options).map_err(to_js)
+}
+
 /// One file, without copying its bytes.
 fn single(data: Vec<u8>) -> Files {
     let len = data.len() as u32; // usize is 32 bits on wasm32

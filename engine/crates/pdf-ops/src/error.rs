@@ -18,6 +18,8 @@ pub enum Error {
     PageOutOfRange { page: usize, count: usize },
     /// Image number `index` (0-based) can't be read or embedded.
     InvalidImage { index: usize },
+    /// Stamp text has characters the standard fonts can't show.
+    UnsupportedText,
     /// The caller's arguments don't fit together (a bug, not a user mistake).
     BadRequest,
 }
@@ -33,6 +35,7 @@ impl Error {
             Self::NoPages => "no_pages",
             Self::PageOutOfRange { .. } => "page_out_of_range",
             Self::InvalidImage { .. } => "invalid_image",
+            Self::UnsupportedText => "unsupported_text",
             Self::BadRequest => "bad_request",
         }
     }
@@ -62,6 +65,10 @@ impl fmt::Display for Error {
                 f,
                 "Image {} can't be read. Try saving it as JPEG or PNG.",
                 index + 1
+            ),
+            Self::UnsupportedText => write!(
+                f,
+                "The text can only use Latin letters, digits and common symbols."
             ),
             Self::BadRequest => write!(f, "Something went wrong. Reload the page and try again."),
             Self::PageOutOfRange { page, count } => write!(

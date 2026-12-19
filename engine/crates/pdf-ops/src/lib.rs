@@ -21,6 +21,7 @@ mod input;
 mod merge;
 mod rotate;
 mod split;
+mod stamp;
 
 #[cfg(test)]
 mod test_util;
@@ -33,3 +34,4 @@ pub use input::{groups_from_flat, Files};
 pub use merge::merge;
 pub use rotate::rotate;
 pub use split::split;
+pub use stamp::{page_numbers, watermark, PageNumbers, Position, Watermark};
