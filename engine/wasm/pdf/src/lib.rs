@@ -5,6 +5,7 @@
 //! message is `"<code>: <message>"`, where `<code>` is `pdf_ops::Error::code()`.
 
 use pdf_ops::{Error, Files};
+use std::borrow::Cow;
 use wasm_bindgen::prelude::*;
 
 fn to_js(error: Error) -> JsError {
@@ -52,22 +53,29 @@ fn pack<T: AsRef<[u8]>>(parts: &[T]) -> Vec<u8> {
     out
 }
 
-/// Lossless compression, step 1: the rewritten document, then the data to
-/// deflate (see `pdf_ops::Repack::to_deflate`), packed by `pack`.
+/// Lossless compression, step 1, packed by `pack`: the rewritten document,
+/// the numbers of its re-encoded streams (little-endian `u32`s), then the
+/// data to deflate (see `pdf_ops::Repack::into_deflate`).
 #[wasm_bindgen]
 pub fn compress_prepare(data: Vec<u8>) -> Result<Vec<u8>, JsError> {
     let clean = pdf_ops::rewrite(&single(data)).map_err(to_js)?;
     let repack = pdf_ops::Repack::parse(&clean).map_err(to_js)?;
-    let mut parts = vec![std::borrow::Cow::Borrowed(clean.as_slice())];
-    parts.extend(repack.to_deflate());
+    let recoded: Vec<u8> = repack
+        .recoded()
+        .iter()
+        .flat_map(|id| id.to_le_bytes())
+        .collect();
+    let mut parts = vec![Cow::Borrowed(clean.as_slice()), Cow::Owned(recoded)];
+    parts.extend(repack.into_deflate());
     Ok(pack(&parts))
 }
 
-/// Lossless compression, step 2: `clean` from step 1 and its data deflated
-/// (zlib), back to back, with each one's length.
+/// Lossless compression, step 2: `clean` and `recoded` from step 1, and its
+/// data deflated (zlib), back to back, with each one's length.
 #[wasm_bindgen]
 pub fn compress_finish(
     clean: &[u8],
+    recoded: Vec<u32>,
     deflated: &[u8],
     lengths: Vec<u32>,
 ) -> Result<Vec<u8>, JsError> {
@@ -83,7 +91,7 @@ pub fn compress_finish(
     if !rest.is_empty() {
         return Err(to_js(pdf_ops::Error::BadRequest));
     }
-    let repack = pdf_ops::Repack::parse(clean).map_err(to_js)?;
+    let repack = pdf_ops::Repack::parse_planned(clean, &recoded).map_err(to_js)?;
     repack.assemble(&parts).map_err(to_js)
 }
 

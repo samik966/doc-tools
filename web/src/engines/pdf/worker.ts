@@ -152,15 +152,18 @@ const api = {
     const input = new Uint8Array(file);
     // The engine rewrites the file and lists what to deflate; the browser's
     // native zlib deflates it; the engine assembles the result.
-    const [clean, ...parts] = unpack(wasm.compress_prepare(input));
-    if (!clean)
+    const [clean, recoded, ...parts] = unpack(wasm.compress_prepare(input));
+    if (!clean || !recoded)
       throw new EngineError('bad_request', 'Something went wrong. Reload the page and try again.');
     const deflated: Uint8Array[] = [];
     for (let i = 0; i < parts.length; i += DEFLATE_BATCH) {
       deflated.push(...(await Promise.all(parts.slice(i, i + DEFLATE_BATCH).map(deflate))));
     }
     const { data, lengths } = concat(deflated);
-    const out = wasm.compress_finish(clean, data, lengths);
+    deflated.length = 0;
+    // Copied: the packed buffer gives no 4-byte alignment.
+    const ids = new Uint32Array(recoded.slice().buffer);
+    const out = wasm.compress_finish(clean, ids, data, lengths);
     const smaller = out.byteLength < input.byteLength;
     return { data: smaller ? out : input, before: input.byteLength, smaller };
   },

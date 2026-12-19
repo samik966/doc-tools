@@ -88,6 +88,7 @@ name = "pdf-ops"
 version = "0.1.0"
 dependencies = [
  "hayro-syntax",
+ "miniz_oxide",
  "pdf-writer",
 ]
 
