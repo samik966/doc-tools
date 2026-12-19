@@ -1,0 +1,57 @@
+.header {
+  background: var(--band);
+  color: #fff;
+}
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+  padding-block: 14px;
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: #fff;
+  text-decoration: none;
+  font-weight: 800;
+  font-size: 19px;
+  min-height: 44px;
+}
+.privacy {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  opacity: 0.92;
+}
+.dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #3ddc84;
+  box-shadow: 0 0 0 3px #3ddc8433;
+}
+.hero {
+  padding-block: 24px 40px;
+}
+.headline {
+  font-size: clamp(32px, 5vw, 52px);
+  line-height: 1.05;
+  margin: 0;
+  max-width: 16em;
+}
+.lead {
+  font-size: 17px;
+  max-width: 36em;
+  margin: 14px 0 0;
+  opacity: 0.92;
+}
+.footer {
+  border-top: 1px solid var(--line);
+  padding-block: 20px 40px;
+  color: var(--muted);
+  font-size: 14px;
+}

@@ -1,0 +1,31 @@
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+.panel {
+  display: grid;
+  gap: 14px;
+  padding: 20px;
+  border-radius: calc(var(--radius) * 1.5);
+  background: var(--surface);
+  position: sticky;
+  top: 16px;
+}
+.summary {
+  margin: 0;
+}
+.note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+@media (max-width: 760px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .panel {
+    position: static;
+  }
+}

@@ -1,0 +1,36 @@
+import { formatBytes, saveFile } from '@/platform/files';
+import { Button } from './Button';
+import styles from './ResultCard.module.css';
+
+interface Props {
+  name: string;
+  data: Uint8Array;
+  mime: string;
+  /** Processing time, shown to make the "done on your device" speed visible. */
+  ms?: number;
+  details?: string;
+}
+
+export function ResultCard({ name, data, mime, ms, details }: Props) {
+  const meta = [
+    formatBytes(data.byteLength),
+    details,
+    ms !== undefined && `done in ${Math.round(ms)} ms`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  return (
+    <section className={styles.card} aria-label="Result">
+      <div className={styles.text}>
+        <strong className={styles.name}>{name}</strong>
+        <span className={styles.meta}>{meta}</span>
+      </div>
+      <Button
+        variant="secondary"
+        onClick={() => saveFile(new Blob([data as Uint8Array<ArrayBuffer>], { type: mime }), name)}
+      >
+        Download
+      </Button>
+    </section>
+  );
+}

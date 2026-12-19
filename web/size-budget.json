@@ -1,0 +1,8 @@
+{
+  "$comment": "Gzip byte budgets, enforced by scripts/check-size.mjs. Raising one needs a reason in the commit message.",
+  "initialJs": 80000,
+  "initialCss": 8000,
+  "lazyChunk": 20000,
+  "worker": 10000,
+  "wasm": 150000
+}

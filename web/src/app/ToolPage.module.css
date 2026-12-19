@@ -1,0 +1,24 @@
+.page {
+  padding-block: 16px 64px;
+}
+.back {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--brand);
+  text-decoration: none;
+  font-weight: 600;
+}
+.back:hover {
+  text-decoration: underline;
+}
+.title {
+  font-size: clamp(30px, 4vw, 44px);
+  line-height: 1.08;
+  margin: 4px 0 8px;
+}
+.summary {
+  color: var(--muted);
+  margin: 0 0 24px;
+  max-width: 46em;
+}

@@ -1,0 +1,22 @@
+/* Design tokens. Components use these via CSS Modules; no hard-coded colours there. */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#ffffff, #0f1217);
+  --surface: light-dark(#f4f6f9, #171b22);
+  --ink: light-dark(#10131a, #e9ecf2);
+  --muted: light-dark(#59606e, #9aa2b2);
+  --line: light-dark(#e3e6ec, #262c36);
+  --line-strong: light-dark(#c9ced8, #3a4250);
+  --band: light-dark(#0b4f8a, #0a1a2c);
+  --brand: light-dark(#0b4f8a, #6fb2ff);
+  --on-brand: light-dark(#ffffff, #0a1a2c);
+  --brand-soft: light-dark(#e8f0fa, #132238);
+  --accent: light-dark(#c1121f, #e5484d);
+  --accent-strong: light-dark(#a00f1a, #f2555a);
+  --on-accent: #ffffff;
+  --danger-soft: light-dark(#fde8ea, #3a1418);
+  --danger-ink: light-dark(#8a0d17, #ffb3b8);
+  --success-soft: light-dark(#e6f4ea, #13301d);
+  --radius: 10px;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}

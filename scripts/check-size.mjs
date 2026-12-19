@@ -1,0 +1,47 @@
+// Fails when a built file exceeds its gzip budget (web/size-budget.json).
+// Initial = what the home page downloads; lazy = tool chunks; plus workers and wasm.
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
+
+const web = join(import.meta.dirname, '..', 'web');
+const dist = join(web, 'dist');
+const budget = JSON.parse(readFileSync(join(web, 'size-budget.json'), 'utf8'));
+const manifest = JSON.parse(readFileSync(join(dist, '.vite', 'manifest.json'), 'utf8'));
+const gz = (file) => gzipSync(readFileSync(join(dist, file)), { level: 9 }).length;
+
+// Walk static imports from the entry: everything reached is downloaded up front.
+const initial = new Set();
+const visit = (key) => {
+  const chunk = manifest[key];
+  if (!chunk || initial.has(chunk.file)) return;
+  initial.add(chunk.file);
+  for (const css of chunk.css ?? []) initial.add(css);
+  for (const dep of chunk.imports ?? []) visit(dep);
+};
+for (const [key, chunk] of Object.entries(manifest)) if (chunk.isEntry) visit(key);
+
+const rows = [];
+const check = (label, files, limit) => {
+  const size = files.reduce((sum, f) => sum + gz(f), 0);
+  rows.push({ label, size, limit, ok: size <= limit });
+};
+
+const assets = readdirSync(join(dist, 'assets')).map((f) => `assets/${f}`);
+const initialFiles = [...initial];
+check('initial JS', initialFiles.filter((f) => f.endsWith('.js')), budget.initialJs);
+check('initial CSS', initialFiles.filter((f) => f.endsWith('.css')), budget.initialCss);
+for (const f of assets) {
+  if (initial.has(f)) continue;
+  if (f.endsWith('.wasm')) check(f, [f], budget.wasm);
+  else if (/\/worker-[^/]+\.js$/.test(f)) check(f, [f], budget.worker);
+  else if (f.endsWith('.js') || f.endsWith('.css')) check(f, [f], budget.lazyChunk);
+}
+
+const kb = (n) => `${(n / 1024).toFixed(1)} KB`.padStart(9);
+for (const r of rows) console.log(`${r.ok ? '✓' : '✗'} ${kb(r.size)} / ${kb(r.limit)}  ${r.label}`);
+const failed = rows.filter((r) => !r.ok);
+if (failed.length) {
+  console.error(`\n${failed.length} file(s) over budget.`);
+  process.exit(1);
+}

@@ -1,0 +1,75 @@
+import { useState } from 'react';
+import { merge } from '@/engines/pdf/client';
+import { isPdf } from '@/platform/files';
+import {
+  Button,
+  type FileItem,
+  FileList,
+  FilePicker,
+  ResultCard,
+  Status,
+  toFileItems,
+  useJob,
+} from '@/ui';
+import styles from './Tool.module.css';
+
+export default function MergePdf() {
+  const [items, setItems] = useState<FileItem[]>([]);
+  const [skipped, setSkipped] = useState(0);
+  const job = useJob<Uint8Array>();
+
+  const update = (next: FileItem[]) => {
+    setItems(next);
+    job.reset();
+  };
+  const add = (files: File[]) => {
+    const pdfs = files.filter(isPdf);
+    setSkipped(files.length - pdfs.length);
+    update([...items, ...toFileItems(pdfs)]);
+  };
+  const run = () =>
+    job.run(async () => merge(await Promise.all(items.map((item) => item.file.arrayBuffer()))));
+
+  const { state } = job;
+  return (
+    <div className={styles.layout}>
+      <div>
+        <FilePicker
+          accept=".pdf,application/pdf"
+          multiple
+          label="Choose PDF files"
+          hint="or drop them here · they stay on this device"
+          onFiles={add}
+        />
+        {skipped > 0 && (
+          <Status tone="info">
+            Skipped {skipped} file{skipped > 1 ? 's' : ''} that {skipped > 1 ? "aren't" : "isn't"} a
+            PDF.
+          </Status>
+        )}
+        <FileList items={items} onChange={update} reorderable />
+      </div>
+
+      <aside className={styles.panel}>
+        <p className={styles.summary}>
+          {items.length < 2
+            ? 'Add at least two PDFs. Drag or use the arrows to set the order.'
+            : `${items.length} files will be merged in the order shown.`}
+        </p>
+        <Button
+          variant="primary"
+          disabled={items.length < 2 || state.status === 'running'}
+          onClick={run}
+        >
+          Merge PDFs
+        </Button>
+        {state.status === 'running' && <Status tone="working">Merging…</Status>}
+        {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
+        {state.status === 'done' && (
+          <ResultCard name="merged.pdf" data={state.result} mime="application/pdf" ms={state.ms} />
+        )}
+        <p className={styles.note}>Bookmarks and form fields aren't carried over yet.</p>
+      </aside>
+    </div>
+  );
+}

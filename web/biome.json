@@ -1,0 +1,105 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "files": {
+    "includes": ["**", "!src/engines/*/pkg", "!dist", "!test-results", "!playwright-report"]
+  },
+  "formatter": { "indentStyle": "space", "indentWidth": 2, "lineWidth": 100 },
+  "javascript": { "formatter": { "quoteStyle": "single" } },
+  "linter": {
+    "rules": {
+      "preset": "recommended",
+      "suspicious": { "noExplicitAny": "error" },
+      "style": { "noNonNullAssertion": "error" }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["src/features/*/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["../**"],
+                    "message": "A feature must not reach outside its folder. Use @/ui, @/engines/<name>/client or @/platform."
+                  },
+                  {
+                    "group": ["@/features/**", "!@/features/types", "@/app/**"],
+                    "message": "Features must not import other features or the app shell (only the shared @/features/types contract)."
+                  },
+                  {
+                    "group": ["@/engines/*/worker", "@/engines/*/pkg/**"],
+                    "message": "Use the engine's client, not its internals."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/ui/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["@/features/**", "@/engines/**", "@/app/**", "../**"],
+                    "message": "ui/ is generic: it may only use @/ui and @/platform."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/engines/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["@/features/**", "@/ui/**", "@/app/**", "../**"],
+                    "message": "Engines may only use @/platform and their own files."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/platform/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["@/**", "../**"],
+                    "message": "platform/ is the bottom layer: no imports from the rest of src."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}
