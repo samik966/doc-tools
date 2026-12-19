@@ -7,7 +7,7 @@ Everything runs in the browser. Files never leave the device.
 │  app/  shell, router, home         ui/  generic components     │
 │  features/<tool>/  one folder per tool, discovered automatically│
 │        │ calls                                                  │
-│  engines/<engine>/  typed client → Web Worker → WASM module     │
+│  engines/<engine>/  typed client → Web Worker (→ WASM module)   │
 │  platform/  browser adapters and format helpers (RPC, zip, …)   │
 └────────────────────────────────┬───────────────────────────────┘
                                  │ loads lazily (per engine)
@@ -36,7 +36,7 @@ doc-tools/
 │  └─ src/
 │     ├─ app/                shell: App, router, Home, ToolPage, global styles
 │     ├─ features/<tool-id>/ manifest.ts · Tool.tsx · (optional) run.ts, *.test.ts
-│     ├─ engines/<engine>/   client.ts (public API) · worker.ts · pkg/ (generated, git-ignored)
+│     ├─ engines/<engine>/   client.ts (public API) · worker.ts · pkg/ (WASM engines; generated, git-ignored)
 │     ├─ platform/           worker RPC, files, errors; small format helpers used by
 │     │                      several tools or engines (page ranges, ZIP)
 │     └─ ui/                 ToolLayout, FilePicker, FileList, Choice, Field, ResultCard, useJob, …
@@ -89,6 +89,8 @@ export const manifest: ToolManifest = {
   3. A `wasm.<name>` budget in `web/size-budget.json`. `build-engine.sh` builds each engine in its own cargo invocation, with extra rustc flags from `wasm/<name>/rustflags` if present, and names its module `pkg/<name>.js`.
   4. CI's clippy and test steps for the new crates, also one engine at a time.
   5. Notices for bundled third-party data in `web/public/third-party-notices.txt`.
+
+  An engine built only on browser APIs (`image`, ADR 0006) is just a worker and a client: no crate, no WASM budget.
 
   Engines never import each other or share state.
 
