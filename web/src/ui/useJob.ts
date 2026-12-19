@@ -29,7 +29,8 @@ export function useJob<T>() {
 
   const reset = useCallback(() => {
     runId.current++;
-    setState({ status: 'idle' });
+    // Keep the same object when already idle, so callers can reset freely.
+    setState((s) => (s.status === 'idle' ? s : { status: 'idle' }));
   }, []);
 
   return { state, run, reset };

@@ -63,6 +63,14 @@ export interface WatermarkOptions {
   diagonal: boolean;
 }
 
+/** One page of an organized document. */
+export interface OrganizedPage {
+  /** 0-based index in the source. */
+  index: number;
+  /** Extra clockwise quarter turns, 0–3. */
+  turns: number;
+}
+
 /** Page size for images → PDF, in points. No paper: each page fits its image. */
 export interface PageLayout {
   paper?: readonly [width: number, height: number];
@@ -171,6 +179,15 @@ const api = {
   async rotate(file: ArrayBuffer, turns: number[]): Promise<Uint8Array> {
     await load();
     return wasm.rotate(new Uint8Array(file), Uint8Array.from(turns));
+  },
+
+  async organize(file: ArrayBuffer, pages: OrganizedPage[]): Promise<Uint8Array> {
+    await load();
+    return wasm.organize(
+      new Uint8Array(file),
+      Uint32Array.from(pages, (p) => p.index),
+      Uint8Array.from(pages, (p) => p.turns),
+    );
   },
 
   async pageNumbers(file: ArrayBuffer, o: PageNumberOptions): Promise<Uint8Array> {

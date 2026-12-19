@@ -41,30 +41,44 @@ export interface ImagesResult {
   mime: string;
 }
 
-/** Encode opaque RGBA pixels. Frees the bitmap. */
-async function encode(bitmap: Bitmap, format: ImageFormat, quality?: number): Promise<Blob> {
+const tooLarge = () =>
+  new EngineError(
+    'too_large',
+    'The image is too large for this browser. Choose a lower resolution.',
+  );
+
+/** Size failures when saving images are fixed by a lower resolution: say so. */
+const withHint = (error: unknown) =>
+  error instanceof EngineError && error.code !== 'too_large' ? error : tooLarge();
+
+/** Copy opaque RGBA pixels onto a canvas. Frees the bitmap. */
+function toCanvas(bitmap: Bitmap): OffscreenCanvas {
   const { width, height } = bitmap;
   try {
-    let target: ReturnType<typeof canvas2d>;
-    try {
-      target = canvas2d(width, height);
-      // A view into wasm memory, not a copy: putImageData copies it out
-      // before any other wasm call can move or reuse it.
-      const pixels = new Uint8ClampedArray(memory().buffer, bitmap.ptr(), bitmap.len());
-      target.context.putImageData(new ImageData(pixels, width, height), 0, 0);
-    } finally {
-      bitmap.free();
-    }
-    return await encodeCanvas(target.canvas, format, quality);
-  } catch (error) {
-    // Here the fix is in the user's hands: a lower resolution.
-    if (error instanceof EngineError && error.code !== 'too_large') throw error;
-    throw new EngineError(
-      'too_large',
-      'The image is too large for this browser. Choose a lower resolution.',
-    );
+    const { canvas, context } = canvas2d(width, height);
+    // A view into wasm memory, not a copy: putImageData copies it out
+    // before any other wasm call can move or reuse it.
+    const pixels = new Uint8ClampedArray(memory().buffer, bitmap.ptr(), bitmap.len());
+    context.putImageData(new ImageData(pixels, width, height), 0, 0);
+    return canvas;
+  } finally {
+    bitmap.free();
   }
 }
+
+async function encode(bitmap: Bitmap, format: ImageFormat, quality?: number): Promise<Blob> {
+  try {
+    return await encodeCanvas(toCanvas(bitmap), format, quality);
+  } catch (error) {
+    throw withHint(error);
+  }
+}
+
+/** Documents kept open for thumbnails, by the client's id. */
+const open = new Map<number, { doc: Document; sizes: Float32Array }>();
+
+/** Widest thumbnail served, in pixels. */
+const MAX_THUMBNAIL = 1024;
 
 /** Each toImages call takes a number; an older call stops at its next page. */
 let latestJob = 0;
@@ -79,6 +93,36 @@ const api = {
     } finally {
       doc.free();
     }
+  },
+
+  /**
+   * Open a document for thumbnails, replacing any open under `id`. The file
+   * arrives by reference and is read here. Returns the page sizes, as `pageSizes`.
+   */
+  async open(id: number, file: Blob): Promise<Float32Array> {
+    await load();
+    const doc = new Document(new Uint8Array(await file.arrayBuffer()));
+    const sizes = doc.page_sizes();
+    open.get(id)?.doc.free();
+    open.set(id, { doc, sizes });
+    return sizes;
+  },
+
+  /** Render page `page` of an open document, `width` pixels wide. */
+  async thumbnail(id: number, page: number, width: number): Promise<ImageBitmap> {
+    const entry = open.get(id);
+    if (!entry) throw new EngineError('not_open', 'The document is no longer open.');
+    const points = Number.isInteger(page) && page >= 0 ? entry.sizes[2 * page] : undefined;
+    if (!(points && points > 0) || !(width >= 1 && width <= MAX_THUMBNAIL)) {
+      throw new EngineError('bad_request', 'Something went wrong. Reload the page and try again.');
+    }
+    return toCanvas(entry.doc.render(page, width / points)).transferToImageBitmap();
+  },
+
+  /** Close a document opened with `open`. */
+  async close(id: number): Promise<void> {
+    open.get(id)?.doc.free();
+    open.delete(id);
   },
 
   /** Render pages to images, one page at a time to bound memory. */

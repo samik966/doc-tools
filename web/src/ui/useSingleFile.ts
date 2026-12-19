@@ -6,7 +6,7 @@ interface Options<T> {
   /** Whether a picked file is the right kind. */
   accept: (file: File) => boolean;
   /** Read what the tool needs to know about the file, e.g. its page count. */
-  inspect: (data: ArrayBuffer) => Promise<T>;
+  inspect?: (data: ArrayBuffer) => Promise<T>;
   /** Called whenever the file changes, e.g. to clear a stale result. */
   onChange?: () => void;
 }
@@ -24,7 +24,8 @@ export function useSingleFile<T>({ accept, inspect, onChange }: Options<T>) {
     if (!accept(picked)) return;
     setItems(toFileItems([picked]));
     onChange?.();
-    info.run(async () => inspect(await picked.arrayBuffer()));
+    if (inspect) info.run(async () => inspect(await picked.arrayBuffer()));
+    else info.reset();
   };
   const clear = (next: FileItem[]) => {
     setItems(next);

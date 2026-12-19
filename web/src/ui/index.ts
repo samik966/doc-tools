@@ -6,6 +6,7 @@ export { type FileItem, FileList, toFileItems } from './FileList';
 export { FilePicker } from './FilePicker';
 export { ResultCard } from './ResultCard';
 export { Status } from './Status';
+export { Thumbnail } from './Thumbnail';
 export { ToolLayout } from './ToolLayout';
 export { type JobState, useJob } from './useJob';
 export { useSingleFile } from './useSingleFile';

@@ -10,6 +10,7 @@ Private PDF tools that run **entirely in your browser**. Files are processed on 
 | Split PDF | ✅ |
 | Rotate PDF | ✅ |
 | Extract or delete pages | ✅ |
+| Organize pages visually (reorder, turn, remove) | ✅ |
 | Images → PDF (JPG, PNG and any format the browser decodes) | ✅ |
 | Page numbers | ✅ |
 | Watermark | ✅ |
