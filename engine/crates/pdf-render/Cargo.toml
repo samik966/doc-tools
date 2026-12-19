@@ -1,0 +1,13 @@
+[package]
+name = "pdf-render"
+version = "0.1.0"
+description = "PDF page rendering to RGBA pixels (hayro). Pure Rust: no wasm, no I/O."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+hayro.workspace = true
+
+[lints]
+workspace = true

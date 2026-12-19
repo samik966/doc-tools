@@ -48,7 +48,7 @@ cd web && npm run check && npm run build && npm run size && npm run e2e
 
 Merge by squash, with the PR title as a Conventional Commit subject.
 
-**Size budgets.** `web/size-budget.json` is enforced in CI. If a change raises a budget, the commit message says why.
+**Size budgets.** `web/size-budget.json` is enforced in CI, with one wasm budget per engine. If a change raises a budget, the commit message says why.
 
 **Dependencies.** Prefer platform APIs and small in-house code. Any new dependency needs:
 - a comparison against at least two alternatives;

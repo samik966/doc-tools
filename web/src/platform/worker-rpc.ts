@@ -7,6 +7,10 @@
  * - Uint8Array results, and Uint8Arrays directly inside a result object, are
  *   transferred back automatically.
  * - Errors arrive as `EngineError` with a stable `code` and a user-facing message.
+ * - A WebAssembly trap (a panic in the engine) leaves its instance unusable:
+ *   the worker is replaced before the next call.
+ * - With `idleMs`, a worker with no call in flight is terminated after that
+ *   long: a WebAssembly memory never shrinks, so this returns it to the system.
  */
 import { EngineError } from './errors';
 
@@ -21,7 +25,7 @@ interface Request {
 
 type Response =
   | { id: number; ok: true; value: unknown }
-  | { id: number; ok: false; code: string; message: string };
+  | { id: number; ok: false; code: string; message: string; fatal: boolean };
 
 /** Worker side. Call once at the top of the worker module. */
 export function exposeWorker(api: WorkerApi): void {
@@ -35,7 +39,14 @@ export function exposeWorker(api: WorkerApi): void {
       self.postMessage({ id, ok: true, value } satisfies Response, { transfer });
     } catch (error) {
       const e = EngineError.from(error);
-      self.postMessage({ id, ok: false, code: e.code, message: e.message } satisfies Response);
+      const fatal = error instanceof WebAssembly.RuntimeError;
+      self.postMessage({
+        id,
+        ok: false,
+        code: e.code,
+        message: e.message,
+        fatal,
+      } satisfies Response);
     }
   };
 }
@@ -60,11 +71,40 @@ export interface WorkerClient<T extends WorkerApi> {
   ): Promise<Awaited<ReturnType<T[K]>>>;
 }
 
+export interface WorkerClientOptions {
+  /** Terminate the worker after this many milliseconds without a call in flight. */
+  idleMs?: number;
+}
+
 /** Main-thread side. Creates the worker lazily on the first call. */
-export function createWorkerClient<T extends WorkerApi>(spawn: () => Worker): WorkerClient<T> {
+export function createWorkerClient<T extends WorkerApi>(
+  spawn: () => Worker,
+  { idleMs }: WorkerClientOptions = {},
+): WorkerClient<T> {
   let worker: Worker | undefined;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let nextId = 0;
   const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+
+  /** Fail every pending call and start a fresh worker on the next one. */
+  const discard = (w: Worker) => {
+    for (const entry of pending.values()) {
+      entry.reject(
+        new EngineError('worker_crashed', 'The engine stopped unexpectedly. Please try again.'),
+      );
+    }
+    pending.clear();
+    w.terminate();
+    if (worker === w) worker = undefined;
+  };
+
+  /** Arm the idle timer once the last pending call settles. */
+  const settled = (w: Worker) => {
+    if (idleMs === undefined || pending.size > 0) return;
+    idleTimer = setTimeout(() => {
+      if (worker === w && pending.size === 0) discard(w);
+    }, idleMs);
+  };
 
   const start = (): Worker => {
     const w = spawn();
@@ -75,23 +115,19 @@ export function createWorkerClient<T extends WorkerApi>(spawn: () => Worker): Wo
       pending.delete(res.id);
       if (res.ok) entry.resolve(res.value);
       else entry.reject(new EngineError(res.code, res.message));
+      if (!res.ok && res.fatal) discard(w);
+      else settled(w);
     };
     w.onerror = (event) => {
       event.preventDefault();
-      for (const entry of pending.values()) {
-        entry.reject(
-          new EngineError('worker_crashed', 'The engine stopped unexpectedly. Please try again.'),
-        );
-      }
-      pending.clear();
-      w.terminate();
-      worker = undefined; // a fresh worker is started on the next call
+      discard(w);
     };
     return w;
   };
 
   return {
     call(method, args, transfer = []) {
+      clearTimeout(idleTimer);
       worker ??= start();
       const id = nextId++;
       const w = worker;

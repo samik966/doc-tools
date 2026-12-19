@@ -71,7 +71,7 @@
               "options": {
                 "patterns": [
                   {
-                    "group": ["@/features/**", "@/ui/**", "@/app/**", "../**"],
+                    "group": ["@/features/**", "@/ui/**", "@/app/**", "@/engines/**", "../**"],
                     "message": "Engines may only use @/platform and their own files."
                   }
                 ]

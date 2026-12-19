@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { crc32, zip } from './zip';
+import { crc32, zip, zipBlobs } from './zip';
 
 const text = (s: string) => new TextEncoder().encode(s);
 
@@ -43,5 +43,19 @@ describe('zip', () => {
   it('refuses more entries than a ZIP can index', () => {
     const entries = Array.from({ length: 0x10000 }, () => ({ name: 'a', data: new Uint8Array() }));
     expect(() => zip(entries)).toThrow('more than 65,535 files');
+  });
+
+  it('builds the same archive from Blobs', async () => {
+    const date = new Date(2026, 0, 2, 3, 4, 6);
+    const entries = [
+      { name: 'a.png', data: text('hello') },
+      { name: 'b.png', data: text('world!') },
+    ];
+    const blob = await zipBlobs(
+      entries.map((e) => ({ name: e.name, data: new Blob([e.data]) })),
+      date,
+    );
+    expect(blob.type).toBe('application/zip');
+    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(zip(entries, date));
   });
 });

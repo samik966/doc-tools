@@ -13,8 +13,11 @@ hayro-syntax = { version = "=0.10.0", default-features = false, features = ["std
 pdf-writer = { version = "=0.16.0", default-features = false }
 # Inflate only, and the same version hayro-syntax already links.
 miniz_oxide = { version = "=0.8.9", default-features = false, features = ["with-alloc"] }
+# Renderer: standard 14 fonts embedded, CJK CMaps not (ADR 0005).
+hayro = { version = "=0.10.0", default-features = false, features = ["embed-fonts"] }
 wasm-bindgen = { version = "=0.2.130", default-features = false, features = ["std"] }
 pdf-ops = { path = "crates/pdf-ops" }
+pdf-render = { path = "crates/pdf-render" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -4,7 +4,8 @@ import styles from './ResultCard.module.css';
 
 interface Props {
   name: string;
-  data: Uint8Array;
+  /** A Blob is downloaded as is, without a copy. */
+  data: Uint8Array | Blob;
   mime: string;
   /** Processing time, shown to make the "done on your device" speed visible. */
   ms?: number;
@@ -13,7 +14,7 @@ interface Props {
 
 export function ResultCard({ name, data, mime, ms, details }: Props) {
   const meta = [
-    formatBytes(data.byteLength),
+    formatBytes(data instanceof Blob ? data.size : data.byteLength),
     details,
     ms !== undefined && `done in ${Math.round(ms)} ms`,
   ]
@@ -27,7 +28,14 @@ export function ResultCard({ name, data, mime, ms, details }: Props) {
       </div>
       <Button
         variant="secondary"
-        onClick={() => saveFile(new Blob([data as Uint8Array<ArrayBuffer>], { type: mime }), name)}
+        onClick={() =>
+          saveFile(
+            new Blob([data instanceof Blob ? data : (data as Uint8Array<ArrayBuffer>)], {
+              type: mime,
+            }),
+            name,
+          )
+        }
       >
         Download
       </Button>

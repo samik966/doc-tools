@@ -10,6 +10,12 @@ export interface ZipEntry {
   data: Uint8Array;
 }
 
+/** An entry whose data stays in a Blob (e.g. from `convertToBlob`). */
+export interface BlobZipEntry {
+  name: string;
+  data: Blob;
+}
+
 const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
   let c = n;
   for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
@@ -19,7 +25,10 @@ const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
 /** CRC-32 (IEEE 802.3), as ZIP requires. */
 export function crc32(data: Uint8Array): number {
   let crc = 0xffffffff;
-  for (const byte of data) crc = (CRC_TABLE[(crc ^ byte) & 0xff] as number) ^ (crc >>> 8);
+  // Indexed: several times faster than for…of on large buffers.
+  for (let i = 0; i < data.length; i++) {
+    crc = (CRC_TABLE[(crc ^ (data[i] as number)) & 0xff] as number) ^ (crc >>> 8);
+  }
   return (crc ^ 0xffffffff) >>> 0;
 }
 
@@ -32,16 +41,21 @@ function dosDateTime(date: Date): [time: number, day: number] {
   ];
 }
 
-/** Build a ZIP archive. Names are stored as UTF-8. */
-export function zip(entries: ZipEntry[], date = new Date()): Uint8Array {
+interface Member {
+  name: string;
+  size: number;
+  crc: number;
+}
+
+/**
+ * Each member's local header, and the central directory with the end
+ * record, for members laid out as header, data, header, data, …
+ */
+function layout(members: Member[], date: Date): { headers: Uint8Array[]; central: Uint8Array } {
   const encoder = new TextEncoder();
   const [time, day] = dosDateTime(date);
-  const files = entries.map((e) => ({
-    ...e,
-    nameBytes: encoder.encode(e.name),
-    crc: crc32(e.data),
-  }));
-  const localSize = files.reduce((n, f) => n + 30 + f.nameBytes.length + f.data.length, 0);
+  const files = members.map((m) => ({ ...m, nameBytes: encoder.encode(m.name) }));
+  const localSize = files.reduce((n, f) => n + 30 + f.nameBytes.length + f.size, 0);
   const centralSize = files.reduce((n, f) => n + 46 + f.nameBytes.length, 0);
   if (files.length > 0xffff) {
     throw new EngineError(
@@ -55,63 +69,110 @@ export function zip(entries: ZipEntry[], date = new Date()): Uint8Array {
       'The files add up to more than 4 GB, the most a ZIP file can hold.',
     );
   }
-  const out = new Uint8Array(localSize + centralSize + 22);
-  const view = new DataView(out.buffer);
-  let pos = 0;
-  const u16 = (v: number) => {
-    view.setUint16(pos, v, true);
-    pos += 2;
-  };
-  const u32 = (v: number) => {
-    view.setUint32(pos, v, true);
-    pos += 4;
-  };
-  const bytes = (b: Uint8Array) => {
-    out.set(b, pos);
-    pos += b.length;
+  const writer = (length: number) => {
+    const out = new Uint8Array(length);
+    const view = new DataView(out.buffer);
+    let pos = 0;
+    return {
+      out,
+      u16(v: number) {
+        view.setUint16(pos, v, true);
+        pos += 2;
+      },
+      u32(v: number) {
+        view.setUint32(pos, v, true);
+        pos += 4;
+      },
+      bytes(b: Uint8Array) {
+        out.set(b, pos);
+        pos += b.length;
+      },
+    };
   };
   // version needed 2.0, flag bit 11 = UTF-8 names, method 0 = stored
-  const common = (f: (typeof files)[number]) => {
-    u16(20);
-    u16(0x0800);
-    u16(0);
-    u16(time);
-    u16(day);
-    u32(f.crc);
-    u32(f.data.length);
-    u32(f.data.length);
-    u16(f.nameBytes.length);
-    u16(0);
+  const common = (w: ReturnType<typeof writer>, f: (typeof files)[number]) => {
+    w.u16(20);
+    w.u16(0x0800);
+    w.u16(0);
+    w.u16(time);
+    w.u16(day);
+    w.u32(f.crc);
+    w.u32(f.size);
+    w.u32(f.size);
+    w.u16(f.nameBytes.length);
+    w.u16(0);
   };
 
   const offsets: number[] = [];
-  for (const f of files) {
-    offsets.push(pos);
-    u32(0x04034b50);
-    common(f);
-    bytes(f.nameBytes);
-    bytes(f.data);
-  }
-  const centralStart = pos;
-  files.forEach((f, i) => {
-    u32(0x02014b50);
-    u16(20); // version made by
-    common(f);
-    u16(0); // comment length
-    u16(0); // disk number
-    u16(0); // internal attributes
-    u32(0); // external attributes
-    u32(offsets[i] as number);
-    bytes(f.nameBytes);
+  let offset = 0;
+  const headers = files.map((f) => {
+    const w = writer(30 + f.nameBytes.length);
+    w.u32(0x04034b50);
+    common(w, f);
+    w.bytes(f.nameBytes);
+    offsets.push(offset);
+    offset += w.out.length + f.size;
+    return w.out;
   });
-  const centralLength = pos - centralStart;
-  u32(0x06054b50);
-  u16(0);
-  u16(0);
-  u16(files.length);
-  u16(files.length);
-  u32(centralLength);
-  u32(centralStart);
-  u16(0);
+  const w = writer(centralSize + 22);
+  files.forEach((f, i) => {
+    w.u32(0x02014b50);
+    w.u16(20); // version made by
+    common(w, f);
+    w.u16(0); // comment length
+    w.u16(0); // disk number
+    w.u16(0); // internal attributes
+    w.u32(0); // external attributes
+    w.u32(offsets[i] as number);
+    w.bytes(f.nameBytes);
+  });
+  w.u32(0x06054b50);
+  w.u16(0);
+  w.u16(0);
+  w.u16(files.length);
+  w.u16(files.length);
+  w.u32(centralSize);
+  w.u32(offset);
+  w.u16(0);
+  return { headers, central: w.out };
+}
+
+/** Build a ZIP archive in memory. Names are stored as UTF-8. */
+export function zip(entries: ZipEntry[], date = new Date()): Uint8Array {
+  const members = entries.map((e) => ({ name: e.name, size: e.data.length, crc: crc32(e.data) }));
+  const { headers, central } = layout(members, date);
+  const size = headers.reduce((n, h, i) => n + h.length + (entries[i]?.data.length ?? 0), 0);
+  const out = new Uint8Array(size + central.length);
+  let pos = 0;
+  headers.forEach((header, i) => {
+    out.set(header, pos);
+    pos += header.length;
+    const data = entries[i]?.data ?? new Uint8Array();
+    out.set(data, pos);
+    pos += data.length;
+  });
+  out.set(central, pos);
   return out;
+}
+
+/**
+ * Build a ZIP archive as a Blob that refers to the entries' Blobs instead of
+ * copying them. Each entry is read once, for its checksum.
+ */
+export async function zipBlobs(entries: BlobZipEntry[], date = new Date()): Promise<Blob> {
+  const members: Member[] = [];
+  for (const e of entries) {
+    members.push({
+      name: e.name,
+      size: e.data.size,
+      crc: crc32(new Uint8Array(await e.data.arrayBuffer())),
+    });
+  }
+  const { headers, central } = layout(members, date);
+  const parts: BlobPart[] = headers.flatMap((header, i) => [
+    header as Uint8Array<ArrayBuffer>,
+    entries[i]?.data ?? new Blob(),
+  ]);
+  parts.push(central as Uint8Array<ArrayBuffer>);
+  return new Blob(parts, { type: 'application/zip' });
 }
