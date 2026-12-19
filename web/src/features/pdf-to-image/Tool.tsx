@@ -35,7 +35,7 @@ const QUALITY = 0.92;
 
 interface Output {
   name: string;
-  data: Uint8Array;
+  data: Blob;
   mime: string;
   count: number;
 }

@@ -59,8 +59,18 @@ pub struct Bitmap {
 
 #[wasm_bindgen]
 impl Bitmap {
-    /// The pixels, moved out: a second call returns nothing.
-    pub fn take_rgba(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.rgba)
+    /// Address of the pixels in wasm memory, for a zero-copy view. The view
+    /// is valid until the next call into the module.
+    pub fn ptr(&self) -> usize {
+        self.rgba.as_ptr() as usize
+    }
+
+    /// Length of the pixels in bytes.
+    pub fn len(&self) -> usize {
+        self.rgba.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rgba.is_empty()
     }
 }

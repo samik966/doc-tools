@@ -5,11 +5,19 @@
  */
 import { EngineError } from '@/platform/errors';
 import { exposeWorker } from '@/platform/worker-rpc';
-import { zip } from '@/platform/zip';
-import init, { type Bitmap, Document } from './pkg/render.js';
+import { zipBlobs } from '@/platform/zip';
+import init, { type Bitmap, Document, type InitOutput } from './pkg/render.js';
 
-let ready: Promise<unknown> | undefined;
-const load = () => (ready ??= init());
+let ready: Promise<InitOutput> | undefined;
+let exports: InitOutput | undefined;
+const load = async () => {
+  ready ??= init();
+  exports = await ready;
+};
+const memory = (): WebAssembly.Memory => {
+  if (!exports) throw new EngineError('bad_request', "The engine isn't loaded.");
+  return exports.memory;
+};
 
 const MIME = { png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp' } as const;
 export type ImageFormat = keyof typeof MIME;
@@ -27,7 +35,8 @@ export interface ImageOptions {
 }
 
 export interface ImagesResult {
-  data: Uint8Array;
+  /** Stays a Blob end to end: the images are never copied into one buffer. */
+  data: Blob;
   /** The image's type, or `application/zip` for several. */
   mime: string;
 }
@@ -39,17 +48,22 @@ const tooLarge = () =>
   );
 
 /** Encode opaque RGBA pixels. Frees the bitmap. */
-async function encode(bitmap: Bitmap, format: ImageFormat, quality?: number): Promise<Uint8Array> {
+async function encode(bitmap: Bitmap, format: ImageFormat, quality?: number): Promise<Blob> {
   const { width, height } = bitmap;
-  const rgba = bitmap.take_rgba();
-  bitmap.free();
   let blob: Blob;
   try {
-    const canvas = new OffscreenCanvas(width, height);
-    const context = canvas.getContext('2d');
-    if (!context) throw tooLarge();
-    const pixels = new Uint8ClampedArray(rgba.buffer as ArrayBuffer, rgba.byteOffset, rgba.length);
-    context.putImageData(new ImageData(pixels, width, height), 0, 0);
+    let canvas: OffscreenCanvas;
+    try {
+      canvas = new OffscreenCanvas(width, height);
+      const context = canvas.getContext('2d');
+      if (!context) throw tooLarge();
+      // A view into wasm memory, not a copy: putImageData copies it out
+      // before any other wasm call can move or reuse it.
+      const pixels = new Uint8ClampedArray(memory().buffer, bitmap.ptr(), bitmap.len());
+      context.putImageData(new ImageData(pixels, width, height), 0, 0);
+    } finally {
+      bitmap.free();
+    }
     blob = await canvas.convertToBlob(
       quality === undefined ? { type: MIME[format] } : { type: MIME[format], quality },
     );
@@ -63,7 +77,7 @@ async function encode(bitmap: Bitmap, format: ImageFormat, quality?: number): Pr
       `This browser can't save ${format.toUpperCase()} images. Choose PNG.`,
     );
   }
-  return new Uint8Array(await blob.arrayBuffer());
+  return blob;
 }
 
 /** Each toImages call takes a number; an older call stops at its next page. */
@@ -101,7 +115,7 @@ const api = {
       const [only] = entries;
       return only && entries.length === 1
         ? { data: only.data, mime: MIME[format] }
-        : { data: zip(entries), mime: 'application/zip' };
+        : { data: await zipBlobs(entries), mime: 'application/zip' };
     } finally {
       doc.free();
     }
