@@ -51,6 +51,9 @@ PY
 # 5. Encrypted (AES-256): owner password only, and user + owner password.
 qpdf --encrypt "" owner-secret 256 -- text-2p.pdf encrypted-owner.pdf
 qpdf --encrypt user-secret owner-secret 256 -- text-2p.pdf encrypted-user.pdf
+# AES-128 (revision 4): the password is stored in PDFDocEncoding, and its
+# NFKC form (µ → μ) has no PDFDocEncoding byte, so it must be used as typed.
+qpdf --password-mode=unicode --encrypt "5µm" owner-secret 128 --use-aes=y -- text-2p.pdf encrypted-legacy.pdf
 
 ls -l *.pdf
 

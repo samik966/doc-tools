@@ -11,5 +11,6 @@ Regenerate them all with `./generate.sh` (needs python3, qpdf, LibreOffice).
 | `broken-xref.pdf` | Wrong `startxref` offset; must be repaired on read |
 | `encrypted-owner.pdf` | AES-256, owner password only (opens without a password) |
 | `encrypted-user.pdf` | AES-256, user password `user-secret` (must be rejected with a clear error) |
+| `encrypted-legacy.pdf` | AES-128 (revision 4), user password `5µm`, stored in PDFDocEncoding |
 
 Keep new fixtures under 200 KB and add them to `generate.sh`.

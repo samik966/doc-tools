@@ -10,11 +10,16 @@ rust-version = "1.85"
 # Every dependency is recorded in docs/DEPENDENCIES.md (versions pinned, default features off).
 [workspace.dependencies]
 hayro-syntax = { version = "=0.10.0", default-features = false, features = ["std"] }
+# Output::finish adds /Encrypt to the trailer this version writes: re-test protect on upgrade.
 pdf-writer = { version = "=0.16.0", default-features = false }
 # Inflate only, and the same version hayro-syntax already links.
 miniz_oxide = { version = "=0.8.9", default-features = false, features = ["with-alloc"] }
 # Renderer: standard 14 fonts embedded, CJK CMaps not (ADR 0005).
 hayro = { version = "=0.10.0", default-features = false, features = ["embed-fonts"] }
+# Encryption (ADR 0007): AES-256 and the SHA-2 family for the revision 6 handler.
+aes = { version = "=0.9.4", default-features = false }
+cbc = { version = "=0.2.1", default-features = false, features = ["alloc", "block-padding"] }
+sha2 = { version = "=0.11.3", default-features = false }
 wasm-bindgen = { version = "=0.2.130", default-features = false, features = ["std"] }
 pdf-ops = { path = "crates/pdf-ops" }
 pdf-render = { path = "crates/pdf-render" }

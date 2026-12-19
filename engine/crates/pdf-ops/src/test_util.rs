@@ -20,6 +20,28 @@ pub fn page_count(pdf: &[u8]) -> usize {
     hayro_syntax::Pdf::new(pdf.to_vec()).unwrap().pages().len()
 }
 
+/// Run qpdf with `args` on `pdf` and return its standard output; asserts
+/// success. `None` locally when qpdf is missing; fails in CI.
+pub fn qpdf(pdf: &[u8], args: &[&str]) -> Option<String> {
+    let dir = std::env::temp_dir().join(format!("pdf-ops-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{}.pdf", COUNTER.fetch_add(1, Ordering::Relaxed)));
+    std::fs::write(&file, pdf).unwrap();
+    match Command::new("qpdf").args(args).arg(&file).output() {
+        Ok(out) => {
+            assert!(
+                out.status.success(),
+                "qpdf {args:?} failed:\n{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            Some(String::from_utf8_lossy(&out.stdout).into_owned())
+        }
+        Err(_) if std::env::var_os("CI").is_none() => None,
+        Err(e) => panic!("qpdf is required in CI: {e}"),
+    }
+}
+
 /// Validate with `qpdf --check`. Skips locally when qpdf is missing; fails in CI.
 pub fn qpdf_check(pdf: &[u8]) {
     let dir = std::env::temp_dir().join(format!("pdf-ops-{}", std::process::id()));

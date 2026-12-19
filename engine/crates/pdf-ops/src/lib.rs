@@ -14,6 +14,7 @@
 )]
 
 mod compress;
+mod crypt;
 mod error;
 mod images;
 mod import;
@@ -22,6 +23,7 @@ mod input;
 mod merge;
 mod organize;
 mod rotate;
+mod security;
 mod split;
 mod stamp;
 
@@ -29,6 +31,7 @@ mod stamp;
 mod test_util;
 
 pub use compress::{rewrite, Repack};
+pub use crypt::{Permissions, Protection};
 pub use error::Error;
 pub use images::{can_embed, images_from_flat, images_to_pdf, kind as image_kind, Image, Layout};
 pub use import::{Geometry, Importer, Output, PageSpec};
@@ -37,5 +40,6 @@ pub use input::{groups_from_flat, Files};
 pub use merge::merge;
 pub use organize::organize;
 pub use rotate::rotate;
+pub use security::{encryption, protect, unlock, Encryption};
 pub use split::split;
 pub use stamp::{page_numbers, watermark, PageNumbers, Position, Watermark};

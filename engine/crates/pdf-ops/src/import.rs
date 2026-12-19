@@ -9,14 +9,16 @@
 //! the document-level catalog entries (bookmarks, forms, names, page labels)
 //! with [`Importer::catalog`].
 
+use crate::crypt::Crypt;
+use crate::input::trailer;
 use hayro_syntax::object::{
     Array, Dict, MaybeRef, Name as SrcName, Number, Object, ObjectIdentifier, Rect as SrcRect,
-    Stream, String as SrcString,
+    String as SrcString,
 };
 use hayro_syntax::page::{Page, Rotation};
-use hayro_syntax::reader::{Reader, ReaderExt};
 use hayro_syntax::Pdf as Source;
 use pdf_writer::{Name, Null, Obj, Pdf, Rect, Ref, Settings, Str};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 /// Which page to take, how to turn it, and what to draw on top of it.
@@ -84,6 +86,10 @@ pub struct Output {
     pages: Ref,
     kids: Vec<Ref>,
     catalog_written: bool,
+    /// Encrypts imported strings and streams when set.
+    crypt: Option<Crypt>,
+    /// A file identifier was copied from a source.
+    has_id: bool,
 }
 
 impl Default for Output {
@@ -105,6 +111,17 @@ impl Output {
             pages,
             kids: Vec::new(),
             catalog_written: false,
+            crypt: None,
+            has_id: false,
+        }
+    }
+
+    /// Start an empty document whose imported objects are encrypted.
+    /// Objects the caller writes with [`Output::writer`] are not.
+    pub(crate) fn encrypted(crypt: Crypt) -> Self {
+        Self {
+            crypt: Some(crypt),
+            ..Self::new()
         }
     }
 
@@ -120,6 +137,10 @@ impl Output {
 
     /// Direct access for writing new objects (fonts, graphics states, images).
     pub fn writer(&mut self) -> &mut Pdf {
+        debug_assert!(
+            self.crypt.is_none(),
+            "objects written here aren't encrypted"
+        );
         &mut self.pdf
     }
 
@@ -165,7 +186,6 @@ impl Output {
 
     /// Write the catalog, page tree and cross-reference table.
     pub fn finish(mut self) -> Vec<u8> {
-        self.pdf.set_version(1, 7);
         if !self.catalog_written {
             self.pdf.catalog(self.catalog).pages(self.pages);
         }
@@ -173,7 +193,28 @@ impl Output {
             .pages(self.pages)
             .count(self.kids.len() as i32)
             .kids(self.kids.iter().copied());
-        self.pdf.finish()
+        let Some(mut crypt) = self.crypt.take() else {
+            self.pdf.set_version(1, 7);
+            return self.pdf.finish();
+        };
+        // AES-256 is a PDF 2.0 feature, which also requires /ID (§14.4).
+        self.pdf.set_version(2, 0);
+        if !self.has_id {
+            self.pdf.set_file_id((crypt.file_id(), crypt.file_id()));
+        }
+        let id = self.alloc();
+        crypt.write_dict(&mut self.pdf, id);
+        let mut bytes = self.pdf.finish();
+        // pdf-writer has no /Encrypt entry: add it to the trailer, which comes
+        // after the cross-reference table, so no offset moves.
+        if let Some(at) = bytes.windows(9).rposition(|w| w == b"trailer\n<") {
+            let entry = format!("<</Encrypt {} 0 R", id.get());
+            bytes.splice(at + 8..at + 10, entry.bytes());
+        } else {
+            // Pinned pdf-writer always writes a classic trailer; tests cover it.
+            debug_assert!(false, "no trailer to add /Encrypt to");
+        }
+        bytes
     }
 }
 
@@ -253,12 +294,15 @@ impl<'a> Importer<'a> {
             self.write_info();
         }
         while let Some((id, target)) = self.queue.pop() {
-            let Output { pdf, next, .. } = &mut *self.out;
+            let Output {
+                pdf, next, crypt, ..
+            } = &mut *self.out;
             let mut ctx = Ctx {
                 map: &mut self.map,
                 queue: &mut self.queue,
                 source_pages: &self.source_pages,
                 next,
+                crypt: crypt.as_mut(),
             };
             write_indirect(pdf, &mut ctx, self.src, id, target);
         }
@@ -285,6 +329,7 @@ impl<'a> Importer<'a> {
             let mut parts = id.iter::<SrcString<'_>>().map(|s| s.as_bytes().to_vec());
             if let (Some(a), Some(b)) = (parts.next(), parts.next()) {
                 self.out.pdf.set_file_id((a, b));
+                self.out.has_id = true;
             }
         }
         // The trailer is read without the cross-reference table: resolve here.
@@ -295,12 +340,15 @@ impl<'a> Importer<'a> {
         let Some(source) = source else {
             return;
         };
-        let Output { pdf, next, .. } = &mut *self.out;
+        let Output {
+            pdf, next, crypt, ..
+        } = &mut *self.out;
         let mut ctx = Ctx {
             map: &mut self.map,
             queue: &mut self.queue,
             source_pages: &self.source_pages,
             next,
+            crypt: crypt.as_mut(),
         };
         let id = alloc(ctx.next);
         let mut info = pdf.document_info(id);
@@ -320,6 +368,7 @@ impl<'a> Importer<'a> {
             catalog: id,
             pages,
             catalog_written,
+            crypt,
             ..
         } = &mut *self.out;
         let mut ctx = Ctx {
@@ -327,6 +376,7 @@ impl<'a> Importer<'a> {
             queue: &mut self.queue,
             source_pages: &self.source_pages,
             next,
+            crypt: crypt.as_mut(),
         };
         let mut out = pdf.catalog(*id);
         out.pages(*pages);
@@ -374,6 +424,7 @@ impl<'a> Importer<'a> {
             next,
             pages,
             kids,
+            crypt,
             ..
         } = &mut *self.out;
 
@@ -381,8 +432,8 @@ impl<'a> Importer<'a> {
             let name = unique_name(&page.resources().x_objects);
             let (open, close) = wrap_streams(page.page_stream().unwrap_or_default(), &name);
             let (open_ref, close_ref) = (alloc(next), alloc(next));
-            pdf.stream(open_ref, &open);
-            pdf.stream(close_ref, &close);
+            pdf.stream(open_ref, &seal(crypt.as_mut(), &open));
+            pdf.stream(close_ref, &seal(crypt.as_mut(), &close));
             (name, xobject, open_ref, close_ref)
         });
 
@@ -391,6 +442,7 @@ impl<'a> Importer<'a> {
             queue: &mut self.queue,
             source_pages: &self.source_pages,
             next,
+            crypt: crypt.as_mut(),
         };
         let mut dict = pdf.indirect(target).dict();
         dict.pair(Name(b"Type"), Name(b"Page"));
@@ -593,6 +645,7 @@ struct Ctx<'c> {
     queue: &'c mut Vec<(ObjectIdentifier, Ref)>,
     source_pages: &'c HashSet<ObjectIdentifier>,
     next: &'c mut i32,
+    crypt: Option<&'c mut Crypt>,
 }
 
 impl Ctx<'_> {
@@ -689,7 +742,8 @@ fn write_indirect(
     match object {
         Object::Stream(stream) => {
             // Decrypted but still compressed: copied without re-encoding.
-            let data = stream.raw_data();
+            let raw = stream.raw_data();
+            let data = seal(ctx.crypt.as_deref_mut(), &raw);
             let dict = stream.dict();
             let mut out = pdf.stream(target, &data);
             for (key, value) in dict.entries() {
@@ -754,31 +808,6 @@ fn write_filters(out: &mut pdf_writer::Dict<'_>, dict: &Dict<'_>, ctx: &mut Ctx<
     }
 }
 
-/// The last revision's trailer dictionary: after the `trailer` keyword of a
-/// classic cross-reference table, or a cross-reference stream's dictionary.
-fn trailer(src: &Source) -> Option<Dict<'_>> {
-    let data: &[u8] = src.data().as_ref();
-    let at = data.windows(9).rposition(|w| w == b"startxref")?;
-    let mut r = Reader::new(data.get(at + 9..)?);
-    r.skip_white_spaces();
-    let offset = usize::try_from(r.read_without_context::<i64>()?).ok()?;
-    let table = data.get(offset..)?;
-    if table.starts_with(b"xref") {
-        let at = table.windows(7).position(|w| w == b"trailer")?;
-        let mut r = Reader::new(table.get(at + 7..)?);
-        r.skip_white_spaces();
-        return r.read_without_context::<Dict<'_>>();
-    }
-    let mut r = Reader::new(table);
-    let number = u32::try_from(r.read_without_context::<i64>()?).ok()?;
-    r.skip_white_spaces();
-    let generation = i32::try_from(r.read_without_context::<i64>()?).ok()?;
-    let stream = src
-        .xref()
-        .get::<Stream<'_>>(ObjectIdentifier::new(number, generation))?;
-    Some(stream.dict().clone())
-}
-
 fn write_value(obj: Obj<'_>, value: MaybeRef<Object<'_>>, ctx: &mut Ctx<'_>) {
     match value {
         MaybeRef::Ref(r) => obj.primitive(ctx.target(r.into())),
@@ -791,12 +820,27 @@ fn write_direct(obj: Obj<'_>, object: &Object<'_>, ctx: &mut Ctx<'_>) {
         Object::Null(_) => obj.primitive(Null),
         Object::Boolean(b) => obj.primitive(*b),
         Object::Number(n) => write_number(obj, *n),
-        Object::String(s) => obj.primitive(Str(s.as_bytes())),
+        Object::String(s) => match ctx.crypt.as_deref_mut() {
+            Some(crypt) => obj.primitive(Str(&crypt.seal(s.as_bytes()))),
+            None => obj.primitive(Str(s.as_bytes())),
+        },
         Object::Name(n) => obj.primitive(Name(n.as_ref())),
         Object::Dict(dict) => {
+            // A signature value is never encrypted (ISO 32000-2 §7.6.2).
+            let signature = matches!(
+                dict.get::<SrcName<'_>>(b"Type").as_deref(),
+                Some(b"Sig" | b"DocTimeStamp")
+            );
             let mut out = obj.dict();
             for (key, value) in dict.entries() {
-                write_value(out.insert(Name(key.as_ref())), value, ctx);
+                match value {
+                    MaybeRef::NotRef(Object::String(s))
+                        if signature && key.as_ref() == b"Contents" =>
+                    {
+                        out.pair(Name(b"Contents"), Str(s.as_bytes()));
+                    }
+                    _ => write_value(out.insert(Name(key.as_ref())), value, ctx),
+                }
             }
         }
         Object::Array(array) => {
@@ -807,6 +851,14 @@ fn write_direct(obj: Obj<'_>, object: &Object<'_>, ctx: &mut Ctx<'_>) {
         }
         // Streams are always indirect; a direct one is malformed.
         Object::Stream(_) => obj.primitive(Null),
+    }
+}
+
+/// `data` encrypted when the output is, unchanged otherwise.
+fn seal<'d>(crypt: Option<&mut Crypt>, data: &'d [u8]) -> Cow<'d, [u8]> {
+    match crypt {
+        Some(crypt) => Cow::Owned(crypt.seal(data)),
+        None => Cow::Borrowed(data),
     }
 }
 

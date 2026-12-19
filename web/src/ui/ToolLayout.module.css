@@ -16,6 +16,10 @@
 .panel > p {
   margin: 0;
 }
+/* A form groups fields for Enter-to-submit without changing the layout. */
+.panel > form {
+  display: contents;
+}
 @media (max-width: 760px) {
   .layout {
     grid-template-columns: minmax(0, 1fr);

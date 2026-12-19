@@ -17,7 +17,8 @@ Private PDF tools that run **entirely in your browser**. Files are processed on 
 | Compress (lossless) | ✅ |
 | PDF → images (PNG, JPEG, WebP) | ✅ |
 | Image convert (to PNG, JPEG, WebP; metadata removed) | ✅ |
-| Unlock, protect | M3 |
+| Unlock (remove a password or permission limits) | ✅ |
+| Protect (AES-256 password, permission limits) | ✅ |
 | Word → PDF (real text) | M4 |
 | PDF → Word (editable) | M5 |
 

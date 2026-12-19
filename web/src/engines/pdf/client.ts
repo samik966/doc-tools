@@ -7,19 +7,23 @@ import { EngineError } from '@/platform/errors';
 import { createWorkerClient } from '@/platform/worker-rpc';
 import type {
   CompressResult,
+  Encryption,
   OrganizedPage,
   PageLayout,
   PageNumberOptions,
   PdfWorkerApi,
+  ProtectOptions,
   SplitResult,
   WatermarkOptions,
 } from './worker';
 
 export type {
   CompressResult,
+  Encryption,
   OrganizedPage,
   PageLayout,
   PageNumberOptions,
+  ProtectOptions,
   SplitResult,
   WatermarkOptions,
 };
@@ -100,4 +104,25 @@ export function watermark(file: ArrayBuffer, options: WatermarkOptions): Promise
  */
 export function compress(file: ArrayBuffer): Promise<CompressResult> {
   return client.call('compress', [file], [file]);
+}
+
+/**
+ * How a file is protected: `restricted` opens without a password but limits
+ * printing, copying or editing. The buffer is transferred.
+ */
+export function encryption(file: ArrayBuffer): Promise<Encryption> {
+  return client.call('encryption', [file], [file]);
+}
+
+/**
+ * Remove a password and permission limits. `password` is the open or owner
+ * password; files with limits only need none. The buffer is transferred.
+ */
+export function unlock(file: ArrayBuffer, password: string): Promise<Uint8Array> {
+  return client.call('unlock', [file, password], [file]);
+}
+
+/** Encrypt with AES-256 (PDF 2.0). The buffer is transferred. */
+export function protect(file: ArrayBuffer, options: ProtectOptions): Promise<Uint8Array> {
+  return client.call('protect', [file, options], [file]);
 }
