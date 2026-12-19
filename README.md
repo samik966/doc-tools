@@ -1,1 +1,37 @@
-# doc-tools
+# Doc Tools
+
+Private PDF tools that run **entirely in your browser**. Files are processed on your device by a Rust engine compiled to WebAssembly. Nothing is uploaded.
+
+**Live:** https://samik966.github.io/doc-tools/
+
+| Tool | Status |
+|---|---|
+| Merge PDF | ✅ |
+| Split, organize, rotate, images → PDF, page numbers, watermark, compress | M1 |
+| PDF → images, image convert | M2 |
+| Unlock, protect | M3 |
+| Word → PDF (real text) | M4 |
+| PDF → Word (editable) | M5 |
+
+Roadmap: [`docs/ROADMAP.md`](docs/ROADMAP.md) · Structure: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · Dependencies: [`docs/DEPENDENCIES.md`](docs/DEPENDENCIES.md) · Decisions: [`docs/adr/`](docs/adr)
+
+## Develop
+
+Requirements: Rust (rustup; the toolchain is pinned in `engine/rust-toolchain.toml`), Node 22, `cargo install wasm-bindgen-cli --version 0.2.130 --locked`, and `qpdf` for engine tests.
+
+```bash
+cd web && npm ci && cd ..
+./scripts/build-engine.sh        # Rust → web/src/engines/*/pkg
+cd web && npm run dev            # http://localhost:5173/doc-tools/
+```
+
+Checks and conventions: [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+## How it's organised
+
+- `engine/crates/*`: pure Rust logic, one module per operation.
+- `engine/wasm/*`: thin WebAssembly bindings.
+- `web/src/features/<tool>/`: one folder per tool, discovered automatically. Delete the folder and the tool is gone.
+- `web/src/{ui,platform,engines,app}`: shared layers with enforced import rules.
+
+Every push to `main` runs the tests and deploys to GitHub Pages (`.github/workflows/ci.yml`).
