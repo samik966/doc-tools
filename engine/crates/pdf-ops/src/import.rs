@@ -9,9 +9,8 @@
 //! the document-level catalog entries (bookmarks, forms, names, page labels)
 //! with [`Importer::catalog`].
 
-use hayro_syntax::content::UntypedIter;
 use hayro_syntax::object::{
-    Array, Dict, MaybeRef, Name as SrcName, Number, Object, ObjectIdentifier, Rect as SrcRect,
+    Dict, MaybeRef, Name as SrcName, Number, Object, ObjectIdentifier, Rect as SrcRect,
 };
 use hayro_syntax::page::{Page, Rotation};
 use hayro_syntax::Pdf as Source;
@@ -111,6 +110,7 @@ impl Output {
 
     /// Start copying from `src`. Call [`Importer::finish`] when done.
     pub fn importer<'a>(&'a mut self, src: &'a Source) -> Importer<'a> {
+        let first = self.kids.is_empty();
         let source_pages = src
             .pages()
             .iter()
@@ -125,6 +125,7 @@ impl Output {
             written: HashSet::new(),
             order: Vec::new(),
             copy_catalog: false,
+            first,
         }
     }
 
@@ -173,6 +174,8 @@ pub struct Importer<'a> {
     /// Source page indices, in the order written.
     order: Vec<usize>,
     copy_catalog: bool,
+    /// The output had no pages when this importer started.
+    first: bool,
 }
 
 impl Importer<'_> {
@@ -209,8 +212,8 @@ impl Importer<'_> {
     /// page labels, viewer settings) at [`Importer::finish`].
     ///
     /// They are copied only when every source page was written exactly once,
-    /// in order, since they refer to pages by object and by index. Only the
-    /// first source of an output can provide them.
+    /// in order, into an output that had no pages before, since they refer to
+    /// pages by object and by index.
     pub fn catalog(&mut self) {
         self.copy_catalog = true;
     }
@@ -219,7 +222,7 @@ impl Importer<'_> {
     /// still reference.
     pub fn finish(mut self) {
         let whole = self.order.iter().copied().eq(0..self.src.pages().len());
-        if self.copy_catalog && whole && !self.out.catalog_written {
+        if self.copy_catalog && self.first && whole && !self.out.catalog_written {
             self.write_catalog();
         }
         while let Some((id, target)) = self.queue.pop() {
@@ -415,9 +418,8 @@ fn unique_name(x_objects: &Dict<'_>) -> Vec<u8> {
 /// documents stay valid.
 fn wrap_streams(content: &[u8], name: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let (mut depth, mut underflow, mut in_text) = (0usize, 0usize, false);
-    let mut ops = UntypedIter::new(content);
-    while let Some(op) = ops.next() {
-        match &**op.operator {
+    for token in Tokens(content) {
+        match token {
             b"q" => depth += 1,
             b"Q" if depth == 0 => underflow += 1,
             b"Q" => depth -= 1,
@@ -436,6 +438,88 @@ fn wrap_streams(content: &[u8], name: &[u8]) -> (Vec<u8>, Vec<u8>) {
     close.extend_from_slice(name);
     close.extend_from_slice(b" Do Q EMC\n");
     (open, close)
+}
+
+/// Bare keywords and numbers of a content stream (§7.2), skipping strings,
+/// names, comments and inline image data. Lenient by design: a malformed
+/// token never stops the scan, the way viewers keep rendering past one.
+struct Tokens<'a>(&'a [u8]);
+
+impl<'a> Iterator for Tokens<'a> {
+    type Item = &'a [u8];
+
+    fn next(&mut self) -> Option<&'a [u8]> {
+        let is_delimiter = |c: u8| b"()<>[]{}/%".contains(&c);
+        let is_regular = |c: u8| !c.is_ascii_whitespace() && c != 0 && !is_delimiter(c);
+        loop {
+            let (&c, rest) = self.0.split_first()?;
+            match c {
+                b'%' => {
+                    let end = rest.iter().position(|&b| b == b'\n' || b == b'\r');
+                    self.0 = end.and_then(|e| rest.get(e..)).unwrap_or_default();
+                }
+                b'(' => self.0 = skip_string(rest),
+                b'<' if rest.first() == Some(&b'<') => self.0 = rest.get(1..).unwrap_or_default(),
+                b'<' => {
+                    let end = rest
+                        .iter()
+                        .position(|&b| b == b'>')
+                        .map_or(rest.len(), |e| e + 1);
+                    self.0 = rest.get(end..).unwrap_or_default();
+                }
+                b'/' => {
+                    let end = rest
+                        .iter()
+                        .position(|&b| !is_regular(b))
+                        .unwrap_or(rest.len());
+                    self.0 = rest.get(end..).unwrap_or_default();
+                }
+                c if is_regular(c) => {
+                    let len = self
+                        .0
+                        .iter()
+                        .position(|&b| !is_regular(b))
+                        .unwrap_or(self.0.len());
+                    let (token, rest) = self.0.split_at(len);
+                    self.0 = if token == b"ID" {
+                        skip_inline_image(rest)
+                    } else {
+                        rest
+                    };
+                    return Some(token);
+                }
+                _ => self.0 = rest,
+            }
+        }
+    }
+}
+
+/// Past the `)` closing a literal string, honouring nesting and escapes.
+fn skip_string(mut s: &[u8]) -> &[u8] {
+    let mut depth = 1usize;
+    while let Some((&c, rest)) = s.split_first() {
+        s = rest;
+        match c {
+            b'\\' => s = s.get(1..).unwrap_or_default(),
+            b'(' => depth += 1,
+            b')' if depth == 1 => return s,
+            b')' => depth -= 1,
+            _ => {}
+        }
+    }
+    s
+}
+
+/// Past the `EI` ending inline image data: whitespace, `EI`, then whitespace
+/// or the end of the stream.
+fn skip_inline_image(s: &[u8]) -> &[u8] {
+    let found = s.windows(4).position(
+        |w| matches!(w, [a, b'E', b'I', d] if a.is_ascii_whitespace() && d.is_ascii_whitespace()),
+    );
+    match found {
+        Some(i) => s.get(i + 3..).unwrap_or_default(),
+        None => &[],
+    }
 }
 
 /// Reference bookkeeping while copying from one source.
@@ -565,42 +649,41 @@ fn write_indirect(
     }
 }
 
-/// `/Filter` and `/DecodeParms` without `Crypt` stages: the data is already
+/// `/Filter` and `/DecodeParms`, minus any `Crypt` stage: the data is already
 /// decrypted and the output has no `/Encrypt` to name them (§7.4.10).
+/// Anything without a Crypt stage is copied unchanged.
 fn write_filters(out: &mut pdf_writer::Dict<'_>, dict: &Dict<'_>, ctx: &mut Ctx<'_>) {
-    let is_crypt = |o: &Object<'_>| matches!(o, Object::Name(n) if n.as_ref() == b"Crypt");
-    match dict.get::<Object<'_>>(b"Filter") {
-        None => {}
-        Some(Object::Array(filters)) => {
-            let keep: Vec<bool> = filters
-                .iter::<Object<'_>>()
-                .map(|f| !is_crypt(&f))
-                .collect();
-            if !keep.contains(&true) {
-                return;
-            }
-            let mut f = out.insert(Name(b"Filter")).array();
-            for (item, keep) in filters.raw_iter().zip(&keep) {
-                if *keep {
-                    write_value(f.push(), item, ctx);
-                }
-            }
-            drop(f);
-            if let Some(parms) = dict.get::<Array<'_>>(b"DecodeParms") {
-                let mut p = out.insert(Name(b"DecodeParms")).array();
-                for (item, keep) in parms.raw_iter().zip(&keep) {
-                    if *keep {
-                        write_value(p.push(), item, ctx);
-                    }
-                }
+    let is_crypt = |v: &MaybeRef<Object<'_>>| matches!(v, MaybeRef::NotRef(Object::Name(n)) if n.as_ref() == b"Crypt");
+    let filter = dict.get_raw::<Object<'_>>(b"Filter");
+    let stages: Vec<MaybeRef<Object<'_>>> = match &filter {
+        Some(MaybeRef::NotRef(Object::Array(a))) => a.raw_iter().collect(),
+        _ => Vec::new(),
+    };
+    if filter.as_ref().is_some_and(is_crypt) {
+        return; // the only stage
+    }
+    if !stages.iter().any(is_crypt) {
+        for key in [b"Filter".as_slice(), b"DecodeParms"] {
+            if let Some(value) = dict.get_raw::<Object<'_>>(key) {
+                write_value(out.insert(Name(key)), value, ctx);
             }
         }
-        Some(filter) if is_crypt(&filter) => {}
-        Some(_) => {
-            for key in [b"Filter".as_slice(), b"DecodeParms"] {
-                if let Some(value) = dict.get_raw::<Object<'_>>(key) {
-                    write_value(out.insert(Name(key)), value, ctx);
-                }
+        return;
+    }
+    let keep: Vec<bool> = stages.iter().map(|v| !is_crypt(v)).collect();
+    let mut f = out.insert(Name(b"Filter")).array();
+    for (stage, keep) in stages.into_iter().zip(&keep) {
+        if *keep {
+            write_value(f.push(), stage, ctx);
+        }
+    }
+    drop(f);
+    if let Some(MaybeRef::NotRef(Object::Array(parms))) = dict.get_raw::<Object<'_>>(b"DecodeParms")
+    {
+        let mut p = out.insert(Name(b"DecodeParms")).array();
+        for (item, keep) in parms.raw_iter().zip(&keep) {
+            if *keep {
+                write_value(p.push(), item, ctx);
             }
         }
     }
@@ -651,6 +734,7 @@ mod tests {
     use super::*;
     use crate::test_util::{fixture, qpdf_check};
     use crate::Files;
+    use hayro_syntax::object::Array;
 
     /// A PDF from object bodies numbered from 1; object 1 is the catalog.
     fn build(objects: &[&str]) -> Vec<u8> {
@@ -952,5 +1036,47 @@ mod tests {
         assert_eq!(g.rotate, 180);
         assert!(g.x1 > g.x0 && g.y1 > g.y0);
         assert!(importer.geometry(PageSpec::from(99)).is_none());
+    }
+
+    #[test]
+    fn balance_scan_survives_malformed_tokens() {
+        // A stray token, then a second q that stays open.
+        let (_, close) = wrap_streams(b"q 0 0 1 rg ) ] } q 0.5 0 0 0.5 0 0 cm", b"X");
+        assert!(close.starts_with(b"\nQ\nQ\nQ\n"));
+        // q/Q inside strings, names, comments and inline images don't count.
+        let content = b"(Q \\) ( Q )) Tj /Q gs % Q\nBI /W 1 /H 1 ID Qq EI q";
+        let (open, close) = wrap_streams(content, b"X");
+        assert_eq!(open, b"q\n");
+        assert!(close.starts_with(b"\nQ\nQ\n/Artifact"));
+    }
+
+    #[test]
+    fn decode_parms_are_kept_without_crypt() {
+        let src = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /PieceInfo << /X 4 0 R >> >>",
+            "<< /Length 1 /Filter [/ASCIIHexDecode] /DecodeParms << /K 1 >> >>\nstream\n>\nendstream",
+        ]);
+        let pdf = run(&src, |i| i.pages(&[spec(0, 0)]));
+        assert!(
+            String::from_utf8_lossy(&pdf).contains("/Filter[/ASCIIHexDecode]/DecodeParms<</K 1>>")
+        );
+    }
+
+    #[test]
+    fn catalog_needs_an_empty_output() {
+        let files = Files::from_vecs(vec![fixture("text-2p.pdf"), linked()]);
+        let mut out = Output::new();
+        let a = files.open(0).unwrap();
+        out.import_pages(&a, &[spec(0, 0)]);
+        let b = files.open(1).unwrap();
+        let mut importer = out.importer(&b);
+        importer.catalog();
+        importer.pages(&[spec(0, 0), spec(1, 0)]);
+        importer.finish();
+        let pdf = out.finish();
+        qpdf_check(&pdf);
+        assert!(!catalog_has(&pdf, b"PageMode"));
     }
 }
