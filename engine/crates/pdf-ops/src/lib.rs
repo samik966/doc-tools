@@ -15,13 +15,19 @@
 
 mod error;
 mod import;
+mod info;
 mod input;
 mod merge;
+mod rotate;
+mod split;
 
 #[cfg(test)]
 mod test_util;
 
 pub use error::Error;
 pub use import::{Geometry, Importer, Output, PageSpec};
+pub use info::page_count;
 pub use input::Files;
 pub use merge::merge;
+pub use rotate::rotate;
+pub use split::split;
