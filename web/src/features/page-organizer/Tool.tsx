@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { organize } from '@/engines/pdf/client';
 import { openDocument, type RenderDocument } from '@/engines/render/client';
 import { EngineError } from '@/platform/errors';
@@ -9,16 +9,18 @@ import {
   FilePicker,
   ResultCard,
   Status,
-  Thumbnail,
   ToolLayout,
   useJob,
   useSingleFile,
 } from '@/ui';
-import { type Card, cards, move, output, toggleRemoved, turn, unchanged } from './pages';
+import { type Drag, PageCard } from './PageCard';
+import { type Edit, edit, output, unchanged } from './pages';
 import styles from './Tool.module.css';
 
 /** Thumbnail width in pixels: the card's CSS width at up to 2× density. */
 const THUMBNAIL_PX = Math.round(160 * Math.min(globalThis.devicePixelRatio || 1, 2));
+
+const missing = () => Promise.reject(new EngineError('bad_request', 'No such page.'));
 
 /** Opens `file` in the render engine while it is chosen; closes it after. */
 function useRenderDocument(file: File | undefined) {
@@ -47,23 +49,54 @@ function useRenderDocument(file: File | undefined) {
 }
 
 export default function PageOrganizer() {
-  const [list, setList] = useState<Card[]>([]);
-  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [list, dispatchEdit] = useReducer(edit, []);
   const job = useJob<Uint8Array>();
   const input = useSingleFile({ accept: isPdf, onChange: job.reset });
   const { file } = input;
   const { doc, error } = useRenderDocument(file);
 
-  useEffect(() => setList(doc ? cards(doc.pageSizes.length) : []), [doc]);
+  const { reset } = job;
+  /** Any edit makes an earlier result stale. */
+  const dispatch = useCallback(
+    (action: Edit) => {
+      dispatchEdit(action);
+      reset();
+    },
+    [reset],
+  );
+  useEffect(() => dispatchEdit({ type: 'reset', count: doc?.pageSizes.length ?? 0 }), [doc]);
   const loaders = useMemo(
-    () => doc?.pageSizes.map((_, i) => () => doc.thumbnail(i, THUMBNAIL_PX)) ?? [],
+    () =>
+      doc?.pageSizes.map(
+        (_, i) => (signal: AbortSignal) => doc.thumbnail(i, THUMBNAIL_PX, signal),
+      ) ?? [],
     [doc],
   );
 
-  const edit = (next: Card[]) => {
-    setList(next);
-    job.reset();
-  };
+  // The dragged card's position changes as it moves; read it from a ref so the
+  // handlers stay the same object and the cards stay memoised.
+  const dragAt = useRef<number | null>(null);
+  const [dragging, setDragging] = useState<number | null>(null);
+  const drag = useMemo<Drag>(
+    () => ({
+      start: (at, index) => {
+        dragAt.current = at;
+        setDragging(index);
+      },
+      over: (at) => {
+        const from = dragAt.current;
+        if (from === null || from === at) return;
+        dispatch({ type: 'move', from, to: at });
+        dragAt.current = at;
+      },
+      end: () => {
+        dragAt.current = null;
+        setDragging(null);
+      },
+    }),
+    [dispatch],
+  );
+
   const pages = output(list);
   const removed = list.length - pages.length;
   const turned = pages.filter((p) => p.turns !== 0).length;
@@ -97,7 +130,7 @@ export default function PageOrganizer() {
             Save PDF
           </Button>
           {doc && !unchanged(list) && (
-            <Button variant="quiet" onClick={() => edit(cards(list.length))}>
+            <Button variant="quiet" onClick={() => dispatch({ type: 'reset', count: list.length })}>
               Undo all changes
             </Button>
           )}
@@ -126,81 +159,19 @@ export default function PageOrganizer() {
       {doc && (
         <ol className={styles.grid} aria-label="Pages">
           {list.map((card, at) => {
-            const n = card.index + 1;
             const [w, h] = doc.pageSizes[card.index] ?? [1, 1];
             return (
-              <li
+              <PageCard
                 key={card.index}
-                className={styles.card}
-                data-removed={card.removed || undefined}
-                data-dragging={dragIndex === at || undefined}
-                aria-label={`Page ${n}${card.removed ? ', removed' : ''}`}
-                draggable
-                onDragStart={(e) => {
-                  e.dataTransfer.effectAllowed = 'move';
-                  e.dataTransfer.setData('text/plain', String(n));
-                  setDragIndex(at);
-                }}
-                onDragEnd={() => setDragIndex(null)}
-                // Without this, Firefox opens the dragged text as a link.
-                onDrop={(e) => e.preventDefault()}
-                onDragOver={(e) => {
-                  if (dragIndex === null) return;
-                  e.preventDefault();
-                  if (dragIndex === at) return;
-                  edit(move(list, dragIndex, at));
-                  setDragIndex(at);
-                }}
-              >
-                <Thumbnail
-                  load={loaders[card.index] ?? (() => Promise.reject())}
-                  aspect={w / h}
-                  turns={card.turns}
-                  label={`Page ${n}`}
-                />
-                <span className={styles.number}>
-                  {card.removed ? `Page ${n} · removed` : `Page ${n}`}
-                </span>
-                <div className={styles.actions}>
-                  <Button
-                    variant="quiet"
-                    aria-label={`Move page ${n} earlier`}
-                    disabled={at === 0}
-                    onClick={() => edit(move(list, at, at - 1))}
-                  >
-                    ←
-                  </Button>
-                  <Button
-                    variant="quiet"
-                    aria-label={`Turn page ${n} left`}
-                    onClick={() => edit(turn(list, at, -1))}
-                  >
-                    ↺
-                  </Button>
-                  <Button
-                    variant="quiet"
-                    aria-label={`Turn page ${n} right`}
-                    onClick={() => edit(turn(list, at, 1))}
-                  >
-                    ↻
-                  </Button>
-                  <Button
-                    variant="quiet"
-                    aria-label={`${card.removed ? 'Restore' : 'Remove'} page ${n}`}
-                    onClick={() => edit(toggleRemoved(list, at))}
-                  >
-                    {card.removed ? '↩' : '✕'}
-                  </Button>
-                  <Button
-                    variant="quiet"
-                    aria-label={`Move page ${n} later`}
-                    disabled={at === list.length - 1}
-                    onClick={() => edit(move(list, at, at + 1))}
-                  >
-                    →
-                  </Button>
-                </div>
-              </li>
+                card={card}
+                at={at}
+                last={at === list.length - 1}
+                aspect={w / h}
+                load={loaders[card.index] ?? missing}
+                dragging={dragging === card.index}
+                drag={drag}
+                dispatch={dispatch}
+              />
             );
           })}
         </ol>

@@ -33,3 +33,23 @@ export const output = (list: Card[]): OrganizedPage[] =>
 /** Whether the cards still describe the source document as it is. */
 export const unchanged = (list: Card[]): boolean =>
   list.every((c, i) => c.index === i && c.turns === 0 && !c.removed);
+
+export type Edit =
+  | { type: 'move'; from: number; to: number }
+  | { type: 'turn'; at: number; delta: number }
+  | { type: 'toggle'; at: number }
+  | { type: 'reset'; count: number };
+
+/** Reducer over the cards, for `useReducer`: its dispatch is stable, so cards can be memoised. */
+export function edit(list: Card[], action: Edit): Card[] {
+  switch (action.type) {
+    case 'move':
+      return action.to < 0 || action.to >= list.length ? list : move(list, action.from, action.to);
+    case 'turn':
+      return turn(list, action.at, action.delta);
+    case 'toggle':
+      return toggleRemoved(list, action.at);
+    case 'reset':
+      return cards(action.count);
+  }
+}
