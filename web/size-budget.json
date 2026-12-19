@@ -4,5 +4,7 @@
   "initialCss": 8000,
   "lazyChunk": 20000,
   "worker": 10000,
-  "wasm": 160000
+  "wasm": {
+    "pdf": 160000
+  }
 }

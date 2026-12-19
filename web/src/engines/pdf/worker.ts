@@ -9,7 +9,7 @@ import { imageSamples } from '@/platform/image-samples';
 import { exposeWorker } from '@/platform/worker-rpc';
 import { zip } from '@/platform/zip';
 import { unpack } from './packed';
-import init, * as wasm from './pkg/engine.js';
+import init, * as wasm from './pkg/pdf.js';
 
 let ready: Promise<unknown> | undefined;
 const load = () => (ready ??= init());
