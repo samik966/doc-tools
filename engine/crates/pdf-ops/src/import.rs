@@ -48,6 +48,8 @@ pub struct Geometry {
     pub y1: f32,
     /// Effective `/Rotate` of the output page: 0, 90, 180 or 270.
     pub rotate: i32,
+    /// Size of a user-space unit in points (`/UserUnit`, default 1).
+    pub user_unit: f32,
 }
 
 impl Geometry {
@@ -62,6 +64,12 @@ impl Geometry {
             x1: b.x1 as f32,
             y1: b.y1 as f32,
             rotate: rotation(page, spec.turns),
+            user_unit: page
+                .raw()
+                .get::<Number>(b"UserUnit")
+                .map(|n| n.as_f64() as f32)
+                .filter(|u| u.is_finite() && *u > 0.0)
+                .unwrap_or(1.0),
         })
     }
 }
@@ -141,6 +149,7 @@ impl Output {
             written: HashSet::new(),
             order: Vec::new(),
             copy_catalog: false,
+            skip_catalog: &[],
             first,
         }
     }
@@ -190,11 +199,13 @@ pub struct Importer<'a> {
     /// Source page indices, in the order written.
     order: Vec<usize>,
     copy_catalog: bool,
+    /// Catalog entries not to copy, on top of those that never apply.
+    skip_catalog: &'a [&'a [u8]],
     /// The output had no pages when this importer started.
     first: bool,
 }
 
-impl Importer<'_> {
+impl<'a> Importer<'a> {
     /// Number of pages in the source.
     pub fn source_pages(&self) -> usize {
         self.src.pages().len()
@@ -219,6 +230,12 @@ impl Importer<'_> {
     /// pages by object and by index.
     pub fn catalog(&mut self) {
         self.copy_catalog = true;
+    }
+
+    /// Leave these entries out when copying the catalog, e.g. claims about
+    /// the document that the caller's changes make untrue.
+    pub fn skip_catalog_entries(&mut self, keys: &'a [&'a [u8]]) {
+        self.skip_catalog = keys;
     }
 
     /// Write the catalog if requested, and every object the copied pages
@@ -274,7 +291,9 @@ impl Importer<'_> {
         for (key, value) in catalog.entries() {
             // Perms (signatures) and the old page tree no longer apply; Threads
             // point at page beads, which aren't copied.
-            if matches!(key.as_ref(), b"Type" | b"Pages" | b"Perms" | b"Threads") {
+            if matches!(key.as_ref(), b"Type" | b"Pages" | b"Perms" | b"Threads")
+                || self.skip_catalog.contains(&key.as_ref())
+            {
                 continue;
             }
             write_value(out.insert(Name(key.as_ref())), value, &mut ctx);
@@ -735,39 +754,11 @@ fn write_number(obj: Obj<'_>, n: Number) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_util::{fixture, qpdf_check};
+    use crate::test_util::{build, fixture, qpdf_check, stream};
     use crate::Files;
     use hayro_syntax::object::Array;
 
     /// A PDF from object bodies numbered from 1; object 1 is the catalog.
-    fn build(objects: &[&str]) -> Vec<u8> {
-        let mut out = b"%PDF-1.7\n".to_vec();
-        let mut offsets = Vec::new();
-        for (i, body) in objects.iter().enumerate() {
-            offsets.push(out.len());
-            out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
-        }
-        let xref = out.len();
-        out.extend_from_slice(
-            format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
-        );
-        for o in offsets {
-            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
-        }
-        out.extend_from_slice(
-            format!(
-                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
-                objects.len() + 1
-            )
-            .as_bytes(),
-        );
-        out
-    }
-
-    fn stream(data: &str) -> String {
-        format!("<< /Length {} >>\nstream\n{data}\nendstream", data.len())
-    }
-
     /// Two pages; page 1 links to page 2 and the catalog opens on page 1.
     fn linked() -> Vec<u8> {
         build(&[

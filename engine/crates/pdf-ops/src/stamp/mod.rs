@@ -53,7 +53,7 @@ pub struct PageNumbers<'a> {
 pub struct Watermark<'a> {
     pub text: &'a str,
     /// Font size in points; `None` fits the text to the page. A size too
-    /// large for a page is reduced to fit.
+    /// large for a page is reduced to fit, width and height.
     pub size: Option<f32>,
     /// 0 (invisible) to 1 (opaque).
     pub opacity: f32,
@@ -130,17 +130,17 @@ pub fn watermark(file: &Files, options: &Watermark<'_>) -> Result<Vec<u8>, Error
     stamp(file, font, o.opacity, |_, _, (w, h)| {
         // Direction of the baseline: the diagonal's unit vector, or +x.
         // (Square roots only: trigonometry would add a libm to the wasm.)
-        let length = if o.diagonal {
-            (w * w + h * h).sqrt()
-        } else {
-            w
-        };
-        let (cos, sin) = if o.diagonal && length > 0.0 {
-            (w / length, h / length)
+        let diagonal = (w * w + h * h).sqrt();
+        let (cos, sin) = if o.diagonal && diagonal > 0.0 {
+            (w / diagonal, h / diagonal)
         } else {
             (1.0, 0.0)
         };
-        let fit = WATERMARK_FILL * length / unit_width.max(f32::EPSILON);
+        // The text's box (width × cap height per unit of size), turned onto
+        // the baseline, must stay inside the page in both directions.
+        let across = unit_width * cos + CAP_HEIGHT * sin;
+        let up = unit_width * sin + CAP_HEIGHT * cos;
+        let fit = WATERMARK_FILL * (w / across).min(h / up);
         let size = o.size.map_or(fit, |s| s.min(fit)).min(MAX_SIZE);
         // Centre the text's box (width × cap height) on the page centre.
         let (dx, dy) = (-unit_width * size / 2.0, -CAP_HEIGHT * size / 2.0);
@@ -240,11 +240,16 @@ where
         let Some(g) = Geometry::of(&src, spec) else {
             continue;
         };
-        let (w, h) = (g.x1 - g.x0, g.y1 - g.y0);
+        // Draw in points: the overlay scales back to user units below.
+        let u = g.user_unit;
+        let (w, h) = ((g.x1 - g.x0) * u, (g.y1 - g.y0) * u);
         let view = if g.rotate % 180 == 0 { (w, h) } else { (h, w) };
         if let Some(text) = draw(index, count, view)? {
             let mut content = Content::new();
             content.transform(view_to_user(&g));
+            if u != 1.0 {
+                content.transform([1.0 / u, 0.0, 0.0, 1.0 / u, 0.0, 0.0]);
+            }
             if state.is_some() {
                 content.set_parameters(Name(b"G0"));
             }
@@ -276,9 +281,23 @@ where
     }
     let mut importer = out.importer(&src);
     importer.catalog();
+    if declares_pdfa(&src) {
+        // Unembedded standard fonts (and transparency, for watermarks) break
+        // PDF/A conformance, so the copy mustn't claim it.
+        importer.skip_catalog_entries(&[b"Metadata", b"OutputIntents"]);
+    }
     importer.pages(&specs);
     importer.finish();
     Ok(out.finish())
+}
+
+/// Whether the document's XMP metadata identifies it as PDF/A.
+fn declares_pdfa(src: &hayro_syntax::Pdf) -> bool {
+    let xref = src.xref();
+    xref.get::<hayro_syntax::object::Dict<'_>>(xref.root_id())
+        .and_then(|root| root.get::<hayro_syntax::object::Stream<'_>>(b"Metadata"))
+        .and_then(|xmp| xmp.decoded().ok())
+        .is_some_and(|xmp| xmp.windows(11).any(|w| w == b"pdfaid:part"))
 }
 
 /// Matrix from displayed space to default user space. The viewer turns the
@@ -381,6 +400,7 @@ mod tests {
             x1: 100.0,
             y1: 200.0,
             rotate: 90,
+            user_unit: 1.0,
         };
         // Displayed bottom-left → user bottom-right; displayed x → user +y.
         let m = view_to_user(&g);
@@ -402,28 +422,93 @@ mod tests {
         assert!(pdf.windows(7).any(|w| w == b"/ca 0.3"));
     }
 
+    /// Font size and text matrix of a stamp's text.
+    fn text_placement(stream: &str) -> (f32, [f32; 6]) {
+        let before = |op: &str| -> Vec<f32> {
+            let line = stream.lines().find(|l| l.ends_with(op)).unwrap();
+            line.split(' ').filter_map(|t| t.parse().ok()).collect()
+        };
+        let size = before(" Tf")[0];
+        let m = before(" Tm");
+        (size, [m[0], m[1], m[2], m[3], m[4], m[5]])
+    }
+
     #[test]
     fn fitted_watermark_stays_on_the_page() {
-        let f = Files::from_vecs(vec![fixture("text-2p.pdf")]);
-        let src = f.open(0).unwrap();
-        let g = Geometry::of(&src, PageSpec::from(0)).unwrap();
-        let (w, h) = (g.x1 - g.x0, g.y1 - g.y0);
-        let options = Watermark {
-            size: Some(900.0),
-            ..DRAFT
-        };
-        let pdf = watermark(&f, &options).unwrap();
-        // The fitted size is well under the requested 900.
-        let stream = &overlays(&pdf)[0];
-        let size: f32 = stream
-            .split("/F0 ")
-            .nth(1)
-            .and_then(|s| s.split(' ').next())
-            .unwrap()
-            .parse()
+        // Short and long texts, horizontal and diagonal, on a portrait page
+        // and on pages displayed landscape (the fixture's /Rotate 90).
+        for (fixture_name, text, diagonal, size) in [
+            ("inherited-3p.pdf", "I", false, None),
+            ("inherited-3p.pdf", "A", true, None),
+            ("text-2p.pdf", "OK", true, None),
+            ("text-2p.pdf", "CONFIDENTIAL DRAFT", true, Some(900.0)),
+        ] {
+            let f = Files::from_vecs(vec![fixture(fixture_name)]);
+            let src = f.open(0).unwrap();
+            let g = Geometry::of(&src, PageSpec::from(0)).unwrap();
+            let (w, h) = (g.x1 - g.x0, g.y1 - g.y0);
+            let (w, h) = if g.rotate % 180 == 0 { (w, h) } else { (h, w) };
+            let options = Watermark {
+                text,
+                diagonal,
+                size,
+                ..DRAFT
+            };
+            let pdf = watermark(&f, &options).unwrap();
+            let (size, [a, b, c, d, e, f]) = text_placement(&overlays(&pdf)[0]);
+            let width = Font::HelveticaBold.width(&encode(text).unwrap()) * size;
+            for (x, y) in [
+                (0.0, 0.0),
+                (width, 0.0),
+                (0.0, CAP_HEIGHT * size),
+                (width, CAP_HEIGHT * size),
+            ] {
+                let (px, py) = (a * x + c * y + e, b * x + d * y + f);
+                assert!(
+                    (-0.5..=w + 0.5).contains(&px) && (-0.5..=h + 0.5).contains(&py),
+                    "{text:?} corner ({px}, {py}) outside {w}×{h}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn drops_the_pdfa_claim_but_keeps_other_entries() {
+        let xmp =
+            "<x:xmpmeta><rdf:Description pdfaid:part=\"2\" pdfaid:conformance=\"B\"/></x:xmpmeta>";
+        let src = crate::test_util::build(&[
+            "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R /OutputIntents [] /PageMode /UseOutlines >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            &crate::test_util::stream(xmp),
+        ]);
+        let f = Files::from_vecs(vec![src]);
+        let pdf = watermark(&f, &DRAFT).unwrap();
+        qpdf_check(&pdf);
+        let doc = hayro_syntax::Pdf::new(pdf).unwrap();
+        let root = doc
+            .xref()
+            .get::<hayro_syntax::object::Dict<'_>>(doc.xref().root_id())
             .unwrap();
-        let width = Font::HelveticaBold.width(b"DRAFT") * size;
-        assert!(width <= WATERMARK_FILL * w.hypot(h) + 1.0, "{size}");
+        assert!(root.contains_key(b"PageMode"));
+        assert!(!root.contains_key(b"Metadata") && !root.contains_key(b"OutputIntents"));
+    }
+
+    #[test]
+    fn sizes_are_points_whatever_the_user_unit() {
+        let src = crate::test_util::build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 240] /UserUnit 4 >>",
+        ]);
+        let f = Files::from_vecs(vec![src]);
+        let pdf = page_numbers(&f, &NUMBERS).unwrap();
+        qpdf_check(&pdf);
+        let stream = &overlays(&pdf)[0];
+        // Laid out on a 1200×960 pt page, then scaled to user units.
+        assert!(stream.contains("0.25 0 0 0.25 0 0 cm"), "{stream}");
+        let (_, m) = text_placement(stream);
+        assert_eq!(m[5], NUMBERS.margin);
     }
 
     #[test]
