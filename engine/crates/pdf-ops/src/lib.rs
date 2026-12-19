@@ -22,6 +22,6 @@ mod merge;
 mod test_util;
 
 pub use error::Error;
-pub use import::Output;
+pub use import::{Geometry, Importer, Output, Overlay, PageSpec};
 pub use input::Files;
 pub use merge::merge;
