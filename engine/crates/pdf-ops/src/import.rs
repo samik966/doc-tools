@@ -50,6 +50,22 @@ pub struct Geometry {
     pub rotate: i32,
 }
 
+impl Geometry {
+    /// Visible area and final rotation page `spec` of `src` will have in
+    /// the output. Read before importing, to build the page's overlay.
+    pub fn of(src: &Source, spec: PageSpec) -> Option<Self> {
+        let page = src.pages().get(spec.index)?;
+        let b = page.intersected_crop_box();
+        Some(Self {
+            x0: b.x0 as f32,
+            y0: b.y0 as f32,
+            x1: b.x1 as f32,
+            y1: b.y1 as f32,
+            rotate: rotation(page, spec.turns),
+        })
+    }
+}
+
 /// The PDF being built.
 pub struct Output {
     pdf: Pdf,
@@ -182,19 +198,6 @@ impl Importer<'_> {
     /// Number of pages in the source.
     pub fn source_pages(&self) -> usize {
         self.src.pages().len()
-    }
-
-    /// Visible area and final rotation page `spec` will have in the output.
-    pub fn geometry(&self, spec: PageSpec) -> Option<Geometry> {
-        let page = self.src.pages().get(spec.index)?;
-        let b = page.intersected_crop_box();
-        Some(Geometry {
-            x0: b.x0 as f32,
-            y0: b.y0 as f32,
-            x1: b.x1 as f32,
-            y1: b.y1 as f32,
-            rotate: rotation(page, spec.turns),
-        })
     }
 
     /// Append pages in the given order. Out-of-range indices are ignored;
@@ -1030,12 +1033,10 @@ mod tests {
     fn geometry_matches_written_page() {
         let files = Files::from_vecs(vec![fixture("inherited-3p.pdf")]);
         let src = files.open(0).unwrap();
-        let mut out = Output::new();
-        let importer = out.importer(&src);
-        let g = importer.geometry(spec(0, 1)).unwrap();
+        let g = Geometry::of(&src, spec(0, 1)).unwrap();
         assert_eq!(g.rotate, 180);
         assert!(g.x1 > g.x0 && g.y1 > g.y0);
-        assert!(importer.geometry(PageSpec::from(99)).is_none());
+        assert!(Geometry::of(&src, PageSpec::from(99)).is_none());
     }
 
     #[test]
