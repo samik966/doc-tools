@@ -39,4 +39,9 @@ describe('zip', () => {
     expect(view.getUint16(10, true)).toBe((3 << 11) | (4 << 5) | 3);
     expect(view.getUint16(12, true)).toBe((46 << 9) | (1 << 5) | 2);
   });
+
+  it('refuses more entries than a ZIP can index', () => {
+    const entries = Array.from({ length: 0x10000 }, () => ({ name: 'a', data: new Uint8Array() }));
+    expect(() => zip(entries)).toThrow('more than 65,535 files');
+  });
 });

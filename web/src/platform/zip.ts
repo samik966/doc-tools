@@ -1,8 +1,9 @@
 /**
  * Minimal ZIP writer (APPNOTE 6.3.x): entries are stored uncompressed, which
- * suits PDFs (already compressed) and keeps this tiny. No ZIP64, so the
- * archive must stay under 4 GiB.
+ * suits PDFs (already compressed) and keeps this tiny. Without ZIP64, an
+ * archive holds at most 65,535 entries and 4 GiB.
  */
+import { EngineError } from './errors';
 
 export interface ZipEntry {
   name: string;
@@ -42,6 +43,18 @@ export function zip(entries: ZipEntry[], date = new Date()): Uint8Array {
   }));
   const localSize = files.reduce((n, f) => n + 30 + f.nameBytes.length + f.data.length, 0);
   const centralSize = files.reduce((n, f) => n + 46 + f.nameBytes.length, 0);
+  if (files.length > 0xffff) {
+    throw new EngineError(
+      'too_many_files',
+      'That would make more than 65,535 files. Put more pages in each file.',
+    );
+  }
+  if (localSize + centralSize + 22 > 0xffffffff) {
+    throw new EngineError(
+      'too_large',
+      'The files add up to more than 4 GB, the most a ZIP file can hold.',
+    );
+  }
   const out = new Uint8Array(localSize + centralSize + 22);
   const view = new DataView(out.buffer);
   let pos = 0;

@@ -5,6 +5,7 @@
  */
 import { exposeWorker } from '@/platform/worker-rpc';
 import { zip } from '@/platform/zip';
+import { unpack } from './packed';
 import init, * as wasm from './pkg/engine.js';
 
 let ready: Promise<unknown> | undefined;
@@ -22,6 +23,12 @@ function concat(files: ArrayBuffer[]): { data: Uint8Array; lengths: Uint32Array 
   return { data, lengths };
 }
 
+/** A split result: the only PDF, or a ZIP of all of them. */
+export interface SplitResult {
+  data: Uint8Array;
+  zipped: boolean;
+}
+
 const api = {
   async merge(files: ArrayBuffer[]): Promise<Uint8Array> {
     await load();
@@ -34,16 +41,18 @@ const api = {
     return wasm.page_count(new Uint8Array(file));
   },
 
-  async split(file: ArrayBuffer, groups: number[][], names: string[]): Promise<Uint8Array> {
+  async split(file: ArrayBuffer, groups: number[][], names: string[]): Promise<SplitResult> {
     await load();
-    const packed = wasm.split(
-      new Uint8Array(file),
-      Uint32Array.from(groups.flat()),
-      Uint32Array.from(groups, (g) => g.length),
+    const pdfs = unpack(
+      wasm.split(
+        new Uint8Array(file),
+        Uint32Array.from(groups.flat()),
+        Uint32Array.from(groups, (g) => g.length),
+      ),
     );
-    const pdfs = unpack(packed);
-    if (pdfs.length === 1 && pdfs[0]) return pdfs[0];
-    return zip(pdfs.map((data, i) => ({ name: names[i] ?? `part-${i + 1}.pdf`, data })));
+    const [only] = pdfs;
+    if (pdfs.length === 1 && only) return { data: only, zipped: false };
+    return { data: zip(pdfs.map((data, i) => ({ name: names[i] as string, data }))), zipped: true };
   },
 
   async rotate(file: ArrayBuffer, turns: number[]): Promise<Uint8Array> {
@@ -51,19 +60,6 @@ const api = {
     return wasm.rotate(new Uint8Array(file), Uint8Array.from(turns));
   },
 };
-
-/** Views into the engine's packed result: u32 count, u32 lengths, then the files. */
-function unpack(packed: Uint8Array): Uint8Array[] {
-  const view = new DataView(packed.buffer, packed.byteOffset, packed.byteLength);
-  const count = view.getUint32(0, true);
-  let offset = 4 * (count + 1);
-  return Array.from({ length: count }, (_, i) => {
-    const length = view.getUint32(4 * (i + 1), true);
-    const file = packed.subarray(offset, offset + length);
-    offset += length;
-    return file;
-  });
-}
 
 export type PdfWorkerApi = typeof api;
 exposeWorker(api);

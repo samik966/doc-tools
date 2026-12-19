@@ -2,8 +2,12 @@
  * Public API of the PDF engine. Features import only this file.
  * The worker and its WASM module load on the first call.
  */
+
+import { EngineError } from '@/platform/errors';
 import { createWorkerClient } from '@/platform/worker-rpc';
-import type { PdfWorkerApi } from './worker';
+import type { PdfWorkerApi, SplitResult } from './worker';
+
+export type { SplitResult };
 
 const client = createWorkerClient<PdfWorkerApi>(
   () => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module', name: 'pdf-engine' }),
@@ -23,11 +27,18 @@ export function pageCount(file: ArrayBuffer): Promise<number> {
 }
 
 /**
- * Split one PDF into a file per group of 0-based page indices. One group
- * returns that PDF; several return a ZIP whose entries are named by `names`.
- * The buffer is transferred.
+ * Split one PDF into a file per group of 0-based page indices. One group gives
+ * that PDF; several give a ZIP with one entry per group, named by `names`
+ * (one name per group). The buffer is transferred.
  */
-export function split(file: ArrayBuffer, groups: number[][], names: string[]): Promise<Uint8Array> {
+export function split(
+  file: ArrayBuffer,
+  groups: number[][],
+  names: string[],
+): Promise<SplitResult> {
+  if (names.length !== groups.length) {
+    return Promise.reject(new EngineError('bad_request', 'Each part needs a file name.'));
+  }
   return client.call('split', [file, groups, names], [file]);
 }
 

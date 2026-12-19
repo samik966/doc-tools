@@ -7,7 +7,7 @@ use crate::{Error, Files, Output, PageSpec};
 /// forms and other document-level entries are kept.
 ///
 /// Errors: [`Error::NoInput`] without a file, the file's open error, and
-/// [`Error::PageOutOfRange`] when `turns` is longer than the document.
+/// [`Error::BadRequest`] when `turns` is longer than the document.
 pub fn rotate(file: &Files, turns: &[u8]) -> Result<Vec<u8>, Error> {
     if file.is_empty() {
         return Err(Error::NoInput);
@@ -15,10 +15,7 @@ pub fn rotate(file: &Files, turns: &[u8]) -> Result<Vec<u8>, Error> {
     let src = file.open(0)?;
     let count = src.pages().len();
     if turns.len() > count {
-        return Err(Error::PageOutOfRange {
-            page: turns.len() - 1,
-            count,
-        });
+        return Err(Error::BadRequest);
     }
     let specs: Vec<PageSpec> = (0..count)
         .map(|index| PageSpec {
@@ -78,10 +75,7 @@ mod tests {
     #[test]
     fn validates_input() {
         let f = Files::from_vecs(vec![fixture("text-2p.pdf")]);
-        assert_eq!(
-            rotate(&f, &[0, 0, 1]),
-            Err(Error::PageOutOfRange { page: 2, count: 2 })
-        );
+        assert_eq!(rotate(&f, &[0, 0, 1]), Err(Error::BadRequest));
         assert_eq!(
             rotate(&Files::from_vecs(vec![fixture("encrypted-user.pdf")]), &[]),
             Err(Error::PasswordRequired { index: 0 })

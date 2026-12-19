@@ -20,31 +20,27 @@ pub fn merge(data: Vec<u8>, lengths: Vec<u32>) -> Result<Vec<u8>, JsError> {
 /// Number of pages in one file.
 #[wasm_bindgen]
 pub fn page_count(data: Vec<u8>) -> Result<u32, JsError> {
-    let count = pdf_ops::page_count(&single(data)).map_err(to_js)?;
-    Ok(u32::try_from(count).unwrap_or(u32::MAX))
+    // usize is 32 bits on wasm32.
+    pdf_ops::page_count(&single(data))
+        .map(|n| n as u32)
+        .map_err(to_js)
 }
 
 /// Split one file into several. `pages` holds every group's 0-based page
 /// indices back to back; `group_lengths` says how many belong to each group.
 ///
 /// Returns the PDFs back to back behind a header of little-endian `u32`s: the
-/// number of files, then each file's byte length.
+/// number of files, then each file's byte length. Read by `unpack` in
+/// `web/src/engines/pdf/packed.ts`.
 #[wasm_bindgen]
 pub fn split(data: Vec<u8>, pages: Vec<u32>, group_lengths: Vec<u32>) -> Result<Vec<u8>, JsError> {
-    let mut rest = pages.as_slice();
-    let mut groups = Vec::with_capacity(group_lengths.len());
-    for &len in &group_lengths {
-        let (group, tail) = rest.split_at(rest.len().min(len as usize));
-        groups.push(group.iter().map(|&p| p as usize).collect());
-        rest = tail;
-    }
+    let groups = pdf_ops::groups_from_flat(&pages, &group_lengths).map_err(to_js)?;
     let files = pdf_ops::split(&single(data), &groups).map_err(to_js)?;
 
     let body: usize = files.iter().map(Vec::len).sum();
     let mut out = Vec::with_capacity(4 * (files.len() + 1) + body);
-    let header = std::iter::once(files.len()).chain(files.iter().map(Vec::len));
-    for n in header {
-        out.extend_from_slice(&u32::try_from(n).unwrap_or(u32::MAX).to_le_bytes());
+    for n in std::iter::once(files.len()).chain(files.iter().map(Vec::len)) {
+        out.extend_from_slice(&(n as u32).to_le_bytes()); // usize is 32 bits on wasm32
     }
     for file in &files {
         out.extend_from_slice(file);
@@ -60,6 +56,6 @@ pub fn rotate(data: Vec<u8>, turns: Vec<u8>) -> Result<Vec<u8>, JsError> {
 
 /// One file, without copying its bytes.
 fn single(data: Vec<u8>) -> Files {
-    let len = u32::try_from(data.len()).unwrap_or(u32::MAX);
+    let len = data.len() as u32; // usize is 32 bits on wasm32
     Files::from_concatenated(data, &[len])
 }

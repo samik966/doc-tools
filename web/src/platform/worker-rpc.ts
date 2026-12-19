@@ -4,7 +4,8 @@
  * - The worker side exposes an object of async functions with `exposeWorker`.
  * - The main side calls them through `createWorkerClient`, passing a transfer
  *   list so large buffers move between threads without copying.
- * - Uint8Array results are transferred back automatically.
+ * - Uint8Array results, and Uint8Arrays directly inside a result object, are
+ *   transferred back automatically.
  * - Errors arrive as `EngineError` with a stable `code` and a user-facing message.
  */
 import { EngineError } from './errors';
@@ -30,13 +31,25 @@ export function exposeWorker(api: WorkerApi): void {
       const fn = api[method] as ((...a: unknown[]) => unknown) | undefined;
       if (!fn) throw new EngineError('unknown_method', `Unknown method: ${method}`);
       const value = await fn(...args);
-      const transfer = value instanceof Uint8Array ? [value.buffer as ArrayBuffer] : [];
+      const transfer = transferables(value);
       self.postMessage({ id, ok: true, value } satisfies Response, { transfer });
     } catch (error) {
       const e = EngineError.from(error);
       self.postMessage({ id, ok: false, code: e.code, message: e.message } satisfies Response);
     }
   };
+}
+
+/** Buffers of a result: the value itself, or the direct values of a plain object. */
+function transferables(value: unknown): ArrayBuffer[] {
+  const values =
+    value instanceof Uint8Array
+      ? [value]
+      : typeof value === 'object' && value
+        ? Object.values(value)
+        : [];
+  const buffers = values.flatMap((v) => (v instanceof Uint8Array ? [v.buffer as ArrayBuffer] : []));
+  return [...new Set(buffers)];
 }
 
 export interface WorkerClient<T extends WorkerApi> {

@@ -5,14 +5,13 @@ import {
   Button,
   Choice,
   Field,
-  type FileItem,
   FileList,
   FilePicker,
   ResultCard,
   Status,
   ToolLayout,
-  toFileItems,
   useJob,
+  useSingleFile,
 } from '@/ui';
 import { planRotation, type Scope } from './plan';
 
@@ -27,12 +26,9 @@ const SCOPES = [
 ] as const;
 
 export default function RotatePdf() {
-  const [items, setItems] = useState<FileItem[]>([]);
-  const [notPdf, setNotPdf] = useState(false);
   const [angle, setAngle] = useState<(typeof ANGLES)[number]['value']>('1');
   const [scope, setScope] = useState<Scope>('all');
   const [ranges, setRanges] = useState('');
-  const pages = useJob<number>();
   const job = useJob<Uint8Array>();
   /** Any change to the options makes an earlier result stale. */
   const edit =
@@ -42,23 +38,11 @@ export default function RotatePdf() {
       job.reset();
     };
 
-  const file = items[0]?.file;
-  const count = pages.state.status === 'done' ? pages.state.result : undefined;
+  const input = useSingleFile({ accept: isPdf, inspect: pageCount, onChange: job.reset });
+  const { file } = input;
+  const count = input.info.status === 'done' ? input.info.result : undefined;
   const plan = count === undefined ? undefined : planRotation(Number(angle), scope, ranges, count);
 
-  const choose = (files: File[]) => {
-    const picked = files[0];
-    setNotPdf(picked !== undefined && !isPdf(picked));
-    if (!picked || !isPdf(picked)) return;
-    setItems(toFileItems([picked]));
-    job.reset();
-    pages.run(async () => pageCount(await picked.arrayBuffer()));
-  };
-  const clear = (next: FileItem[]) => {
-    setItems(next);
-    job.reset();
-    pages.reset();
-  };
   const run = () => {
     if (!file || !plan?.ok) return;
     const { turns } = plan;
@@ -96,8 +80,8 @@ export default function RotatePdf() {
           >
             Rotate PDF
           </Button>
-          {pages.state.status === 'error' && (
-            <Status tone="error">{pages.state.error.message}</Status>
+          {input.info.status === 'error' && (
+            <Status tone="error">{input.info.error.message}</Status>
           )}
           {state.status === 'running' && <Status tone="working">Rotating…</Status>}
           {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
@@ -116,10 +100,10 @@ export default function RotatePdf() {
         accept=".pdf,application/pdf"
         label="Choose a PDF"
         hint="or drop it here · it stays on this device"
-        onFiles={choose}
+        onFiles={input.choose}
       />
-      {notPdf && <Status tone="info">That file isn't a PDF.</Status>}
-      <FileList items={items} onChange={clear} />
+      {input.rejected && <Status tone="info">That file isn't a PDF.</Status>}
+      <FileList items={input.items} onChange={input.clear} />
     </ToolLayout>
   );
 }

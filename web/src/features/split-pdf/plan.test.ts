@@ -23,4 +23,9 @@ describe('planSplit', () => {
     });
     expect(planSplit('ranges', '5', 4, 'doc').ok).toBe(false);
   });
+
+  it('names descending and repeated ranges sensibly', () => {
+    const plan = planSplit('ranges', '300-1, 1-2, 1-2', 300, 'doc');
+    expect(plan.ok && plan.names).toEqual(['doc-p300-1.pdf', 'doc-p1-2.pdf', 'doc-p1-2-2.pdf']);
+  });
 });

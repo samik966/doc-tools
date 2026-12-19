@@ -27,7 +27,7 @@ mod test_util;
 pub use error::Error;
 pub use import::{Geometry, Importer, Output, PageSpec};
 pub use info::page_count;
-pub use input::Files;
+pub use input::{groups_from_flat, Files};
 pub use merge::merge;
 pub use rotate::rotate;
 pub use split::split;

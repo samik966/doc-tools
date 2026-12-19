@@ -16,6 +16,8 @@ pub enum Error {
     NoPages,
     /// Page `page` (0-based) doesn't exist in a file of `count` pages.
     PageOutOfRange { page: usize, count: usize },
+    /// The caller's arguments don't fit together (a bug, not a user mistake).
+    BadRequest,
 }
 
 impl Error {
@@ -28,6 +30,7 @@ impl Error {
             Self::UnsupportedEncryption { .. } => "unsupported_encryption",
             Self::NoPages => "no_pages",
             Self::PageOutOfRange { .. } => "page_out_of_range",
+            Self::BadRequest => "bad_request",
         }
     }
 }
@@ -52,6 +55,7 @@ impl fmt::Display for Error {
                 index + 1
             ),
             Self::NoPages => write!(f, "Select at least one page."),
+            Self::BadRequest => write!(f, "Something went wrong. Reload the page and try again."),
             Self::PageOutOfRange { page, count } => write!(
                 f,
                 "Page {} doesn't exist: the file has {count} page{}.",
