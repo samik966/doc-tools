@@ -25,11 +25,8 @@ pub fn organize(file: &Files, pages: &[(usize, u8)]) -> Result<Vec<u8>, Error> {
     if let Some(&(page, _)) = pages.iter().find(|(p, _)| *p >= count) {
         return Err(Error::PageOutOfRange { page, count });
     }
-    let mut seen = vec![false; count];
-    if pages
-        .iter()
-        .any(|&(p, _)| std::mem::replace(&mut seen[p], true))
-    {
+    let mut seen = std::collections::HashSet::new();
+    if !pages.iter().all(|&(p, _)| seen.insert(p)) {
         return Err(Error::BadRequest);
     }
     let specs: Vec<PageSpec> = pages
