@@ -1,18 +1,19 @@
 .list {
   list-style: none;
-  margin: 16px 0 0;
+  margin: var(--space-4) 0 0;
   padding: 0;
   display: grid;
-  gap: 8px;
+  gap: var(--space-2);
 }
 .row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  background: var(--bg);
-  border: 1px solid var(--line);
+  gap: var(--space-2);
+  min-height: 56px;
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
   border-radius: var(--radius);
+  background: var(--paper);
+  box-shadow: var(--shadow-paper);
 }
 .row[draggable="true"] {
   cursor: grab;
@@ -22,15 +23,10 @@
 }
 .index {
   flex: none;
-  width: 28px;
-  height: 28px;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  background: var(--brand-soft);
-  color: var(--brand);
+  min-width: 1.5em;
+  color: var(--muted);
   font-weight: 700;
-  font-size: 14px;
+  font-variant-numeric: tabular-nums;
 }
 .name {
   flex: 1;
@@ -38,9 +34,11 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: 650;
 }
 .size {
   flex: none;
   color: var(--muted);
-  font-size: 14px;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
 }

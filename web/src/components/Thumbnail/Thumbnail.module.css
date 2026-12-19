@@ -2,23 +2,18 @@
   position: relative;
   overflow: hidden;
   width: 100%;
-  background: var(--surface);
-  border-radius: 4px;
+  background: transparent;
 }
 .picture {
   position: absolute;
   top: 50%;
   left: 50%;
   display: block;
-  background: #fff;
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.18);
-  transition: transform 0.15s ease-out;
+  background: #fff; /* page colour, the same in both themes */
+  border-radius: var(--radius-sheet);
+  box-shadow: var(--shadow-paper);
+  transition: transform var(--duration-base) var(--ease-out);
 }
 .frame:not([data-status="done"]) .picture {
   visibility: hidden;
-}
-@media (prefers-reduced-motion: reduce) {
-  .picture {
-    transition: none;
-  }
 }

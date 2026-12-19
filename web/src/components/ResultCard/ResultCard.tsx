@@ -12,17 +12,19 @@ interface Props {
   details?: string | undefined;
 }
 
+/** "62 ms" under a second, "1.4 s" from there. */
+function formatDuration(ms: number): string {
+  return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
+}
+
 export function ResultCard({ name, data, mime, ms, details }: Props) {
-  const meta = [
-    formatBytes(data instanceof Blob ? data.size : data.byteLength),
-    details,
-    ms !== undefined && `done in ${Math.round(ms)} ms`,
-  ]
+  const meta = [formatBytes(data instanceof Blob ? data.size : data.byteLength), details]
     .filter(Boolean)
-    .join(' · ');
+    .join(', ');
   return (
     <section className={styles.card} aria-label="Result">
       <div className={styles.text}>
+        {ms !== undefined && <span className={styles.done}>Done in {formatDuration(ms)}</span>}
         <strong className={styles.name}>{name}</strong>
         <span className={styles.meta}>{meta}</span>
       </div>

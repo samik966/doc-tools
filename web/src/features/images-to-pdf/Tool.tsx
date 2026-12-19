@@ -98,7 +98,7 @@ export default function ImagesToPdf() {
         accept="image/*,.heic,.heif"
         multiple
         label="Choose images"
-        hint="JPG, PNG, WebP, GIF… · they stay on this device"
+        hint="JPG, PNG, WebP, GIF…"
         onFiles={add}
       />
       {skipped > 0 && (

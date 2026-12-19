@@ -57,7 +57,7 @@ export const PageCard = memo(function PageCard({
       onDrop={(e) => e.preventDefault()}
     >
       <Thumbnail load={load} aspect={aspect} turns={card.turns} label={`Page ${n}`} />
-      <span className={styles.number}>{card.removed ? `Page ${n} · removed` : `Page ${n}`}</span>
+      <span className={styles.number}>{card.removed ? `Page ${n}, removed` : `Page ${n}`}</span>
       <div className={styles.actions}>
         <Button
           variant="quiet"

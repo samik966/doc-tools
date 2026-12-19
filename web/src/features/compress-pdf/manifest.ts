@@ -5,7 +5,5 @@ export const manifest: ToolManifest = {
   title: 'Compress PDF',
   summary: 'Make a PDF smaller without touching its images, fonts or text quality.',
   category: 'optimize',
-  from: 'PDF',
-  to: 'PDF',
   load: () => import('./Tool'),
 };

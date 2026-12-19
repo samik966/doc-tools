@@ -1,23 +1,23 @@
 .grid {
   list-style: none;
-  margin: 16px 0 0;
+  margin: var(--space-4) 0 0;
   padding: 0;
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
-  gap: 12px;
+  gap: var(--space-3);
 }
 .card {
   display: grid;
   gap: 6px;
-  padding: 8px;
-  background: var(--bg);
-  border: 1px solid var(--line);
+  padding: var(--space-2);
+  border: 1px dashed transparent;
   border-radius: var(--radius);
   cursor: grab;
 }
 .number {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
   text-align: center;
 }
 .actions {
@@ -31,7 +31,7 @@
   opacity: 0.4;
 }
 .card[data-removed] {
-  border-style: dashed;
+  border-color: var(--rule-strong);
 }
 .card[data-removed] > :first-child,
 .card[data-removed] > .number {

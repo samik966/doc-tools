@@ -1,39 +1,66 @@
+/* Touch first: a large button. Where a mouse can drag files, it becomes a drop zone. */
 .zone {
-  border: 2px dashed var(--line-strong);
-  border-radius: calc(var(--radius) * 1.5);
-  background: var(--surface);
-  transition:
-    border-color 0.15s,
-    background 0.15s;
-}
-.zone.over,
-.zone:hover {
-  border-color: var(--brand);
-  background: var(--brand-soft);
+  border-radius: var(--radius-lg);
 }
 .button {
   all: unset;
   box-sizing: border-box;
   display: grid;
-  gap: 6px;
+  gap: var(--space-1);
   place-items: center;
+  align-content: center;
   width: 100%;
-  min-height: 160px;
-  padding: 24px;
+  min-height: 64px;
+  padding: var(--space-3) var(--space-5);
+  border-radius: inherit;
+  background: var(--pen);
+  color: var(--on-pen);
   text-align: center;
   cursor: pointer;
-  border-radius: inherit;
+  touch-action: manipulation;
+  transition: transform var(--duration-press) var(--ease-out);
+}
+.button:active {
+  transform: scale(0.98);
 }
 .button:focus-visible {
-  outline: 3px solid var(--brand);
+  outline: 2px solid var(--pen);
   outline-offset: 2px;
 }
 .label {
-  font-size: 19px;
+  font-size: var(--text-md);
   font-weight: 700;
-  color: var(--brand);
 }
 .hint {
-  color: var(--muted);
-  font-size: 14px;
+  font-size: var(--text-sm);
+  opacity: 0.85;
+}
+@media (hover: hover) and (pointer: fine) {
+  .zone {
+    border: 2px dashed var(--rule-strong);
+    transition:
+      border-color var(--duration-fast) ease,
+      background-color var(--duration-fast) ease;
+  }
+  .zone:hover,
+  .zone.over {
+    border-color: var(--pen);
+    background: var(--pen-soft);
+  }
+  .button {
+    min-height: 168px;
+    background: transparent;
+    color: var(--ink);
+  }
+  .button:active {
+    transform: none;
+  }
+  .label {
+    color: var(--pen);
+    font-size: var(--text-lg);
+  }
+  .hint {
+    color: var(--muted);
+    opacity: 1;
+  }
 }

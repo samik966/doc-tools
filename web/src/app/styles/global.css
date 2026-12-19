@@ -1,3 +1,35 @@
+/* Atkinson Hyperlegible Next (OFL-1.1, fonts/OFL.txt): latin is always used, latin-ext only when the text needs it. */
+@font-face {
+  font-family: "Atkinson Hyperlegible Next";
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url("./fonts/atkinson-hyperlegible-next-latin-wght-normal.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Atkinson Hyperlegible Next";
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url("./fonts/atkinson-hyperlegible-next-latin-ext-wght-normal.woff2") format("woff2");
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F,
+    U+A720-A7FF;
+}
+/* Arial (or Liberation Sans) sized to the web font's metrics, so text doesn't move when it arrives. */
+@font-face {
+  font-family: "Atkinson Fallback";
+  src: local("Arial"), local("Liberation Sans"), local("Helvetica");
+  size-adjust: 99.3%;
+  ascent-override: 99.1%;
+  descent-override: 31.8%;
+  line-gap-override: 0%;
+}
+
 *,
 *::before,
 *::after {
@@ -5,39 +37,56 @@
 }
 html {
   -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
 }
 body {
   margin: 0;
-  background: var(--bg);
+  min-height: 100dvh;
+  background: var(--desk);
   color: var(--ink);
-  font: 16px / 1.55 var(--font);
+  font: var(--text-base) / 1.5 var(--font);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
   overflow-x: clip;
 }
 h1,
 h2,
 h3 {
-  line-height: 1.1;
+  line-height: 1.12;
+  letter-spacing: -0.015em;
+  text-wrap: balance;
+}
+p {
+  text-wrap: pretty;
 }
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
   color: inherit;
 }
+a {
+  color: var(--pen);
+}
 :focus-visible {
-  outline: 3px solid var(--brand);
+  outline: 2px solid var(--pen);
   outline-offset: 2px;
 }
 .wrap {
-  max-width: 1200px;
+  max-width: var(--content);
   margin: 0 auto;
-  padding-inline: 20px;
+  padding-inline: var(--gutter);
 }
 /* biome-ignore-start lint/complexity/noImportantStyles: the user's reduced-motion setting must override every component */
 @media (prefers-reduced-motion: reduce) {
-  * {
-    transition: none !important;
-    animation: none !important;
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0s !important;
+    animation-duration: 0s !important;
+    animation-iteration-count: 1 !important;
   }
 }
 /* biome-ignore-end lint/complexity/noImportantStyles: end of reduced-motion override */

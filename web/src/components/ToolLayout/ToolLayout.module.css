@@ -1,17 +1,13 @@
+/* Phone: one column, input first, options and the action under it.
+   Desktop: the document on the left, a flat options panel on the right that stays in view. */
 .layout {
   display: grid;
-  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
-  gap: 24px;
+  gap: var(--space-6);
   align-items: start;
 }
 .panel {
   display: grid;
-  gap: 14px;
-  padding: 20px;
-  border-radius: calc(var(--radius) * 1.5);
-  background: var(--surface);
-  position: sticky;
-  top: 16px;
+  gap: var(--space-4);
 }
 .panel > p {
   margin: 0;
@@ -20,11 +16,15 @@
 .panel > form {
   display: contents;
 }
-@media (max-width: 760px) {
+@media (min-width: 900px) {
   .layout {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) 340px;
+    gap: var(--space-10);
   }
   .panel {
-    position: static;
+    position: sticky;
+    top: var(--space-6);
+    padding-left: var(--space-8);
+    border-left: 1px solid var(--rule);
   }
 }

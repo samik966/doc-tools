@@ -18,7 +18,7 @@ export function ToolPage({ tool }: { tool: ToolManifest }) {
   const Tool = lazyTool(tool);
 
   useEffect(() => {
-    document.title = `${tool.title} · Doc Tools`;
+    document.title = `${tool.title} – Doc Tools`;
     window.scrollTo(0, 0);
     return () => {
       document.title = 'Doc Tools';

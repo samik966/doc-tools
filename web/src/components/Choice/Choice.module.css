@@ -6,38 +6,27 @@
 }
 .legend {
   padding: 0;
-  margin-bottom: 6px;
-  font-weight: 600;
+  margin-bottom: var(--space-1);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 700;
 }
 .options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
+  display: grid;
 }
 .option {
-  position: relative;
-}
-.option input {
-  position: absolute;
-  opacity: 0;
-  inset: 0;
-  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--tap);
+  border-bottom: 1px solid var(--rule);
   cursor: pointer;
 }
-.option span {
-  display: block;
-  padding: 6px 12px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius);
-  background: var(--bg);
-}
-.option input:checked + span {
-  border-color: var(--brand);
-  background: var(--brand-soft);
-  color: var(--brand);
-  font-weight: 600;
-}
-.option input:focus-visible + span {
-  outline: 2px solid var(--brand);
-  outline-offset: 2px;
+.option input {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  accent-color: var(--pen);
+  cursor: pointer;
 }

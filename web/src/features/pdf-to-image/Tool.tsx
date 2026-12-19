@@ -20,9 +20,9 @@ const FORMATS = [
 ] as const;
 const EXTENSIONS = { png: 'png', jpeg: 'jpg', webp: 'webp' } as const;
 const RESOLUTIONS = [
-  { value: '72', label: 'Screen · 72 dpi' },
-  { value: '150', label: 'Standard · 150 dpi' },
-  { value: '300', label: 'Print · 300 dpi' },
+  { value: '72', label: 'Screen, 72 dpi' },
+  { value: '150', label: 'Standard, 150 dpi' },
+  { value: '300', label: 'Print, 300 dpi' },
 ] as const;
 const SELECTIONS = [
   { value: 'all', label: 'All pages' },
@@ -130,7 +130,7 @@ export default function PdfToImage() {
       <FilePicker
         accept=".pdf,application/pdf"
         label="Choose a PDF"
-        hint="or drop it here · it stays on this device"
+        hint="or drop it here"
         onFiles={input.choose}
       />
       {input.rejected && <Status tone="info">That file isn't a PDF.</Status>}

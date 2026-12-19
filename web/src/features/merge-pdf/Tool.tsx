@@ -62,7 +62,7 @@ export default function MergePdf() {
         accept=".pdf,application/pdf"
         multiple
         label="Choose PDF files"
-        hint="or drop them here · they stay on this device"
+        hint="or drop them here"
         onFiles={add}
       />
       {skipped > 0 && (

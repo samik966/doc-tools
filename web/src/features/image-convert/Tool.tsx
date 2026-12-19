@@ -111,7 +111,7 @@ export default function ImageConvert() {
         accept="image/*,.heic,.heif"
         multiple
         label="Choose images"
-        hint="JPG, PNG, WebP, GIF, AVIF… · they stay on this device"
+        hint="JPG, PNG, WebP, GIF, AVIF…"
         onFiles={add}
       />
       {skipped > 0 && (

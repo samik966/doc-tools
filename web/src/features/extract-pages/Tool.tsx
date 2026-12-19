@@ -93,7 +93,7 @@ export default function ExtractPages() {
       <FilePicker
         accept=".pdf,application/pdf"
         label="Choose a PDF"
-        hint="or drop it here · it stays on this device"
+        hint="or drop it here"
         onFiles={input.choose}
       />
       {input.rejected && <Status tone="info">That file isn't a PDF.</Status>}
