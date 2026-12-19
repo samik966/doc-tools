@@ -43,6 +43,11 @@ pub fn qpdf_check(pdf: &[u8]) {
 
 /// A PDF from object bodies; object `i + 1` is `objects[i]`, the first is the catalog.
 pub fn build(objects: &[&str]) -> Vec<u8> {
+    build_with_trailer(objects, "")
+}
+
+/// Like [`build`], with `extra` added to the trailer dictionary.
+pub fn build_with_trailer(objects: &[&str], extra: &str) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, body) in objects.iter().enumerate() {
@@ -58,7 +63,7 @@ pub fn build(objects: &[&str]) -> Vec<u8> {
     }
     out.extend_from_slice(
         format!(
-            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            "trailer\n<< /Size {} /Root 1 0 R {extra}>>\nstartxref\n{xref}\n%%EOF\n",
             objects.len() + 1
         )
         .as_bytes(),

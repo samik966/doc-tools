@@ -1,5 +1,5 @@
 /**
- * Reads the engine's packed multi-file result, written by `split` in
+ * Reads the engine's packed multi-part result, written by `pack` in
  * `engine/wasm/pdf/src/lib.rs`: a little-endian u32 file count, one u32 byte
  * length per file, then the files back to back. Returns views, not copies.
  */

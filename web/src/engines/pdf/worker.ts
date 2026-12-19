@@ -3,6 +3,7 @@
  * PDF engine worker: loads the WASM module on first use and runs operations
  * off the main thread. Exposed methods receive transferred ArrayBuffers.
  */
+import { deflate } from '@/platform/deflate';
 import { EngineError } from '@/platform/errors';
 import { imageSamples } from '@/platform/image-samples';
 import { exposeWorker } from '@/platform/worker-rpc';
@@ -69,6 +70,18 @@ export interface PageLayout {
 }
 
 /** A split result: the only PDF, or a ZIP of all of them. */
+/** Result of lossless compression. */
+export interface CompressResult {
+  data: Uint8Array;
+  /** Size of the input, in bytes. */
+  before: number;
+  /** `false` when the rewrite wasn't smaller: `data` is then the input. */
+  smaller: boolean;
+}
+
+/** Deflate jobs in flight at once: enough to overlap, few enough to cap memory. */
+const DEFLATE_BATCH = 16;
+
 export interface SplitResult {
   data: Uint8Array;
   zipped: boolean;
@@ -132,6 +145,27 @@ const api = {
       Uint32Array.from(sizes),
       Float32Array.from([layout.paper?.[0] ?? 0, layout.paper?.[1] ?? 0, layout.margin]),
     );
+  },
+
+  async compress(file: ArrayBuffer): Promise<CompressResult> {
+    await load();
+    const input = new Uint8Array(file);
+    // The engine rewrites the file and lists what to deflate; the browser's
+    // native zlib deflates it; the engine assembles the result.
+    const [clean, recoded, ...parts] = unpack(wasm.compress_prepare(input));
+    if (!clean || !recoded)
+      throw new EngineError('bad_request', 'Something went wrong. Reload the page and try again.');
+    const deflated: Uint8Array[] = [];
+    for (let i = 0; i < parts.length; i += DEFLATE_BATCH) {
+      deflated.push(...(await Promise.all(parts.slice(i, i + DEFLATE_BATCH).map(deflate))));
+    }
+    const { data, lengths } = concat(deflated);
+    deflated.length = 0;
+    // Copied: the packed buffer gives no 4-byte alignment.
+    const ids = new Uint32Array(recoded.slice().buffer);
+    const out = wasm.compress_finish(clean, ids, data, lengths);
+    const smaller = out.byteLength < input.byteLength;
+    return { data: smaller ? out : input, before: input.byteLength, smaller };
   },
 
   async rotate(file: ArrayBuffer, turns: number[]): Promise<Uint8Array> {

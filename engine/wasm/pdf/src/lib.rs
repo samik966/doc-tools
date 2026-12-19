@@ -5,6 +5,7 @@
 //! message is `"<code>: <message>"`, where `<code>` is `pdf_ops::Error::code()`.
 
 use pdf_ops::{Error, Files};
+use std::borrow::Cow;
 use wasm_bindgen::prelude::*;
 
 fn to_js(error: Error) -> JsError {
@@ -29,23 +30,69 @@ pub fn page_count(data: Vec<u8>) -> Result<u32, JsError> {
 /// Split one file into several. `pages` holds every group's 0-based page
 /// indices back to back; `group_lengths` says how many belong to each group.
 ///
-/// Returns the PDFs back to back behind a header of little-endian `u32`s: the
-/// number of files, then each file's byte length. Read by `unpack` in
-/// `web/src/engines/pdf/packed.ts`.
+/// Returns the PDFs packed by `pack`.
 #[wasm_bindgen]
 pub fn split(data: Vec<u8>, pages: Vec<u32>, group_lengths: Vec<u32>) -> Result<Vec<u8>, JsError> {
     let groups = pdf_ops::groups_from_flat(&pages, &group_lengths).map_err(to_js)?;
     let files = pdf_ops::split(&single(data), &groups).map_err(to_js)?;
+    Ok(pack(&files))
+}
 
-    let body: usize = files.iter().map(Vec::len).sum();
-    let mut out = Vec::with_capacity(4 * (files.len() + 1) + body);
-    for n in std::iter::once(files.len()).chain(files.iter().map(Vec::len)) {
+/// Byte buffers back to back behind a header of little-endian `u32`s: the
+/// number of buffers, then each one's length. Read by `unpack` in
+/// `web/src/engines/pdf/packed.ts`.
+fn pack<T: AsRef<[u8]>>(parts: &[T]) -> Vec<u8> {
+    let body: usize = parts.iter().map(|p| p.as_ref().len()).sum();
+    let mut out = Vec::with_capacity(4 * (parts.len() + 1) + body);
+    for n in std::iter::once(parts.len()).chain(parts.iter().map(|p| p.as_ref().len())) {
         out.extend_from_slice(&(n as u32).to_le_bytes()); // usize is 32 bits on wasm32
     }
-    for file in &files {
-        out.extend_from_slice(file);
+    for part in parts {
+        out.extend_from_slice(part.as_ref());
     }
-    Ok(out)
+    out
+}
+
+/// Lossless compression, step 1, packed by `pack`: the rewritten document,
+/// the numbers of its re-encoded streams (little-endian `u32`s), then the
+/// data to deflate (see `pdf_ops::Repack::into_deflate`).
+#[wasm_bindgen]
+pub fn compress_prepare(data: Vec<u8>) -> Result<Vec<u8>, JsError> {
+    let clean = pdf_ops::rewrite(&single(data)).map_err(to_js)?;
+    let repack = pdf_ops::Repack::parse(&clean).map_err(to_js)?;
+    let recoded: Vec<u8> = repack
+        .recoded()
+        .iter()
+        .flat_map(|id| id.to_le_bytes())
+        .collect();
+    let mut parts = vec![Cow::Borrowed(clean.as_slice()), Cow::Owned(recoded)];
+    parts.extend(repack.into_deflate());
+    Ok(pack(&parts))
+}
+
+/// Lossless compression, step 2: `clean` and `recoded` from step 1, and its
+/// data deflated (zlib), back to back, with each one's length.
+#[wasm_bindgen]
+pub fn compress_finish(
+    clean: &[u8],
+    recoded: Vec<u32>,
+    deflated: &[u8],
+    lengths: Vec<u32>,
+) -> Result<Vec<u8>, JsError> {
+    let mut parts = Vec::with_capacity(lengths.len());
+    let mut rest = deflated;
+    for len in lengths {
+        let (part, tail) = rest
+            .split_at_checked(len as usize)
+            .ok_or_else(|| to_js(pdf_ops::Error::BadRequest))?;
+        parts.push(part);
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        return Err(to_js(pdf_ops::Error::BadRequest));
+    }
+    let repack = pdf_ops::Repack::parse_planned(clean, &recoded).map_err(to_js)?;
+    repack.assemble(&parts).map_err(to_js)
 }
 
 /// Turn page `i` clockwise by `turns[i]` quarter turns.
