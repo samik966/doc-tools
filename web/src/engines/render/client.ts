@@ -45,12 +45,24 @@ let nextDocument = 0;
 
 /**
  * Open a document for thumbnails. The file goes to the worker by reference.
- * If the worker is replaced (after an idle minute, or a crash), the document
- * is opened again on the next thumbnail.
+ * If the worker was replaced (after an idle minute, or a crash), the document
+ * is opened again, once, for all the thumbnails waiting on it.
  */
 export async function openDocument(file: Blob): Promise<RenderDocument> {
   const id = nextDocument++;
   let closed = false;
+  let reopening: Promise<unknown> | undefined;
+  const reopen = async () => {
+    reopening ??= client.call('open', [id, file]).finally(() => {
+      reopening = undefined;
+    });
+    await reopening;
+    if (closed) {
+      // Closed while reopening: the worker may hold it again.
+      client.call('close', [id]).catch(() => {});
+      throw new EngineError('cancelled', 'The document was closed.');
+    }
+  };
   const sizes = pairs(await client.call('open', [id, file]));
   return {
     pageSizes: sizes,
@@ -58,8 +70,10 @@ export async function openDocument(file: Blob): Promise<RenderDocument> {
       try {
         return await client.call('thumbnail', [id, page, width]);
       } catch (error) {
-        if (closed || !(error instanceof EngineError) || error.code !== 'not_open') throw error;
-        await client.call('open', [id, file]);
+        const lost =
+          error instanceof EngineError && ['not_open', 'worker_crashed'].includes(error.code);
+        if (closed || !lost) throw error;
+        await reopen();
         return client.call('thumbnail', [id, page, width]);
       }
     },

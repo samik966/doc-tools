@@ -63,7 +63,6 @@ export interface WatermarkOptions {
   diagonal: boolean;
 }
 
-/** Page size for images → PDF, in points. No paper: each page fits its image. */
 /** One page of an organized document. */
 export interface OrganizedPage {
   /** 0-based index in the source. */
@@ -72,6 +71,7 @@ export interface OrganizedPage {
   turns: number;
 }
 
+/** Page size for images → PDF, in points. No paper: each page fits its image. */
 export interface PageLayout {
   paper?: readonly [width: number, height: number];
   margin: number;

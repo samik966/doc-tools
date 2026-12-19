@@ -47,7 +47,7 @@ const tooLarge = () =>
     'The image is too large for this browser. Choose a lower resolution.',
   );
 
-/** Size failures here are fixed by a lower resolution: say so. */
+/** Size failures when saving images are fixed by a lower resolution: say so. */
 const withHint = (error: unknown) =>
   error instanceof EngineError && error.code !== 'too_large' ? error : tooLarge();
 
@@ -61,17 +61,14 @@ function toCanvas(bitmap: Bitmap): OffscreenCanvas {
     const pixels = new Uint8ClampedArray(memory().buffer, bitmap.ptr(), bitmap.len());
     context.putImageData(new ImageData(pixels, width, height), 0, 0);
     return canvas;
-  } catch (error) {
-    throw withHint(error);
   } finally {
     bitmap.free();
   }
 }
 
 async function encode(bitmap: Bitmap, format: ImageFormat, quality?: number): Promise<Blob> {
-  const canvas = toCanvas(bitmap);
   try {
-    return await encodeCanvas(canvas, format, quality);
+    return await encodeCanvas(toCanvas(bitmap), format, quality);
   } catch (error) {
     throw withHint(error);
   }
@@ -115,8 +112,8 @@ const api = {
   async thumbnail(id: number, page: number, width: number): Promise<ImageBitmap> {
     const entry = open.get(id);
     if (!entry) throw new EngineError('not_open', 'The document is no longer open.');
-    const points = entry.sizes[2 * page];
-    if (points === undefined || !(width >= 1 && width <= MAX_THUMBNAIL)) {
+    const points = Number.isInteger(page) && page >= 0 ? entry.sizes[2 * page] : undefined;
+    if (!(points && points > 0) || !(width >= 1 && width <= MAX_THUMBNAIL)) {
       throw new EngineError('bad_request', 'Something went wrong. Reload the page and try again.');
     }
     return toCanvas(entry.doc.render(page, width / points)).transferToImageBitmap();
