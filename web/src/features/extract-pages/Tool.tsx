@@ -22,7 +22,9 @@ const MODES = [
 
 export default function ExtractPages() {
   const [mode, setMode] = useState<Mode>('keep');
-  const [ranges, setRanges] = useState('');
+  // One entry per mode: switching mode must never turn "keep" pages into "delete" pages.
+  const [entries, setEntries] = useState<Record<Mode, string>>({ keep: '', delete: '' });
+  const ranges = entries[mode];
   const job = useJob<Uint8Array>();
   /** Any change to the options makes an earlier result stale. */
   const edit =
@@ -54,7 +56,10 @@ export default function ExtractPages() {
             label={mode === 'keep' ? 'Pages to keep' : 'Pages to delete'}
             placeholder={mode === 'keep' ? '1, 3-5' : '2, 7-'}
             value={ranges}
-            onChange={(e) => edit(setRanges)(e.currentTarget.value)}
+            onChange={(e) => {
+              const value = e.currentTarget.value;
+              edit(setEntries)({ ...entries, [mode]: value });
+            }}
             hint={
               mode === 'keep'
                 ? 'The new file follows the order you type.'

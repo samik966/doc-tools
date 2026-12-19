@@ -30,6 +30,17 @@ test('deletes pages', async ({ page }) => {
   expect(await download(page)).toContain('/Count 2');
 });
 
+test('switching mode does not reuse the other mode’s pages', async ({ page }) => {
+  await page.goto('./#/extract-pages');
+  await page.locator('input[type=file]').setInputFiles(fixture('inherited-3p.pdf'));
+  await page.getByLabel('Pages to keep').fill('3, 1');
+  await page.getByRole('radio', { name: 'Delete pages' }).check();
+  await expect(page.getByLabel('Pages to delete')).toHaveValue('');
+  await expect(page.getByRole('button', { name: 'Delete pages' })).toBeDisabled();
+  await page.getByRole('radio', { name: 'Keep pages' }).check();
+  await expect(page.getByLabel('Pages to keep')).toHaveValue('3, 1');
+});
+
 test('will not delete every page', async ({ page }) => {
   await page.goto('./#/extract-pages');
   await page.locator('input[type=file]').setInputFiles(fixture('text-2p.pdf'));
