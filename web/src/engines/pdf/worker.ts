@@ -9,6 +9,7 @@ import { imageSamples } from '@/platform/image-samples';
 import { exposeWorker } from '@/platform/worker-rpc';
 import { zip } from '@/platform/zip';
 import { unpack } from './packed';
+import { preparePassword } from './password';
 import init, * as wasm from './pkg/pdf.js';
 
 let ready: Promise<unknown> | undefined;
@@ -77,7 +78,6 @@ export interface PageLayout {
   margin: number;
 }
 
-/** A split result: the only PDF, or a ZIP of all of them. */
 /** Result of lossless compression. */
 export interface CompressResult {
   data: Uint8Array;
@@ -90,6 +90,23 @@ export interface CompressResult {
 /** Deflate jobs in flight at once: enough to overlap, few enough to cap memory. */
 const DEFLATE_BATCH = 16;
 
+/** How a file is protected, as `wasm.encryption` reports it. */
+const ENCRYPTION = ['none', 'restricted', 'password', 'unsupported'] as const;
+export type Encryption = (typeof ENCRYPTION)[number];
+
+/**
+ * Encryption settings. Without an owner password the user password also
+ * lifts the limits; with neither, the limits are advisory only.
+ */
+export interface ProtectOptions {
+  /** Needed to open the file. Empty: it opens without one. */
+  password: string;
+  /** Lifts the limits below. Empty: same as `password`. */
+  ownerPassword: string;
+  allow: { print: boolean; copy: boolean; edit: boolean };
+}
+
+/** A split result: the only PDF, or a ZIP of all of them. */
 export interface SplitResult {
   data: Uint8Array;
   zipped: boolean;
@@ -201,6 +218,28 @@ const api = {
       o.firstPage,
       o.size,
       o.margin,
+    );
+  },
+
+  async encryption(file: ArrayBuffer): Promise<Encryption> {
+    await load();
+    return ENCRYPTION[wasm.encryption(new Uint8Array(file))] ?? 'unsupported';
+  },
+
+  async unlock(file: ArrayBuffer, password: string): Promise<Uint8Array> {
+    await load();
+    return wasm.unlock(new Uint8Array(file), preparePassword(password));
+  },
+
+  async protect(file: ArrayBuffer, o: ProtectOptions): Promise<Uint8Array> {
+    await load();
+    const allow = (o.allow.print ? 1 : 0) | (o.allow.copy ? 2 : 0) | (o.allow.edit ? 4 : 0);
+    return wasm.protect(
+      new Uint8Array(file),
+      preparePassword(o.password),
+      preparePassword(o.ownerPassword),
+      allow,
+      crypto.getRandomValues(new Uint8Array(32)),
     );
   },
 

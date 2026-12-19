@@ -1,0 +1,98 @@
+import { useState } from 'react';
+import { encryption, unlock } from '@/engines/pdf/client';
+import { isPdf, stripExtension } from '@/platform/files';
+import {
+  Button,
+  Field,
+  FileList,
+  FilePicker,
+  ResultCard,
+  Status,
+  ToolLayout,
+  useJob,
+  useSingleFile,
+} from '@/ui';
+
+export default function UnlockPdf() {
+  const [password, setPassword] = useState('');
+  const job = useJob<Uint8Array>();
+  const input = useSingleFile({
+    accept: isPdf,
+    inspect: encryption,
+    onChange: () => {
+      setPassword('');
+      job.reset();
+    },
+  });
+  const { file } = input;
+  const kind = input.info.status === 'done' ? input.info.result : undefined;
+  const ready = kind === 'restricted' || (kind === 'password' && password !== '');
+
+  const run = () => {
+    if (!file || !ready) return;
+    job.run(async () => unlock(await file.arrayBuffer(), kind === 'password' ? password : ''));
+  };
+
+  const { state } = job;
+  return (
+    <ToolLayout
+      panel={
+        <>
+          {kind === undefined && <p>Choose a PDF to unlock.</p>}
+          {kind === 'none' && <Status tone="info">This PDF isn't protected.</Status>}
+          {kind === 'unsupported' && (
+            <Status tone="error">This PDF uses an encryption method that isn't supported.</Status>
+          )}
+          {kind === 'restricted' && (
+            <p>It opens without a password but limits printing, copying or editing.</p>
+          )}
+          {kind === 'password' && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                run();
+              }}
+            >
+              <Field
+                label="Password"
+                type="password"
+                autoComplete="off"
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.currentTarget.value);
+                  job.reset();
+                }}
+                hint="The password that opens the file, or its owner password."
+              />
+            </form>
+          )}
+          <Button variant="primary" disabled={!ready || state.status === 'running'} onClick={run}>
+            {kind === 'restricted' ? 'Remove limits' : 'Unlock'}
+          </Button>
+          {input.info.status === 'error' && (
+            <Status tone="error">{input.info.error.message}</Status>
+          )}
+          {state.status === 'running' && <Status tone="working">Unlocking…</Status>}
+          {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
+          {state.status === 'done' && (
+            <ResultCard
+              name={`${file ? stripExtension(file.name) : 'document'}-unlocked.pdf`}
+              data={state.result}
+              mime="application/pdf"
+              ms={state.ms}
+            />
+          )}
+        </>
+      }
+    >
+      <FilePicker
+        accept=".pdf,application/pdf"
+        label="Choose a PDF"
+        hint="or drop it here · it stays on this device"
+        onFiles={input.choose}
+      />
+      {input.rejected && <Status tone="info">That file isn't a PDF.</Status>}
+      <FileList items={input.items} onChange={input.clear} />
+    </ToolLayout>
+  );
+}
