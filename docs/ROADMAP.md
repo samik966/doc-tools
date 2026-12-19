@@ -20,7 +20,7 @@
 
 ## Technical approach for later milestones
 
-**Rendering (M2).** `hayro` in a separate render engine, chosen over pdf.js after measuring both (ADR 0005). This is the only place where a large third-party engine is justified: browsers expose no PDF rasteriser. Pixels are encoded by the browser (`OffscreenCanvas.convertToBlob`).
+**Rendering (M2).** `hayro` in a separate render engine, chosen over pdf.js after measuring both (ADR 0005). This is the only place where a large third-party engine is justified: browsers expose no PDF rasteriser. Pixels are encoded by the browser (`OffscreenCanvas.convertToBlob`). Image conversion uses the browser's codecs in a worker with no WASM (ADR 0006).
 
 **Encryption (M3).** Decryption is already provided by `hayro-syntax`. Writing uses AES-256 (revision 6, ISO 32000-2 §7.6.4).
 
