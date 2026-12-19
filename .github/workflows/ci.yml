@@ -30,8 +30,12 @@ jobs:
           workspaces: engine
       - run: sudo apt-get update && sudo apt-get install -y qpdf
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      # One engine at a time, as they ship: together, Cargo would unify
+      # features across engines (ADR 0005).
+      - run: cargo clippy -p pdf-ops -p pdf-wasm --all-targets -- -D warnings
+      - run: cargo clippy -p pdf-render -p render-wasm --all-targets -- -D warnings
+      - run: cargo test -p pdf-ops -p pdf-wasm
+      - run: cargo test -p pdf-render -p render-wasm
 
   web:
     name: Web (build, check, e2e)

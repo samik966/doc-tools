@@ -35,8 +35,13 @@ for (const f of assets) {
   if (initial.has(f)) continue;
   if (f.endsWith('.wasm')) {
     // One budget per engine: assets/<engine>_bg-<hash>.wasm
-    const engine = /\/(\w+?)_bg-[^/]+\.wasm$/.exec(f)?.[1] ?? '';
-    check(f, [f], budget.wasm[engine] ?? 0);
+    const engine = /\/([\w-]+?)_bg-[^/]+\.wasm$/.exec(f)?.[1] ?? '';
+    const limit = budget.wasm[engine];
+    if (limit === undefined) {
+      console.error(`No wasm budget for engine "${engine}" (${f}) in web/size-budget.json.`);
+      process.exit(1);
+    }
+    check(f, [f], limit);
   }
   else if (/\/worker-[^/]+\.js$/.test(f)) check(f, [f], budget.worker);
   else if (f.endsWith('.js') || f.endsWith('.css')) check(f, [f], budget.lazyChunk);
