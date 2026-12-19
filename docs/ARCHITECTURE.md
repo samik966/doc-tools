@@ -26,6 +26,7 @@ doc-tools/
 ├─ docs/
 │  ├─ ARCHITECTURE.md        this file
 │  ├─ DEPENDENCIES.md        ledger: every dependency, alternatives, measured cost
+│  ├─ DESIGN.md              interface: tokens, type, layout, motion
 │  ├─ ROADMAP.md             milestones and targets
 │  └─ adr/NNNN-*.md          architecture decision records
 ├─ engine/                   Rust cargo workspace

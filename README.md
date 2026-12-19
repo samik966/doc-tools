@@ -22,7 +22,7 @@ Private PDF tools that run **entirely in your browser**. Files are processed on 
 | Word → PDF (real text) | M4 |
 | PDF → Word (editable) | M5 |
 
-Roadmap: [`docs/ROADMAP.md`](docs/ROADMAP.md) · Structure: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · Dependencies: [`docs/DEPENDENCIES.md`](docs/DEPENDENCIES.md) · Decisions: [`docs/adr/`](docs/adr)
+Roadmap: [`docs/ROADMAP.md`](docs/ROADMAP.md) · Structure: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · Design: [`docs/DESIGN.md`](docs/DESIGN.md) · Dependencies: [`docs/DEPENDENCIES.md`](docs/DEPENDENCIES.md) · Decisions: [`docs/adr/`](docs/adr)
 
 ## Develop
 
