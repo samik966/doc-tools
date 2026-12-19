@@ -1,0 +1,40 @@
+import { describe, expect, it } from 'vitest';
+import { createWorkerClient } from './worker-rpc';
+
+/** A stand-in worker that answers each request with `reply(id)`. */
+class FakeWorker {
+  onmessage: ((event: MessageEvent) => void) | null = null;
+  onerror: ((event: ErrorEvent) => void) | null = null;
+  terminated = false;
+  constructor(private reply: (id: number) => object) {}
+  postMessage({ id }: { id: number }) {
+    queueMicrotask(() => this.onmessage?.({ data: { id, ...this.reply(id) } } as MessageEvent));
+  }
+  terminate() {
+    this.terminated = true;
+  }
+}
+
+describe('createWorkerClient', () => {
+  it('replaces the worker after a fatal error, not after an ordinary one', async () => {
+    const spawned: FakeWorker[] = [];
+    const replies = [
+      { ok: false, code: 'invalid_pdf', message: 'Bad file.', fatal: false },
+      { ok: false, code: 'unexpected', message: 'Trap.', fatal: true },
+      { ok: true, value: 3 },
+    ];
+    let n = 0;
+    const client = createWorkerClient<{ count: () => number }>(() => {
+      const w = new FakeWorker(() => replies[n++] as object);
+      spawned.push(w);
+      return w as unknown as Worker;
+    });
+
+    await expect(client.call('count', [])).rejects.toMatchObject({ code: 'invalid_pdf' });
+    expect(spawned).toHaveLength(1);
+    await expect(client.call('count', [])).rejects.toMatchObject({ code: 'unexpected' });
+    expect(spawned[0]?.terminated).toBe(true);
+    await expect(client.call('count', [])).resolves.toBe(3);
+    expect(spawned).toHaveLength(2);
+  });
+});
