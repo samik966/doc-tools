@@ -30,6 +30,38 @@ const ENCODED = 0;
 const SAMPLES = 1;
 const SAMPLES_WITH_ALPHA = 2;
 
+/** Page number positions, in the order of `pdf_ops::Position::ALL`. */
+const POSITIONS = [
+  'top-left',
+  'top-center',
+  'top-right',
+  'bottom-left',
+  'bottom-center',
+  'bottom-right',
+] as const;
+
+/** Page numbering. Sizes in points. */
+export interface PageNumberOptions {
+  /** `{n}` becomes the page's number, `{total}` the last number. */
+  template: string;
+  position: (typeof POSITIONS)[number];
+  /** Number of the first numbered page. */
+  start: number;
+  /** 0-based index of the first page to number. */
+  firstPage: number;
+  size: number;
+  margin: number;
+}
+
+/** Text watermark. No size: fit the text to each page. */
+export interface WatermarkOptions {
+  text: string;
+  size?: number;
+  /** Above 0, up to 1. */
+  opacity: number;
+  diagonal: boolean;
+}
+
 /** Page size for images → PDF, in points. No paper: each page fits its image. */
 export interface PageLayout {
   paper?: readonly [width: number, height: number];
@@ -105,6 +137,25 @@ const api = {
   async rotate(file: ArrayBuffer, turns: number[]): Promise<Uint8Array> {
     await load();
     return wasm.rotate(new Uint8Array(file), Uint8Array.from(turns));
+  },
+
+  async pageNumbers(file: ArrayBuffer, o: PageNumberOptions): Promise<Uint8Array> {
+    await load();
+    const position = POSITIONS.indexOf(o.position);
+    return wasm.page_numbers(
+      new Uint8Array(file),
+      o.template,
+      position,
+      o.start,
+      o.firstPage,
+      o.size,
+      o.margin,
+    );
+  },
+
+  async watermark(file: ArrayBuffer, o: WatermarkOptions): Promise<Uint8Array> {
+    await load();
+    return wasm.watermark(new Uint8Array(file), o.text, o.size ?? 0, o.opacity, o.diagonal);
   },
 };
 

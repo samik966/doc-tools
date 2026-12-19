@@ -5,9 +5,15 @@
 
 import { EngineError } from '@/platform/errors';
 import { createWorkerClient } from '@/platform/worker-rpc';
-import type { PageLayout, PdfWorkerApi, SplitResult } from './worker';
+import type {
+  PageLayout,
+  PageNumberOptions,
+  PdfWorkerApi,
+  SplitResult,
+  WatermarkOptions,
+} from './worker';
 
-export type { PageLayout, SplitResult };
+export type { PageLayout, PageNumberOptions, SplitResult, WatermarkOptions };
 
 const client = createWorkerClient<PdfWorkerApi>(
   () => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module', name: 'pdf-engine' }),
@@ -57,4 +63,14 @@ export function rotate(file: ArrayBuffer, turns: number[]): Promise<Uint8Array> 
  */
 export function imagesToPdf(files: ArrayBuffer[], layout: PageLayout): Promise<Uint8Array> {
   return client.call('imagesToPdf', [files, layout], files);
+}
+
+/** Add page numbers as real text. The buffer is transferred. */
+export function pageNumbers(file: ArrayBuffer, options: PageNumberOptions): Promise<Uint8Array> {
+  return client.call('pageNumbers', [file, options], [file]);
+}
+
+/** Add a semi-transparent text watermark to every page. The buffer is transferred. */
+export function watermark(file: ArrayBuffer, options: WatermarkOptions): Promise<Uint8Array> {
+  return client.call('watermark', [file, options], [file]);
 }
