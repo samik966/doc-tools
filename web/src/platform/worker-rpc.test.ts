@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createWorkerClient } from './worker-rpc';
 
 /** A stand-in worker that answers each request with `reply(id)`. */
@@ -36,5 +36,32 @@ describe('createWorkerClient', () => {
     expect(spawned[0]?.terminated).toBe(true);
     await expect(client.call('count', [])).resolves.toBe(3);
     expect(spawned).toHaveLength(2);
+  });
+
+  it('terminates an idle worker and starts a new one on the next call', async () => {
+    vi.useFakeTimers();
+    try {
+      const spawned: FakeWorker[] = [];
+      const client = createWorkerClient<{ count: () => number }>(
+        () => {
+          const w = new FakeWorker(() => ({ ok: true, value: 1 }));
+          spawned.push(w);
+          return w as unknown as Worker;
+        },
+        { idleMs: 1000 },
+      );
+
+      await client.call('count', []);
+      vi.advanceTimersByTime(999);
+      await client.call('count', []);
+      vi.advanceTimersByTime(999);
+      expect(spawned[0]?.terminated).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(spawned[0]?.terminated).toBe(true);
+      await client.call('count', []);
+      expect(spawned).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

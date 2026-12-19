@@ -12,6 +12,8 @@ export type { ImageFormat, ImageOptions, ImagesResult };
 const client = createWorkerClient<RenderWorkerApi>(
   () =>
     new Worker(new URL('./worker.ts', import.meta.url), { type: 'module', name: 'render-engine' }),
+  // Rendering grows wasm memory to the largest page drawn; it never shrinks.
+  { idleMs: 60_000 },
 );
 
 /**

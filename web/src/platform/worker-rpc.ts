@@ -9,6 +9,8 @@
  * - Errors arrive as `EngineError` with a stable `code` and a user-facing message.
  * - A WebAssembly trap (a panic in the engine) leaves its instance unusable:
  *   the worker is replaced before the next call.
+ * - With `idleMs`, a worker with no call in flight is terminated after that
+ *   long: a WebAssembly memory never shrinks, so this returns it to the system.
  */
 import { EngineError } from './errors';
 
@@ -69,9 +71,18 @@ export interface WorkerClient<T extends WorkerApi> {
   ): Promise<Awaited<ReturnType<T[K]>>>;
 }
 
+export interface WorkerClientOptions {
+  /** Terminate the worker after this many milliseconds without a call in flight. */
+  idleMs?: number;
+}
+
 /** Main-thread side. Creates the worker lazily on the first call. */
-export function createWorkerClient<T extends WorkerApi>(spawn: () => Worker): WorkerClient<T> {
+export function createWorkerClient<T extends WorkerApi>(
+  spawn: () => Worker,
+  { idleMs }: WorkerClientOptions = {},
+): WorkerClient<T> {
   let worker: Worker | undefined;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let nextId = 0;
   const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
 
@@ -87,6 +98,14 @@ export function createWorkerClient<T extends WorkerApi>(spawn: () => Worker): Wo
     if (worker === w) worker = undefined;
   };
 
+  /** Arm the idle timer once the last pending call settles. */
+  const settled = (w: Worker) => {
+    if (idleMs === undefined || pending.size > 0) return;
+    idleTimer = setTimeout(() => {
+      if (worker === w && pending.size === 0) discard(w);
+    }, idleMs);
+  };
+
   const start = (): Worker => {
     const w = spawn();
     w.onmessage = (event: MessageEvent<Response>) => {
@@ -97,6 +116,7 @@ export function createWorkerClient<T extends WorkerApi>(spawn: () => Worker): Wo
       if (res.ok) entry.resolve(res.value);
       else entry.reject(new EngineError(res.code, res.message));
       if (!res.ok && res.fatal) discard(w);
+      else settled(w);
     };
     w.onerror = (event) => {
       event.preventDefault();
@@ -107,6 +127,7 @@ export function createWorkerClient<T extends WorkerApi>(spawn: () => Worker): Wo
 
   return {
     call(method, args, transfer = []) {
+      clearTimeout(idleTimer);
       worker ??= start();
       const id = nextId++;
       const w = worker;
