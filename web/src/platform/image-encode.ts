@@ -25,8 +25,9 @@ export function canvas2d(
 }
 
 /**
- * Encode a canvas. `quality` (0–1) applies to JPEG and WebP. Throws
- * `unsupported_format` when the browser can't encode the format.
+ * Encode a canvas, then release its pixel memory (the canvas is left empty)
+ * rather than wait for garbage collection. `quality` (0–1) applies to JPEG and
+ * WebP. Throws `unsupported_format` when the browser can't encode the format.
  */
 export async function encodeCanvas(
   canvas: OffscreenCanvas,
@@ -39,6 +40,9 @@ export async function encodeCanvas(
     blob = await canvas.convertToBlob(quality === undefined ? { type } : { type, quality });
   } catch {
     throw tooLarge();
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
   }
   // Browsers fall back to PNG for a type they can't encode.
   if (blob.type !== type) {

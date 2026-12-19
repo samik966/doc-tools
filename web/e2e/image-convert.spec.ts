@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
+import type { Page } from '@playwright/test';
 import { expect, fixture, test } from './fixtures';
 
 /** Width and height from a baseline or progressive JPEG's frame header. */
@@ -12,6 +13,21 @@ function jpegSize(jpeg: Buffer): [number, number] {
     i += 2 + jpeg.readUInt16BE(i + 2);
   }
   throw new Error('No frame header');
+}
+
+/** Decode in the page (Node has no image decoders). A string, as e2e code has no DOM types. */
+async function decodeInPage(
+  page: Page,
+  image: Buffer,
+): Promise<{ width: number; height: number; corner: number[] }> {
+  return page.evaluate(`(async () => {
+    const bytes = Uint8Array.from(atob('${image.toString('base64')}'), (c) => c.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes]));
+    const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
+    context.drawImage(bitmap, 0, 0);
+    const corner = [...context.getImageData(0, 0, 1, 1).data];
+    return { width: bitmap.width, height: bitmap.height, corner };
+  })()`);
 }
 
 test('converts several images to JPEG in a ZIP', async ({ page }) => {
@@ -32,15 +48,7 @@ test('converts several images to JPEG in a ZIP', async ({ page }) => {
   expect(photo.includes('Exif')).toBe(false); // metadata removed
 
   // The top row of rgba.png is fully transparent: it must turn white, not black.
-  const flat = execFileSync('unzip', ['-p', path, 'rgba.jpg']).toString('base64');
-  // Decoded in the page: Node has no JPEG decoder. A string, as e2e code has no DOM types.
-  const corner: number[] = await page.evaluate(`(async () => {
-    const bytes = Uint8Array.from(atob('${flat}'), (c) => c.charCodeAt(0));
-    const bitmap = await createImageBitmap(new Blob([bytes]));
-    const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
-    context.drawImage(bitmap, 0, 0);
-    return [...context.getImageData(0, 0, 1, 1).data];
-  })()`);
+  const { corner } = await decodeInPage(page, execFileSync('unzip', ['-p', path, 'rgba.jpg']));
   expect(corner.slice(0, 3).every((v) => v > 240)).toBe(true);
 });
 
@@ -59,6 +67,7 @@ test('converts one image to WebP', async ({ page }) => {
     'RIFF',
     'WEBP',
   ]);
+  expect(await decodeInPage(page, webp)).toMatchObject({ width: 24, height: 16 });
 });
 
 test('names an image the browser cannot read', async ({ page }) => {

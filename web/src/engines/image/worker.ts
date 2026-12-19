@@ -36,20 +36,42 @@ async function decode(file: File): Promise<ImageBitmap> {
   }
 }
 
+/** A canvas that takes over the bitmap's pixels without copying them. */
+function bitmapCanvas(bitmap: ImageBitmap): OffscreenCanvas {
+  try {
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const context = canvas.getContext('bitmaprenderer');
+    if (context) {
+      context.transferFromImageBitmap(bitmap);
+      return canvas;
+    }
+  } catch {
+    // Too large: reported below.
+  }
+  throw new EngineError('too_large', 'The image is too large for this browser.');
+}
+
+/**
+ * Holds one decoded copy at a time: PNG and WebP hand the bitmap to the canvas
+ * without a copy; JPEG draws it over white (no alpha) and closes it before encoding.
+ */
 async function convertOne(file: File, format: ImageFormat, quality?: number): Promise<Blob> {
   const bitmap = await decode(file);
+  let canvas: OffscreenCanvas;
   try {
-    const { canvas, context } = canvas2d(bitmap.width, bitmap.height);
-    // JPEG has no alpha: transparent areas become white, not black.
     if (format === 'jpeg') {
-      context.fillStyle = '#fff';
-      context.fillRect(0, 0, bitmap.width, bitmap.height);
+      const target = canvas2d(bitmap.width, bitmap.height);
+      target.context.fillStyle = '#fff';
+      target.context.fillRect(0, 0, bitmap.width, bitmap.height);
+      target.context.drawImage(bitmap, 0, 0);
+      canvas = target.canvas;
+    } else {
+      canvas = bitmapCanvas(bitmap);
     }
-    context.drawImage(bitmap, 0, 0);
-    return await encodeCanvas(canvas, format, quality);
   } finally {
     bitmap.close();
   }
+  return encodeCanvas(canvas, format, quality);
 }
 
 /** Each convert call takes a number; an older call stops at its next image. */

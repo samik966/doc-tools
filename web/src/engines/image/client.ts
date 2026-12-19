@@ -11,6 +11,8 @@ export type { ConvertOptions, ConvertResult, ImageFormat };
 const client = createWorkerClient<ImageWorkerApi>(
   () =>
     new Worker(new URL('./worker.ts', import.meta.url), { type: 'module', name: 'image-engine' }),
+  // Frees the browser's decoder and canvas memory between uses.
+  { idleMs: 60_000 },
 );
 
 /**
