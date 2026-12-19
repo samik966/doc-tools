@@ -4,8 +4,8 @@
  * - The worker side exposes an object of async functions with `exposeWorker`.
  * - The main side calls them through `createWorkerClient`, passing a transfer
  *   list so large buffers move between threads without copying.
- * - Uint8Array results, and Uint8Arrays directly inside a result object, are
- *   transferred back automatically.
+ * - Uint8Array and ImageBitmap results, also directly inside a result object,
+ *   are transferred back automatically.
  * - Errors arrive as `EngineError` with a stable `code` and a user-facing message.
  * - A WebAssembly trap (a panic in the engine) leaves its instance unusable:
  *   the worker is replaced before the next call.
@@ -51,16 +51,16 @@ export function exposeWorker(api: WorkerApi): void {
   };
 }
 
-/** Buffers of a result: the value itself, or the direct values of a plain object. */
-function transferables(value: unknown): ArrayBuffer[] {
-  const values =
-    value instanceof Uint8Array
-      ? [value]
-      : typeof value === 'object' && value
-        ? Object.values(value)
-        : [];
-  const buffers = values.flatMap((v) => (v instanceof Uint8Array ? [v.buffer as ArrayBuffer] : []));
-  return [...new Set(buffers)];
+/** Transferables of a result: the value itself, or the direct values of a plain object. */
+function transferables(value: unknown): Transferable[] {
+  const own = (v: unknown): Transferable | undefined =>
+    v instanceof Uint8Array
+      ? (v.buffer as ArrayBuffer)
+      : typeof ImageBitmap !== 'undefined' && v instanceof ImageBitmap
+        ? v
+        : undefined;
+  const values = own(value) || typeof value !== 'object' || !value ? [value] : Object.values(value);
+  return [...new Set(values.map(own).filter((t) => t !== undefined))];
 }
 
 export interface WorkerClient<T extends WorkerApi> {
