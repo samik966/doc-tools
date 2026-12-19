@@ -59,3 +59,30 @@ fn single(data: Vec<u8>) -> Files {
     let len = data.len() as u32; // usize is 32 bits on wasm32
     Files::from_concatenated(data, &[len])
 }
+
+/// Whether an image can be embedded without decoding. The first 256 KB of
+/// the file is enough.
+#[wasm_bindgen]
+pub fn can_embed_image(head: Vec<u8>) -> bool {
+    pdf_ops::can_embed(&head)
+}
+
+/// One page per image. The images arrive as in `pdf_ops::images_from_flat`;
+/// `layout` is `[paper width, paper height, margin]` in points, with a zero
+/// paper size meaning "fit each image".
+#[wasm_bindgen]
+pub fn images_to_pdf(
+    data: Vec<u8>,
+    lengths: Vec<u32>,
+    kinds: Vec<u8>,
+    sizes: Vec<u32>,
+    layout: Vec<f32>,
+) -> Result<Vec<u8>, JsError> {
+    let images = pdf_ops::images_from_flat(&data, &lengths, &kinds, &sizes).map_err(to_js)?;
+    let (width, height, margin) = match layout.as_slice() {
+        [w, h, m] => (*w, *h, *m),
+        _ => return Err(to_js(pdf_ops::Error::BadRequest)),
+    };
+    let paper = (width > 0.0 && height > 0.0).then_some((width, height));
+    pdf_ops::images_to_pdf(&images, pdf_ops::Layout { paper, margin }).map_err(to_js)
+}

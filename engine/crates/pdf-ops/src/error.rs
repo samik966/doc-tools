@@ -16,6 +16,8 @@ pub enum Error {
     NoPages,
     /// Page `page` (0-based) doesn't exist in a file of `count` pages.
     PageOutOfRange { page: usize, count: usize },
+    /// Image number `index` (0-based) can't be read or embedded.
+    InvalidImage { index: usize },
     /// The caller's arguments don't fit together (a bug, not a user mistake).
     BadRequest,
 }
@@ -30,6 +32,7 @@ impl Error {
             Self::UnsupportedEncryption { .. } => "unsupported_encryption",
             Self::NoPages => "no_pages",
             Self::PageOutOfRange { .. } => "page_out_of_range",
+            Self::InvalidImage { .. } => "invalid_image",
             Self::BadRequest => "bad_request",
         }
     }
@@ -55,6 +58,11 @@ impl fmt::Display for Error {
                 index + 1
             ),
             Self::NoPages => write!(f, "Select at least one page."),
+            Self::InvalidImage { index } => write!(
+                f,
+                "Image {} can't be read. Try saving it as JPEG or PNG.",
+                index + 1
+            ),
             Self::BadRequest => write!(f, "Something went wrong. Reload the page and try again."),
             Self::PageOutOfRange { page, count } => write!(
                 f,
