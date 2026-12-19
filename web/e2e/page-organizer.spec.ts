@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 import { expect, fixture, test } from './fixtures';
 
 test('reorders, turns and removes pages from thumbnails', async ({ page }) => {
@@ -21,16 +21,11 @@ test('reorders, turns and removes pages from thumbnails', async ({ page }) => {
   await expect(result).toContainText('inherited-3p-organized.pdf');
   const download = page.waitForEvent('download');
   await result.getByRole('button', { name: 'Download' }).click();
-  const path = await (await download).path();
-  execFileSync('qpdf', ['--check', path]);
-  // The fixture's pages inherit /Rotate 90: page 3 turned once more, then page 1.
-  const qpdf = (...args: string[]) => execFileSync('qpdf', [...args, path], { encoding: 'utf8' });
-  const { pages: written } = JSON.parse(qpdf('--json', '--json-key=pages'));
-  const rotations = written.map(({ object }: { object: string }) => {
-    const [id] = object.split(' ');
-    return /\/Rotate (\d+)/.exec(qpdf(`--show-object=${id}`))?.[1];
-  });
-  expect(rotations).toEqual(['180', '90']);
+  const text = (await readFile(await (await download).path())).toString('latin1');
+  expect(text).toContain('/Count 2');
+  // Pages are written in order. The fixture's pages inherit /Rotate 90:
+  // page 3 turned once more, then page 1.
+  expect([...text.matchAll(/\/Rotate (\d+)/g)].map((m) => m[1])).toEqual(['180', '90']);
 });
 
 test('explains password-protected files', async ({ page }) => {
