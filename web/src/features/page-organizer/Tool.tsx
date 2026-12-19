@@ -5,15 +5,14 @@ import { EngineError } from '@/platform/errors';
 import { isPdf, stripExtension } from '@/platform/files';
 import {
   Button,
-  type FileItem,
   FileList,
   FilePicker,
   ResultCard,
   Status,
   Thumbnail,
   ToolLayout,
-  toFileItems,
   useJob,
+  useSingleFile,
 } from '@/ui';
 import { type Card, cards, move, output, toggleRemoved, turn, unchanged } from './pages';
 import styles from './Tool.module.css';
@@ -48,12 +47,11 @@ function useRenderDocument(file: File | undefined) {
 }
 
 export default function PageOrganizer() {
-  const [items, setItems] = useState<FileItem[]>([]);
-  const [rejected, setRejected] = useState(false);
   const [list, setList] = useState<Card[]>([]);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const job = useJob<Uint8Array>();
-  const file = items[0]?.file;
+  const input = useSingleFile({ accept: isPdf, onChange: job.reset });
+  const { file } = input;
   const { doc, error } = useRenderDocument(file);
 
   useEffect(() => setList(doc ? cards(doc.pageSizes.length) : []), [doc]);
@@ -66,15 +64,6 @@ export default function PageOrganizer() {
     setList(next);
     job.reset();
   };
-  const choose = (files: File[]) => {
-    const picked = files[0];
-    if (!picked) return;
-    setRejected(!isPdf(picked));
-    if (!isPdf(picked)) return;
-    setItems(toFileItems([picked]));
-    job.reset();
-  };
-
   const pages = output(list);
   const removed = list.length - pages.length;
   const turned = pages.filter((p) => p.turns !== 0).length;
@@ -129,16 +118,10 @@ export default function PageOrganizer() {
         accept=".pdf,application/pdf"
         label="Choose a PDF"
         hint="or drop it here · it stays on this device"
-        onFiles={choose}
+        onFiles={input.choose}
       />
-      {rejected && <Status tone="info">That file isn't a PDF.</Status>}
-      <FileList
-        items={items}
-        onChange={(next) => {
-          setItems(next);
-          job.reset();
-        }}
-      />
+      {input.rejected && <Status tone="info">That file isn't a PDF.</Status>}
+      <FileList items={input.items} onChange={input.clear} />
       {error && <Status tone="error">{error.message}</Status>}
       {doc && (
         <ol className={styles.grid} aria-label="Pages">
@@ -159,6 +142,8 @@ export default function PageOrganizer() {
                   setDragIndex(at);
                 }}
                 onDragEnd={() => setDragIndex(null)}
+                // Without this, Firefox opens the dragged text as a link.
+                onDrop={(e) => e.preventDefault()}
                 onDragOver={(e) => {
                   if (dragIndex === null) return;
                   e.preventDefault();
