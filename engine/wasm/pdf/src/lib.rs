@@ -156,6 +156,48 @@ pub fn watermark(
     pdf_ops::watermark(&single(data), &options).map_err(to_js)
 }
 
+/// How a file is protected: 0 not at all, 1 permission limits only, 2 needs a
+/// password, 3 unsupported encryption.
+#[wasm_bindgen]
+pub fn encryption(data: Vec<u8>) -> Result<u8, JsError> {
+    use pdf_ops::Encryption;
+    Ok(match pdf_ops::encryption(&single(data)).map_err(to_js)? {
+        Encryption::None => 0,
+        Encryption::Restricted => 1,
+        Encryption::Password => 2,
+        Encryption::Unsupported => 3,
+    })
+}
+
+/// Remove encryption. `password`: the user or owner password, or empty.
+#[wasm_bindgen]
+pub fn unlock(data: Vec<u8>, password: &str) -> Result<Vec<u8>, JsError> {
+    pdf_ops::unlock(&single(data), password).map_err(to_js)
+}
+
+/// Encrypt with AES-256. `allow` bits: 1 print, 2 copy, 4 edit. `seed`: 32
+/// bytes from `crypto.getRandomValues`.
+#[wasm_bindgen]
+pub fn protect(
+    data: Vec<u8>,
+    user: &str,
+    owner: &str,
+    allow: u8,
+    seed: &[u8],
+) -> Result<Vec<u8>, JsError> {
+    let seed: [u8; 32] = seed.try_into().map_err(|_| to_js(Error::BadRequest))?;
+    let protection = pdf_ops::Protection {
+        user: user.as_bytes(),
+        owner: owner.as_bytes(),
+        permissions: pdf_ops::Permissions {
+            print: allow & 1 != 0,
+            copy: allow & 2 != 0,
+            edit: allow & 4 != 0,
+        },
+    };
+    pdf_ops::protect(&single(data), protection, seed).map_err(to_js)
+}
+
 /// One file, without copying its bytes.
 fn single(data: Vec<u8>) -> Files {
     let len = data.len() as u32; // usize is 32 bits on wasm32

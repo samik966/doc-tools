@@ -12,6 +12,10 @@ pub enum Error {
     PasswordRequired { index: usize },
     /// File number `index` (0-based) uses encryption we can't read.
     UnsupportedEncryption { index: usize },
+    /// The password given doesn't open the file.
+    WrongPassword,
+    /// The file isn't encrypted, so there's nothing to unlock.
+    NotEncrypted,
     /// The selection contains no pages.
     NoPages,
     /// Page `page` (0-based) doesn't exist in a file of `count` pages.
@@ -32,6 +36,8 @@ impl Error {
             Self::InvalidPdf { .. } => "invalid_pdf",
             Self::PasswordRequired { .. } => "password_required",
             Self::UnsupportedEncryption { .. } => "unsupported_encryption",
+            Self::WrongPassword => "wrong_password",
+            Self::NotEncrypted => "not_encrypted",
             Self::NoPages => "no_pages",
             Self::PageOutOfRange { .. } => "page_out_of_range",
             Self::InvalidImage { .. } => "invalid_image",
@@ -60,6 +66,10 @@ impl fmt::Display for Error {
                 "File {} uses an encryption method that isn't supported.",
                 index + 1
             ),
+            Self::WrongPassword => write!(f, "That password is incorrect."),
+            Self::NotEncrypted => {
+                write!(f, "This PDF isn't protected, so there's nothing to unlock.")
+            }
             Self::NoPages => write!(f, "Select at least one page."),
             Self::InvalidImage { index } => write!(
                 f,

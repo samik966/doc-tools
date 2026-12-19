@@ -50,6 +50,12 @@ impl Files {
     /// Parse file `index`. PDFs with only an owner password (permissions)
     /// open fine; a user password yields [`Error::PasswordRequired`].
     pub fn open(&self, index: usize) -> Result<Pdf, Error> {
+        self.open_with_password(index, "")
+    }
+
+    /// Parse file `index` with a user or owner password. A password that
+    /// doesn't match yields [`Error::WrongPassword`].
+    pub fn open_with_password(&self, index: usize, password: &str) -> Result<Pdf, Error> {
         let (start, end) = self
             .ranges
             .get(index)
@@ -60,10 +66,11 @@ impl Files {
             start,
             end,
         });
-        Pdf::new(view).map_err(|e| match e {
-            LoadPdfError::Decryption(DecryptionError::PasswordProtected) => {
+        Pdf::new_with_password(view, password).map_err(|e| match e {
+            LoadPdfError::Decryption(DecryptionError::PasswordProtected) if password.is_empty() => {
                 Error::PasswordRequired { index }
             }
+            LoadPdfError::Decryption(DecryptionError::PasswordProtected) => Error::WrongPassword,
             LoadPdfError::Decryption(_) => Error::UnsupportedEncryption { index },
             LoadPdfError::Invalid => Error::InvalidPdf { index },
         })
