@@ -9,7 +9,7 @@ mod png;
 
 use crate::{Error, Output};
 use pdf_writer::types::Predictor;
-use pdf_writer::{Content, Filter, Finish, Name, Rect, Ref};
+use pdf_writer::{Content, Filter, Finish, Name, Rect, Ref, Str};
 
 /// One input image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,10 +41,10 @@ const PT_PER_PX: f32 = 0.75;
 const MIN_SIDE: f32 = 3.0;
 const MAX_SIDE: f32 = 14_400.0;
 
-/// Whether an encoded image can be embedded as is. Looking at the first few
-/// hundred KB is enough; `false` means: decode it, then pass [`Image::Samples`].
+/// Whether an encoded image (the whole file) can be embedded as is. `false`
+/// means: decode it, then pass [`Image::Samples`].
 pub fn can_embed(data: &[u8]) -> bool {
-    jpeg::parse(data).is_some() || png::parse(data, true).is_some()
+    jpeg::parse(data).is_some() || png::parse(data).is_some()
 }
 
 /// Build a PDF with one page per image, in order, each image centred and
@@ -144,16 +144,22 @@ fn write_image(out: &mut Output, id: Ref, image: &Image<'_>) -> Option<Placed> {
     match *image {
         Image::Encoded(data) => {
             if let Some(j) = jpeg::parse(data) {
+                let n = i32::from(j.components);
+                let icc = j
+                    .icc_profile()
+                    .filter(|p| icc_matches(p, j.components))
+                    .map(|p| write_icc(out, &p, n, None));
                 let mut x = out.writer().image_xobject(id, data);
                 x.filter(Filter::DctDecode);
                 x.width(dim(j.width)?)
                     .height(dim(j.height)?)
                     .bits_per_component(8);
                 let space = x.color_space();
-                match j.components {
-                    1 => space.device_gray(),
-                    3 => space.device_rgb(),
-                    _ => space.device_cmyk(),
+                match (icc, j.components) {
+                    (Some(icc), _) => space.icc_based(icc),
+                    (None, 1) => space.device_gray(),
+                    (None, 3) => space.device_rgb(),
+                    (None, _) => space.device_cmyk(),
                 }
                 if j.components == 4 && j.adobe {
                     // Adobe writes CMYK JPEGs inverted.
@@ -165,7 +171,15 @@ fn write_image(out: &mut Output, id: Ref, image: &Image<'_>) -> Option<Placed> {
                     orientation: j.orientation,
                 });
             }
-            let p = png::parse(data, false)?;
+            let p = png::parse(data)?;
+            let n = if matches!(p.color, png::Color::Gray) {
+                1
+            } else {
+                3
+            };
+            let icc = p
+                .icc
+                .map(|z| write_icc(out, z, n, Some(Filter::FlateDecode)));
             let stream: Vec<u8> = p.idat.concat();
             let mut x = out.writer().image_xobject(id, &stream);
             x.filter(Filter::FlateDecode);
@@ -176,19 +190,29 @@ fn write_image(out: &mut Output, id: Ref, image: &Image<'_>) -> Option<Placed> {
                 .colors(i32::from(p.color.samples()))
                 .bits_per_component(i32::from(p.bit_depth))
                 .columns(dim(p.width)?);
-            match p.color {
-                png::Color::Gray => x.color_space().device_gray(),
-                png::Color::Rgb => x.color_space().device_rgb(),
-                png::Color::Palette(lookup) => {
+            match (p.color, icc) {
+                (png::Color::Palette(lookup), icc) => {
                     let hival = i32::try_from(lookup.len() / 3).ok()? - 1;
-                    x.color_space().indexed(Name(b"DeviceRGB"), hival, lookup);
+                    match icc {
+                        None => x.color_space().indexed(Name(b"DeviceRGB"), hival, lookup),
+                        Some(icc) => {
+                            // [/Indexed [/ICCBased icc] hival lookup]
+                            let mut space = x.insert(Name(b"ColorSpace")).array();
+                            space.item(Name(b"Indexed"));
+                            space.push().array().item(Name(b"ICCBased")).item(icc);
+                            space.item(hival).item(Str(lookup));
+                        }
+                    }
                 }
+                (_, Some(icc)) => x.color_space().icc_based(icc),
+                (png::Color::Gray, None) => x.color_space().device_gray(),
+                (png::Color::Rgb, None) => x.color_space().device_rgb(),
             }
             x.finish();
             Some(Placed {
                 width: p.width,
                 height: p.height,
-                orientation: 1,
+                orientation: p.orientation,
             })
         }
         Image::Samples {
@@ -220,6 +244,34 @@ fn write_image(out: &mut Output, id: Ref, image: &Image<'_>) -> Option<Placed> {
             })
         }
     }
+}
+
+/// Whether an ICC profile's header (ICC.1 §7.2.6) declares the colour
+/// space of an image with `components` components.
+fn icc_matches(profile: &[u8], components: u8) -> bool {
+    let space: &[u8] = match components {
+        1 => b"GRAY",
+        3 => b"RGB ",
+        _ => b"CMYK",
+    };
+    profile.len() >= 128 && profile.get(16..20) == Some(space)
+}
+
+/// Write an ICC profile stream with `n` components and the matching device
+/// space as its alternate.
+fn write_icc(out: &mut Output, profile: &[u8], n: i32, filter: Option<Filter>) -> Ref {
+    let id = out.alloc();
+    let mut icc = out.writer().icc_profile(id, profile);
+    icc.n(n);
+    icc.alternate_name(Name(match n {
+        1 => b"DeviceGray".as_slice(),
+        3 => b"DeviceRGB",
+        _ => b"DeviceCMYK",
+    }));
+    if let Some(filter) = filter {
+        icc.filter(filter);
+    }
+    id
 }
 
 /// An image side as a PDF integer; zero is invalid.
@@ -497,13 +549,41 @@ mod tests {
     }
 
     #[test]
-    fn can_embed_decides_from_a_prefix() {
+    fn can_embed_agrees_with_the_writer() {
         assert!(can_embed(&fixture("photo-exif6.jpg")));
-        // Cut inside the first IDAT chunk's data.
+        // A cut inside the image data can't be embedded: decode it instead.
         let palette = fixture("palette.png");
         let idat = palette.windows(4).position(|w| w == b"IDAT").unwrap();
-        assert!(can_embed(&palette[..idat + 8]));
+        assert!(!can_embed(&palette[..idat + 8]));
+        // A missing IEND can: the data is complete.
+        let rgb = fixture("rgb.png");
+        let cut = &rgb[..rgb.len() - 12];
+        assert!(can_embed(cut));
+        qpdf_check(&images_to_pdf(&[Image::Encoded(cut)], FIT).unwrap());
         assert!(!can_embed(&fixture("rgba.png")));
         assert!(!can_embed(b"GIF89a"));
+    }
+
+    #[test]
+    fn icc_profiles_and_png_orientation_are_kept() {
+        let jpeg = fixture("icc.jpg");
+        let png = fixture("icc-exif6.png");
+        let pdf = images_to_pdf(&[Image::Encoded(&jpeg), Image::Encoded(&png)], FIT).unwrap();
+        qpdf_check(&pdf);
+        for page in 0..2 {
+            image_dict(&pdf, page, |d| {
+                let space = d
+                    .get::<hayro_syntax::object::Array<'_>>(b"ColorSpace")
+                    .unwrap();
+                let mut items = space.flex_iter();
+                let name = items.next::<hayro_syntax::object::Name<'_>>().unwrap();
+                assert_eq!(name.as_ref(), b"ICCBased");
+                let icc = items.next::<Stream<'_>>().unwrap();
+                assert_eq!(icc.dict().get::<i32>(b"N"), Some(3));
+                assert_eq!(icc.decoded().unwrap().len(), 588);
+            });
+        }
+        // eXIf orientation 6 turns the 20×10 PNG upright: 10×20 px.
+        assert_eq!(media_box(&pdf, 1), (7.5, 15.0));
     }
 }

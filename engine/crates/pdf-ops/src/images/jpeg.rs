@@ -2,8 +2,8 @@
 //! The compressed data is embedded as is with `/DCTDecode`.
 
 /// What a PDF image dictionary needs to know about a JPEG.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Jpeg {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Jpeg<'a> {
     pub width: u32,
     pub height: u32,
     /// 1 (gray), 3 (RGB/YCbCr) or 4 (CMYK/YCCK).
@@ -12,15 +12,36 @@ pub struct Jpeg {
     pub adobe: bool,
     /// EXIF orientation, 1–8 (1 when absent or invalid).
     pub orientation: u8,
+    /// `ICC_PROFILE` APP2 segments: sequence number, count, data.
+    icc: Vec<(u8, u8, &'a [u8])>,
+}
+
+impl Jpeg<'_> {
+    /// The embedded ICC profile, joined from its segments; `None` when
+    /// absent or when segments are missing, repeated or out of range.
+    pub fn icc_profile(&self) -> Option<Vec<u8>> {
+        let count = self.icc.first()?.1;
+        let mut parts = self.icc.clone();
+        parts.sort_unstable_by_key(|&(seq, ..)| seq);
+        let numbered = parts
+            .iter()
+            .zip(1..)
+            .all(|(&(seq, n, _), i)| seq == i && n == count);
+        if !numbered || parts.len() != usize::from(count) {
+            return None;
+        }
+        Some(parts.iter().flat_map(|&(.., data)| data).copied().collect())
+    }
 }
 
 /// Parse the headers up to the first scan. `None` if `data` isn't a JPEG
 /// that `/DCTDecode` can carry: baseline or progressive, 8-bit, 1/3/4 components.
-pub fn parse(data: &[u8]) -> Option<Jpeg> {
+pub fn parse(data: &[u8]) -> Option<Jpeg<'_>> {
     if data.get(..2)? != [0xFF, 0xD8] {
         return None;
     }
     let (mut adobe, mut orientation, mut frame) = (false, 1, None);
+    let mut icc = Vec::new();
     let mut pos = 2;
     loop {
         // Markers may be preceded by any number of 0xFF fill bytes.
@@ -40,6 +61,9 @@ pub fn parse(data: &[u8]) -> Option<Jpeg> {
         match marker {
             0xE1 if body.starts_with(b"Exif\0\0") => {
                 orientation = exif_orientation(body.get(6..)?).unwrap_or(1);
+            }
+            0xE2 if body.starts_with(b"ICC_PROFILE\0") => {
+                icc.push((*body.get(12)?, *body.get(13)?, body.get(14..)?));
             }
             0xEE if body.starts_with(b"Adobe") => adobe = true,
             // Start of frame (all but DHT, JPG and DAC, which share the range).
@@ -71,11 +95,12 @@ pub fn parse(data: &[u8]) -> Option<Jpeg> {
         components,
         adobe,
         orientation,
+        icc,
     })
 }
 
 /// Orientation tag (0x0112) from IFD0 of an EXIF TIFF structure.
-fn exif_orientation(tiff: &[u8]) -> Option<u8> {
+pub(super) fn exif_orientation(tiff: &[u8]) -> Option<u8> {
     let big = match tiff.get(..2)? {
         b"MM" => true,
         b"II" => false,
@@ -120,12 +145,14 @@ mod tests {
 
     #[test]
     fn reads_frame_exif_and_adobe() {
-        let photo = parse(&fixture("photo-exif6.jpg")).unwrap();
+        let data = fixture("photo-exif6.jpg");
+        let photo = parse(&data).unwrap();
         assert_eq!((photo.width, photo.height, photo.components), (40, 20, 3));
         assert_eq!(photo.orientation, 6);
         assert!(!photo.adobe);
 
-        let cmyk = parse(&fixture("cmyk.jpg")).unwrap();
+        let data = fixture("cmyk.jpg");
+        let cmyk = parse(&data).unwrap();
         assert_eq!(
             (cmyk.components, cmyk.adobe, cmyk.orientation),
             (4, true, 1)
@@ -139,5 +166,26 @@ mod tests {
         let photo = fixture("photo-exif6.jpg");
         assert_eq!(parse(&photo[..40]), None);
         assert_eq!(parse(&[]), None);
+    }
+
+    #[test]
+    fn joins_icc_segments_in_order() {
+        let data = fixture("icc.jpg");
+        let jpeg = parse(&data).unwrap();
+        let profile = jpeg.icc_profile().unwrap();
+        assert_eq!((profile.len(), &profile[36..40]), (588, &b"acsp"[..]));
+
+        let split = |icc| Jpeg {
+            icc,
+            ..jpeg.clone()
+        };
+        let joined = split(vec![(2, 2, b"cd".as_slice()), (1, 2, b"ab")]);
+        assert_eq!(joined.icc_profile().as_deref(), Some(&b"abcd"[..]));
+        assert_eq!(split(vec![(1, 2, b"ab")]).icc_profile(), None); // missing
+        assert_eq!(
+            split(vec![(1, 2, b"ab"), (1, 2, b"ab")]).icc_profile(),
+            None
+        );
+        assert_eq!(parse(&fixture("gray.jpg")).unwrap().icc_profile(), None);
     }
 }
