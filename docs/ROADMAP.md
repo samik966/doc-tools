@@ -4,8 +4,9 @@
 |---|---|---|
 | M0 | Engine/web scaffold, CI, Pages deploy, Merge PDF | Done |
 | M1 | Split, rotate, extract/delete pages, images → PDF, page numbers, watermark, lossless compression | Done |
-| M2 | Page rendering (thumbnails, PDF → image, visual page organizer), image conversion | Planned |
+| M2 | Page rendering (thumbnails, PDF → image, visual page organizer), image conversion | In progress |
 | M3 | Unlock (password removal), protect (AES-256, permissions) | Planned |
+| UI | Design pass: visual system, motion, optimistic feedback, progress for long jobs | Planned |
 | M4 | DOCX → PDF with real text: style resolution, line breaking, pagination, font subsetting | Planned |
 | M5 | PDF → DOCX: reading order, paragraphs, headings, lists, tables | Planned |
 | M6 | Offline support (service worker), lossy image recompression, performance pass | Planned |
@@ -19,7 +20,7 @@
 
 ## Technical approach for later milestones
 
-**Rendering (M2).** Benchmark `hayro` (pure Rust) against pdf.js on the fixture set for correctness, speed and size, and pick one. This is the only place where a large third-party engine is justified: browsers expose no PDF rasteriser.
+**Rendering (M2).** `hayro` in a separate render engine, chosen over pdf.js after measuring both (ADR 0005). This is the only place where a large third-party engine is justified: browsers expose no PDF rasteriser. Pixels are encoded by the browser (`OffscreenCanvas.convertToBlob`).
 
 **Encryption (M3).** Decryption is already provided by `hayro-syntax`. Writing uses AES-256 (revision 6, ISO 32000-2 §7.6.4).
 

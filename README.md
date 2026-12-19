@@ -14,7 +14,8 @@ Private PDF tools that run **entirely in your browser**. Files are processed on 
 | Page numbers | ✅ |
 | Watermark | ✅ |
 | Compress (lossless) | ✅ |
-| PDF → images, image convert | M2 |
+| PDF → images (PNG, JPEG, WebP) | ✅ |
+| Image convert | M2 |
 | Unlock, protect | M3 |
 | Word → PDF (real text) | M4 |
 | PDF → Word (editable) | M5 |

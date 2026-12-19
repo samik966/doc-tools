@@ -1,0 +1,147 @@
+import { useState } from 'react';
+import { type ImageFormat, pageSizes, toImages } from '@/engines/render/client';
+import { isPdf, stripExtension } from '@/platform/files';
+import {
+  Button,
+  Choice,
+  Field,
+  FileList,
+  FilePicker,
+  ResultCard,
+  Status,
+  ToolLayout,
+  useJob,
+  useSingleFile,
+} from '@/ui';
+import { planImages, type Selection } from './plan';
+
+const FORMATS = [
+  { value: 'png', label: 'PNG' },
+  { value: 'jpeg', label: 'JPEG' },
+  { value: 'webp', label: 'WebP' },
+] as const;
+const EXTENSIONS = { png: 'png', jpeg: 'jpg', webp: 'webp' } as const;
+const MIMES = { png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp' } as const;
+const RESOLUTIONS = [
+  { value: '72', label: 'Screen · 72 dpi' },
+  { value: '150', label: 'Standard · 150 dpi' },
+  { value: '300', label: 'Print · 300 dpi' },
+] as const;
+const SELECTIONS = [
+  { value: 'all', label: 'All pages' },
+  { value: 'some', label: 'Choose pages' },
+] as const;
+/** For JPEG and WebP: visually lossless for documents. */
+const QUALITY = 0.92;
+
+interface Output {
+  name: string;
+  data: Uint8Array;
+  zipped: boolean;
+  count: number;
+}
+
+export default function PdfToImage() {
+  const [format, setFormat] = useState<ImageFormat>('png');
+  const [dpi, setDpi] = useState<(typeof RESOLUTIONS)[number]['value']>('150');
+  const [selection, setSelection] = useState<Selection>('all');
+  const [ranges, setRanges] = useState('');
+  const job = useJob<Output>();
+  /** Any change to the options makes an earlier result stale. */
+  const edit =
+    <T,>(set: (value: T) => void) =>
+    (value: T) => {
+      set(value);
+      job.reset();
+    };
+
+  const input = useSingleFile({ accept: isPdf, inspect: pageSizes, onChange: job.reset });
+  const { file } = input;
+  const base = file ? stripExtension(file.name) : 'document';
+  const sizes = input.info.status === 'done' ? input.info.result : undefined;
+  const plan = sizes
+    ? planImages(selection, ranges, sizes, Number(dpi), EXTENSIONS[format], base)
+    : undefined;
+
+  const run = () => {
+    if (!file || !plan?.ok) return;
+    const { pages, names } = plan;
+    job.run(async () => {
+      const options = { format, dpi: Number(dpi), pages, names, quality: QUALITY };
+      const { data, zipped } = await toImages(await file.arrayBuffer(), options);
+      return {
+        name: zipped ? `${base}-images.zip` : (names[0] as string),
+        data,
+        zipped,
+        count: pages.length,
+      };
+    });
+  };
+
+  /** An empty selection isn't an error yet. */
+  const error = plan && !plan.ok && (selection === 'all' || ranges.trim()) ? plan.error : undefined;
+  const { state } = job;
+  return (
+    <ToolLayout
+      panel={
+        <>
+          <Choice label="Format" value={format} options={FORMATS} onChange={edit(setFormat)} />
+          <Choice label="Resolution" value={dpi} options={RESOLUTIONS} onChange={edit(setDpi)} />
+          <Choice
+            label="Pages"
+            value={selection}
+            options={SELECTIONS}
+            onChange={edit(setSelection)}
+          />
+          {selection === 'some' && (
+            <Field
+              label="Pages to save"
+              placeholder="1-3, 5"
+              value={ranges}
+              onChange={(e) => edit(setRanges)(e.currentTarget.value)}
+              hint="Separate with commas. 5- means page 5 to the end."
+            />
+          )}
+          <p>
+            {!sizes
+              ? 'Choose a PDF to convert.'
+              : plan?.ok
+                ? `Saves ${plan.pages.length} image${plan.pages.length === 1 ? '' : 's'}, ${plan.first.width} × ${plan.first.height} pixels${plan.pages.length === 1 ? '' : ' for the first'}.`
+                : `${sizes.length} page${sizes.length === 1 ? '' : 's'}.`}
+          </p>
+          {error && <Status tone="error">{error}</Status>}
+          <Button
+            variant="primary"
+            disabled={!plan?.ok || state.status === 'running'}
+            onClick={run}
+          >
+            Convert to images
+          </Button>
+          {input.info.status === 'error' && (
+            <Status tone="error">{input.info.error.message}</Status>
+          )}
+          {state.status === 'running' && <Status tone="working">Rendering pages…</Status>}
+          {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
+          {state.status === 'done' && (
+            <ResultCard
+              name={state.result.name}
+              data={state.result.data}
+              mime={state.result.zipped ? 'application/zip' : MIMES[format]}
+              details={state.result.zipped ? `${state.result.count} images` : undefined}
+              ms={state.ms}
+            />
+          )}
+        </>
+      }
+    >
+      <FilePicker
+        accept=".pdf,application/pdf"
+        label="Choose a PDF"
+        hint="or drop it here · it stays on this device"
+        onFiles={input.choose}
+      />
+      {input.rejected && <Status tone="info">That file isn't a PDF.</Status>}
+      <FileList items={input.items} onChange={input.clear} />
+    </ToolLayout>
+  );
+}

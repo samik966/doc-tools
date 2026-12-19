@@ -29,8 +29,9 @@ doc-tools/
 │  ├─ ROADMAP.md             milestones and targets
 │  └─ adr/NNNN-*.md          architecture decision records
 ├─ engine/                   Rust cargo workspace
-│  ├─ crates/<domain>/       e.g. pdf-ops: merge.rs, split.rs, … (one module per operation)
-│  └─ wasm/<engine>/         e.g. pdf: exports one function per operation
+│  ├─ crates/<domain>/       pdf-ops: merge.rs, split.rs, … (one module per operation);
+│  │                         pdf-render: page rendering
+│  └─ wasm/<engine>/         pdf, render: one wasm module each, built separately
 ├─ web/                      Vite + React app
 │  └─ src/
 │     ├─ app/                shell: App, router, Home, ToolPage, global styles
