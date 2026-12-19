@@ -21,7 +21,6 @@ const FORMATS = [
   { value: 'webp', label: 'WebP' },
 ] as const;
 const EXTENSIONS = { png: 'png', jpeg: 'jpg', webp: 'webp' } as const;
-const MIMES = { png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp' } as const;
 const RESOLUTIONS = [
   { value: '72', label: 'Screen · 72 dpi' },
   { value: '150', label: 'Standard · 150 dpi' },
@@ -37,7 +36,7 @@ const QUALITY = 0.92;
 interface Output {
   name: string;
   data: Uint8Array;
-  zipped: boolean;
+  mime: string;
   count: number;
 }
 
@@ -68,13 +67,9 @@ export default function PdfToImage() {
     const { pages, names } = plan;
     job.run(async () => {
       const options = { format, dpi: Number(dpi), pages, names, quality: QUALITY };
-      const { data, zipped } = await toImages(await file.arrayBuffer(), options);
-      return {
-        name: zipped ? `${base}-images.zip` : (names[0] as string),
-        data,
-        zipped,
-        count: pages.length,
-      };
+      const { data, mime } = await toImages(await file.arrayBuffer(), options);
+      const name = pages.length > 1 ? `${base}-images.zip` : (names[0] as string);
+      return { name, data, mime, count: pages.length };
     });
   };
 
@@ -126,8 +121,8 @@ export default function PdfToImage() {
             <ResultCard
               name={state.result.name}
               data={state.result.data}
-              mime={state.result.zipped ? 'application/zip' : MIMES[format]}
-              details={state.result.zipped ? `${state.result.count} images` : undefined}
+              mime={state.result.mime}
+              details={state.result.count > 1 ? `${state.result.count} images` : undefined}
               ms={state.ms}
             />
           )}

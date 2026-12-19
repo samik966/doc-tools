@@ -13,7 +13,11 @@ export type Plan =
     }
   | { ok: false; error: string };
 
-/** Canvas limits that hold in every current browser. */
+/**
+ * Canvas limits that hold in every current browser. The renderer's own
+ * limits are higher (`engine/crates/pdf-render`); the worker reports a
+ * canvas the browser refuses anyway.
+ */
 const MAX_SIDE = 16_384;
 const MAX_PIXELS = 50_000_000;
 

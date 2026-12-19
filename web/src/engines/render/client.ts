@@ -28,7 +28,8 @@ export async function pageSizes(file: ArrayBuffer): Promise<[number, number][]> 
 
 /**
  * Render pages as PNG, JPEG or WebP images: one page gives that image,
- * several give a ZIP. The buffer is transferred.
+ * several give a ZIP. A newer call stops an unfinished one, which rejects
+ * with code `cancelled`. The buffer is transferred.
  */
 export function toImages(file: ArrayBuffer, options: ImageOptions): Promise<ImagesResult> {
   return client.call('toImages', [file, options], [file]);

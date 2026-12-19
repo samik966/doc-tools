@@ -11,7 +11,7 @@ import init, { type Bitmap, Document } from './pkg/render.js';
 let ready: Promise<unknown> | undefined;
 const load = () => (ready ??= init());
 
-export const MIME = { png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp' } as const;
+const MIME = { png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp' } as const;
 export type ImageFormat = keyof typeof MIME;
 
 export interface ImageOptions {
@@ -28,8 +28,8 @@ export interface ImageOptions {
 
 export interface ImagesResult {
   data: Uint8Array;
-  /** Several images, as a ZIP. */
-  zipped: boolean;
+  /** The image's type, or `application/zip` for several. */
+  mime: string;
 }
 
 const tooLarge = () =>
@@ -66,6 +66,9 @@ async function encode(bitmap: Bitmap, format: ImageFormat, quality?: number): Pr
   return new Uint8Array(await blob.arrayBuffer());
 }
 
+/** Each toImages call takes a number; an older call stops at its next page. */
+let latestJob = 0;
+
 const api = {
   /** Displayed width and height of every page in points: [w0, h0, w1, h1, …]. */
   async pageSizes(file: ArrayBuffer): Promise<Float32Array> {
@@ -84,18 +87,21 @@ const api = {
     if (pages.length === 0 || names.length !== pages.length) {
       throw new EngineError('bad_request', 'Something went wrong. Reload the page and try again.');
     }
+    const job = ++latestJob;
     await load();
     const doc = new Document(new Uint8Array(file));
     try {
       const entries = [];
       for (const [i, page] of pages.entries()) {
+        if (job !== latestJob)
+          throw new EngineError('cancelled', 'A newer conversion replaced this one.');
         const data = await encode(doc.render(page, dpi / 72), format, quality);
         entries.push({ name: names[i] as string, data });
       }
       const [only] = entries;
       return only && entries.length === 1
-        ? { data: only.data, zipped: false }
-        : { data: zip(entries), zipped: true };
+        ? { data: only.data, mime: MIME[format] }
+        : { data: zip(entries), mime: 'application/zip' };
     } finally {
       doc.free();
     }
