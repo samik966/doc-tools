@@ -86,7 +86,7 @@ export const manifest: ToolManifest = {
 - **Add an engine** (as `render` in M2, `docx` in M4):
   1. An ADR for the choice and its cost.
   2. A crate in `engine/crates/`, a binding crate in `engine/wasm/<name>/` and `web/src/engines/<name>/` (worker, client).
-  3. A `wasm.<name>` budget in `web/size-budget.json`. `build-engine.sh` builds each engine in its own cargo invocation and names its module `pkg/<name>.js`.
+  3. A `wasm.<name>` budget in `web/size-budget.json`. `build-engine.sh` builds each engine in its own cargo invocation, with extra rustc flags from `wasm/<name>/rustflags` if present, and names its module `pkg/<name>.js`.
   4. CI's clippy and test steps for the new crates, also one engine at a time.
   5. Notices for bundled third-party data in `web/public/third-party-notices.txt`.
 

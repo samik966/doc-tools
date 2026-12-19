@@ -27,4 +27,6 @@ hayro, as its own engine: `engine/crates/pdf-render` for the logic and `engine/w
 - 2–5× faster per page than pdf.js, and nothing is drawn on the main thread.
 - The render engine is the largest download: it has its own size budget, separate from the PDF engine.
 - Engines are built one cargo invocation each. Built together, Cargo unifies features across the workspace, and the PDF engine would link hayro-syntax's image decoders.
+- The render engine is compiled with WebAssembly SIMD (`engine/wasm/render/rustflags`): 1.27 MB gzip instead of 1.33 MB, and 20–37% faster per page. It needs Chrome 91, Firefox 89 or Safari 16.4; the PDF engine has no such requirement.
+- Rendering grows the worker's wasm memory to the largest page drawn, and wasm memory never shrinks. The render worker is terminated after a minute idle.
 - hayro is younger than pdf.js. New fixture classes (scanned JBIG2 and JPEG 2000 pages, CJK) are added as they come up.
