@@ -3,6 +3,8 @@
  * PDF engine worker: loads the WASM module on first use and runs operations
  * off the main thread. Exposed methods receive transferred ArrayBuffers.
  */
+import { EngineError } from '@/platform/errors';
+import { imageSamples } from '@/platform/image-samples';
 import { exposeWorker } from '@/platform/worker-rpc';
 import { zip } from '@/platform/zip';
 import { unpack } from './packed';
@@ -11,16 +13,29 @@ import init, * as wasm from './pkg/engine.js';
 let ready: Promise<unknown> | undefined;
 const load = () => (ready ??= init());
 
-/** Join files into one buffer (one copy, inside the worker) for a single hand-off to WASM. */
-function concat(files: ArrayBuffer[]): { data: Uint8Array; lengths: Uint32Array } {
-  const lengths = Uint32Array.from(files, (f) => f.byteLength);
+/** Join buffers into one (one copy, inside the worker) for a single hand-off to WASM. */
+function concat(parts: (ArrayBuffer | Uint8Array)[]): { data: Uint8Array; lengths: Uint32Array } {
+  const lengths = Uint32Array.from(parts, (p) => p.byteLength);
   const data = new Uint8Array(lengths.reduce((sum, n) => sum + n, 0));
   let offset = 0;
-  for (const file of files) {
-    data.set(new Uint8Array(file), offset);
-    offset += file.byteLength;
+  for (const part of parts) {
+    data.set(part instanceof Uint8Array ? part : new Uint8Array(part), offset);
+    offset += part.byteLength;
   }
   return { data, lengths };
+}
+
+/** Enough of a file for the engine to decide whether it can embed it as is. */
+const IMAGE_HEAD = 256 * 1024;
+/** Image kinds, as `pdf_ops::image_kind`. */
+const ENCODED = 0;
+const SAMPLES = 1;
+const SAMPLES_WITH_ALPHA = 2;
+
+/** Page size for images → PDF, in points. No paper: each page fits its image. */
+export interface PageLayout {
+  paper?: readonly [width: number, height: number];
+  margin: number;
 }
 
 /** A split result: the only PDF, or a ZIP of all of them. */
@@ -53,6 +68,40 @@ const api = {
     const [only] = pdfs;
     if (pdfs.length === 1 && only) return { data: only, zipped: false };
     return { data: zip(pdfs.map((data, i) => ({ name: names[i] as string, data }))), zipped: true };
+  },
+
+  async imagesToPdf(files: ArrayBuffer[], layout: PageLayout): Promise<Uint8Array> {
+    await load();
+    const segments: Uint8Array[] = [];
+    const kinds: number[] = [];
+    const sizes: number[] = [];
+    for (const [index, file] of files.entries()) {
+      const bytes = new Uint8Array(file);
+      if (wasm.can_embed_image(bytes.subarray(0, IMAGE_HEAD))) {
+        segments.push(bytes);
+        kinds.push(ENCODED);
+        sizes.push(0, 0);
+        continue;
+      }
+      const image = await imageSamples(bytes).catch(() => {
+        throw new EngineError(
+          'invalid_image',
+          `Image ${index + 1} can't be read. Try saving it as JPEG or PNG.`,
+        );
+      });
+      segments.push(image.rgb);
+      if (image.alpha) segments.push(image.alpha);
+      kinds.push(image.alpha ? SAMPLES_WITH_ALPHA : SAMPLES);
+      sizes.push(image.width, image.height);
+    }
+    const { data, lengths } = concat(segments);
+    return wasm.images_to_pdf(
+      data,
+      lengths,
+      Uint8Array.from(kinds),
+      Uint32Array.from(sizes),
+      Float32Array.from([layout.paper?.[0] ?? 0, layout.paper?.[1] ?? 0, layout.margin]),
+    );
   },
 
   async rotate(file: ArrayBuffer, turns: number[]): Promise<Uint8Array> {

@@ -1,0 +1,117 @@
+import { useState } from 'react';
+import { imagesToPdf, type PageLayout } from '@/engines/pdf/client';
+import { isImage, stripExtension } from '@/platform/files';
+import {
+  Button,
+  Choice,
+  type FileItem,
+  FileList,
+  FilePicker,
+  ResultCard,
+  Status,
+  ToolLayout,
+  toFileItems,
+  useJob,
+} from '@/ui';
+
+const PAPERS = {
+  fit: undefined,
+  a4: [595.28, 841.89],
+  letter: [612, 792],
+} as const satisfies Record<string, PageLayout['paper']>;
+const PAPER_OPTIONS = [
+  { value: 'fit', label: 'Fit image' },
+  { value: 'a4', label: 'A4' },
+  { value: 'letter', label: 'Letter' },
+] as const;
+const MARGINS = { none: 0, small: 18, large: 36 } as const;
+const MARGIN_OPTIONS = [
+  { value: 'none', label: 'None' },
+  { value: 'small', label: 'Small' },
+  { value: 'large', label: 'Large' },
+] as const;
+
+export default function ImagesToPdf() {
+  const [items, setItems] = useState<FileItem[]>([]);
+  const [skipped, setSkipped] = useState(0);
+  const [paper, setPaper] = useState<keyof typeof PAPERS>('a4');
+  const [margin, setMargin] = useState<keyof typeof MARGINS>('none');
+  const job = useJob<Uint8Array>();
+  /** Any change to the input or options makes an earlier result stale. */
+  const edit =
+    <T,>(set: (value: T) => void) =>
+    (value: T) => {
+      set(value);
+      job.reset();
+    };
+
+  const add = (files: File[]) => {
+    const images = files.filter(isImage);
+    setSkipped(files.length - images.length);
+    edit(setItems)([...items, ...toFileItems(images)]);
+  };
+  const run = () => {
+    const layout: PageLayout = { margin: MARGINS[margin] };
+    const size = PAPERS[paper];
+    if (size) layout.paper = size;
+    job.run(async () =>
+      imagesToPdf(await Promise.all(items.map((i) => i.file.arrayBuffer())), layout),
+    );
+  };
+  const first = items[0]?.file;
+  const name = items.length === 1 && first ? `${stripExtension(first.name)}.pdf` : 'images.pdf';
+
+  const { state } = job;
+  return (
+    <ToolLayout
+      panel={
+        <>
+          <Choice
+            label="Page size"
+            value={paper}
+            options={PAPER_OPTIONS}
+            onChange={edit(setPaper)}
+          />
+          <Choice
+            label="Margin"
+            value={margin}
+            options={MARGIN_OPTIONS}
+            onChange={edit(setMargin)}
+          />
+          <p>
+            {items.length === 0
+              ? 'Add one or more images. Drag or use the arrows to set the order.'
+              : `${items.length} image${items.length === 1 ? '' : 's'}, one per page, in the order shown.`}
+          </p>
+          <Button
+            variant="primary"
+            disabled={items.length === 0 || state.status === 'running'}
+            onClick={run}
+          >
+            Create PDF
+          </Button>
+          {state.status === 'running' && <Status tone="working">Creating PDF…</Status>}
+          {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
+          {state.status === 'done' && (
+            <ResultCard name={name} data={state.result} mime="application/pdf" ms={state.ms} />
+          )}
+        </>
+      }
+    >
+      <FilePicker
+        accept="image/*,.heic,.heif"
+        multiple
+        label="Choose images"
+        hint="JPG, PNG, WebP, GIF… · they stay on this device"
+        onFiles={add}
+      />
+      {skipped > 0 && (
+        <Status tone="info">
+          Skipped {skipped} file{skipped > 1 ? 's' : ''} that{' '}
+          {skipped > 1 ? "aren't images" : "isn't an image"}.
+        </Status>
+      )}
+      <FileList items={items} onChange={edit(setItems)} reorderable />
+    </ToolLayout>
+  );
+}
