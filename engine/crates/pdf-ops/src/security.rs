@@ -1,7 +1,7 @@
 //! Unlock (remove encryption) and protect (add it).
 
 use crate::crypt::Crypt;
-use crate::import::trailer;
+use crate::input::is_encrypted;
 use crate::{Error, Files, Output, PageSpec, Protection};
 use hayro_syntax::Pdf;
 
@@ -30,6 +30,9 @@ pub fn encryption(file: &Files) -> Result<Encryption, Error> {
         Ok(_) => Ok(Encryption::None),
         Err(Error::PasswordRequired { .. }) => Ok(Encryption::Password),
         Err(Error::UnsupportedEncryption { .. }) => Ok(Encryption::Unsupported),
+        // A damaged file is rebuilt only once decrypted, so without the
+        // password it reads as invalid.
+        Err(Error::InvalidPdf { .. }) if file.mentions(0, b"/Encrypt") => Ok(Encryption::Password),
         Err(e) => Err(e),
     }
 }
@@ -56,13 +59,22 @@ pub fn unlock(file: &Files, password: &str) -> Result<Vec<u8>, Error> {
 ///
 /// `seed`: 32 bytes from a cryptographically secure generator.
 ///
-/// Errors: [`Error::NoInput`], [`Error::BadRequest`] for an empty `user`
-/// password with no limits (nothing to protect), and the file's open errors.
+/// Errors: [`Error::NoInput`], [`Error::BadRequest`] when nothing would be
+/// protected (no password and no limits, or limits with no password to lift
+/// them), and the file's open errors.
 pub fn protect(file: &Files, protection: Protection<'_>, seed: [u8; 32]) -> Result<Vec<u8>, Error> {
     if file.is_empty() {
         return Err(Error::NoInput);
     }
-    if protection.user.is_empty() && protection.permissions == crate::Permissions::ALL {
+    // Without any password there is nothing to protect, and limits that the
+    // empty owner password lifts protect nothing either.
+    let limited = protection.permissions != crate::Permissions::ALL;
+    let owner = if protection.owner.is_empty() {
+        protection.user
+    } else {
+        protection.owner
+    };
+    if (protection.user.is_empty() && !limited) || (limited && owner.is_empty()) {
         return Err(Error::BadRequest);
     }
     let src = file.open(0)?;
@@ -77,11 +89,6 @@ fn copy(src: &Pdf, mut out: Output) -> Vec<u8> {
     importer.pages(&specs);
     importer.finish();
     out.finish()
-}
-
-/// The last trailer names an `/Encrypt` dictionary.
-fn is_encrypted(pdf: &Pdf) -> bool {
-    trailer(pdf).is_some_and(|t| t.contains_key(b"Encrypt"))
 }
 
 #[cfg(test)]
@@ -154,6 +161,13 @@ mod tests {
             assert_eq!(encryption(&one(pdf.clone())), Ok(Encryption::None));
             assert_eq!(Pdf::new(pdf).unwrap().pages().len(), 2);
         }
+    }
+
+    #[test]
+    fn unlocks_aes_128_with_a_pdfdocencoding_password() {
+        let pdf = unlock(&file("encrypted-legacy.pdf"), "5\u{b5}m").unwrap();
+        qpdf_check(&pdf);
+        assert_eq!(Pdf::new(pdf).unwrap().pages().len(), 2);
     }
 
     #[test]
@@ -256,6 +270,42 @@ mod tests {
             ),
             Err(Error::PasswordRequired { index: 0 })
         );
+    }
+
+    #[test]
+    fn rejects_limits_nobody_could_lift() {
+        assert_eq!(
+            protect(&one(plain()), protection("", "", PRINT_ONLY), SEED),
+            Err(Error::BadRequest)
+        );
+    }
+
+    #[test]
+    fn unlocks_a_file_whose_cross_reference_table_was_rebuilt() {
+        let mut pdf = protect(&one(plain()), protection("pw", "", Permissions::ALL), SEED).unwrap();
+        // Junk in front shifts every offset: the parser rebuilds the table.
+        pdf.splice(0..0, b"junk\n".iter().copied());
+        let damaged = one(pdf);
+        assert_eq!(encryption(&damaged), Ok(Encryption::Password));
+        let back = unlock(&damaged, "pw").unwrap();
+        assert!(contains(&back, b"(Secret words) Tj"));
+    }
+
+    #[test]
+    fn leaves_signature_values_in_the_clear() {
+        let src = build_with_trailer(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R /Sig 4 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+                "<< /Type /Sig /Contents (sigvalue) /Name (Secret signer) >>",
+            ],
+            "",
+        );
+        let pdf = protect(&one(src), protection("pw", "", Permissions::ALL), SEED).unwrap();
+        assert!(contains(&pdf, b"(sigvalue)"));
+        assert!(!contains(&pdf, b"Secret"));
+        qpdf(&pdf, &["--password=pw", "--check"]);
     }
 
     #[test]

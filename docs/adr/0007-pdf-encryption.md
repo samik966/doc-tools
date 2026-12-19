@@ -16,13 +16,14 @@ Measured on the real PDF engine (wasm-opt `-Oz`, gzip -9).
 
 | | RustCrypto (`aes`, `cbc`, `sha2`) | WebCrypto (`SubtleCrypto`) | Own AES and SHA-2 |
 |---|---|---|---|
-| Engine size | +16.8 KB gz (153.6 → 170.4 KB, including the handler) | +0 | ~+8 KB gz (estimate) |
+| Engine size | +11.8 KB gz (153.6 → 165.4 KB, including the handler, compact backends) | +0 | ~+8 KB gz (estimate) |
 | Data flow | synchronous, inside the importer | async only: the engine lists every string and stream, JS encrypts them, the engine assembles the file (strings sit inside dictionaries, so every object is rewritten) | synchronous |
 | Primitives | all | no unpadded CBC or ECB: emulated by truncating padded CBC | all |
 | Review | widely used, audited (`aes`), constant-time on wasm (fixsliced, no tables) | browser-native | new crypto code to get right and keep constant-time |
 
 ## Decision
 RustCrypto `aes` 0.9.4, `cbc` 0.2.1 (`alloc`, `block-padding`) and `sha2` 0.11.3, with default features off. All are MIT OR Apache-2.0, and their transitive crates are from the same project.
+- The PDF engine builds them with their compact software backends (`engine/wasm/pdf/rustflags`: `aes_backend_soft` and `sha2_backend_soft` set to `compact`), 5 KB gz smaller than the unrolled defaults; protect runs no slower natively, and SHA-2 only hashes passwords.
 - The handler lives in `pdf-ops/src/crypt.rs`.
 - `Output::encrypted` turns it on. The importer seals each string and stream as it writes it, so nothing is held twice.
 - Randomness comes from 32 bytes of `crypto.getRandomValues`, passed in by the worker. AES-256 in counter mode stretches it into the file key, salts and IVs. The engine stays free of `getrandom` and JS imports.
@@ -32,5 +33,6 @@ RustCrypto `aes` 0.9.4, `cbc` 0.2.1 (`alloc`, `block-padding`) and `sha2` 0.11.3
 - Protected files are PDF 2.0, the format Acrobat X and later and current viewers read; tests open them with qpdf and hayro. Older revisions (RC4, AES-128) are read but never written.
 - Permission limits are honoured by viewers, not enforced by the cryptography: anyone who can open the file can decrypt it. The tool says so.
 - A file with an open password must be unlocked before other tools accept it. Owner-only files open everywhere as before.
-- Passwords for revision 2–4 files are matched as UTF-8 bytes. Non-ASCII passwords set by tools that use PDFDocEncoding may not match.
-- The PDF engine budget rises from 160 000 to 175 000 bytes gzip.
+- Unlock tries the prepared password, then the password as typed: `hayro-syntax` converts revision 2–4 passwords to PDFDocEncoding, which SASLprep would otherwise change.
+- Encryption throughput is AES in software, serial CBC: about 40 MB/s natively, slower in wasm. It runs in the worker.
+- The PDF engine budget rises from 160 000 to 168 000 bytes gzip.

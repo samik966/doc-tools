@@ -40,6 +40,17 @@ test('protects with a password, then unlocks', async ({ page }) => {
   expect(plain).toMatch(/\/Count 2/);
 });
 
+test('unlocks an older file with the password as typed', async ({ page }) => {
+  await page.goto('./#/unlock-pdf');
+  await page.locator('input[type=file]').setInputFiles(fixture('encrypted-legacy.pdf'));
+  // NFKC turns µ into μ, which the file's PDFDocEncoding password can't hold.
+  await page.getByLabel('Password', { exact: true }).fill('5µm');
+  await page.getByRole('button', { name: 'Unlock' }).click();
+  await expect(page.getByRole('region', { name: 'Result' })).toContainText(
+    'encrypted-legacy-unlocked.pdf',
+  );
+});
+
 test('removes permission limits without a password', async ({ page }) => {
   await page.goto('./#/unlock-pdf');
   await page.locator('input[type=file]').setInputFiles(fixture('encrypted-owner.pdf'));

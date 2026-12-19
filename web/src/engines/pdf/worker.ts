@@ -90,7 +90,7 @@ export interface CompressResult {
 /** Deflate jobs in flight at once: enough to overlap, few enough to cap memory. */
 const DEFLATE_BATCH = 16;
 
-/** How a file is protected, as `wasm.encryption` reports it. */
+/** How a file is protected, indexed by the code `wasm.encryption` returns. */
 const ENCRYPTION = ['none', 'restricted', 'password', 'unsupported'] as const;
 export type Encryption = (typeof ENCRYPTION)[number];
 
@@ -228,11 +228,22 @@ const api = {
 
   async unlock(file: ArrayBuffer, password: string): Promise<Uint8Array> {
     await load();
-    return wasm.unlock(new Uint8Array(file), preparePassword(password));
+    const data = new Uint8Array(file);
+    const prepared = preparePassword(password);
+    if (prepared === password) return wasm.unlock(data, password);
+    // Revision 2–4 files take the password as typed (PDFDocEncoding), so try
+    // that too. wasm-bindgen copies `data` in, so it can be passed twice.
+    try {
+      return wasm.unlock(data, prepared);
+    } catch (error) {
+      if (EngineError.from(error).code !== 'wrong_password') throw error;
+      return wasm.unlock(data, password);
+    }
   },
 
   async protect(file: ArrayBuffer, o: ProtectOptions): Promise<Uint8Array> {
     await load();
+    // Bits as `protect` in engine/wasm/pdf/src/lib.rs reads them.
     const allow = (o.allow.print ? 1 : 0) | (o.allow.copy ? 2 : 0) | (o.allow.edit ? 4 : 0);
     return wasm.protect(
       new Uint8Array(file),

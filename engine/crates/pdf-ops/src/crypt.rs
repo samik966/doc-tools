@@ -4,7 +4,7 @@
 //! AES-256-CBC, a random IV in front, PKCS #7 padding (§7.6.3). Passwords
 //! wrap that key; the `/Encrypt` dictionary holds the wrapped copies.
 
-use aes::cipher::{BlockCipherEncrypt, BlockModeEncrypt, KeyInit, KeyIvInit};
+use aes::cipher::{BlockCipherEncrypt, BlockModeEncrypt, InnerIvInit, KeyInit, KeyIvInit};
 use aes::{Aes128, Aes256};
 use cbc::cipher::block_padding::{NoPadding, Pkcs7};
 use pdf_writer::{Name, Pdf, Ref, Str};
@@ -58,7 +58,8 @@ pub struct Protection<'a> {
 
 /// The file key and the source of salts and IVs for one output document.
 pub struct Crypt {
-    key: [u8; 32],
+    /// AES-256 keyed with the file key, expanded once.
+    cipher: Aes256,
     random: Random,
     dict: Dict,
 }
@@ -106,10 +107,11 @@ impl Crypt {
         block[8..12].copy_from_slice(b"Tadb"); // T: metadata is encrypted
         block[12..].copy_from_slice(&random.array::<4>());
         let mut block = block.into();
-        Aes256::new(&key.into()).encrypt_block(&mut block);
+        let cipher = Aes256::new(&key.into());
+        cipher.encrypt_block(&mut block);
 
         Self {
-            key,
+            cipher,
             random,
             dict: Dict {
                 o,
@@ -125,11 +127,21 @@ impl Crypt {
     /// Encrypt one string or stream: IV followed by the ciphertext.
     pub fn seal(&mut self, data: &[u8]) -> Vec<u8> {
         let iv: [u8; 16] = self.random.array();
-        let mut out = iv.to_vec();
-        out.extend(
-            cbc::Encryptor::<Aes256>::new(&self.key.into(), &iv.into())
-                .encrypt_padded_vec::<Pkcs7>(data),
-        );
+        let cbc = || cbc::Encryptor::<Aes256>::inner_iv_init(self.cipher.clone(), &iv.into());
+        // One buffer: IV, then the data encrypted in place with its padding.
+        let padded = (data.len() / 16 + 1) * 16;
+        let mut out = Vec::with_capacity(16 + padded);
+        out.extend_from_slice(&iv);
+        out.extend_from_slice(data);
+        out.resize(16 + padded, 0);
+        let sealed = out
+            .get_mut(16..)
+            .is_some_and(|buf| cbc().encrypt_padded::<Pkcs7>(buf, data.len()).is_ok());
+        if !sealed {
+            // Unreachable (the buffer is sized for the padding); never leak plaintext.
+            out.truncate(16);
+            out.extend(cbc().encrypt_padded_vec::<Pkcs7>(data));
+        }
         out
     }
 

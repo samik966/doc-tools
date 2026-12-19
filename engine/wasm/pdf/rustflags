@@ -1,0 +1,1 @@
+--cfg aes_backend_soft="compact" --cfg sha2_backend_soft="compact"

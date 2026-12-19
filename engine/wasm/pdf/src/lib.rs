@@ -157,7 +157,8 @@ pub fn watermark(
 }
 
 /// How a file is protected: 0 not at all, 1 permission limits only, 2 needs a
-/// password, 3 unsupported encryption.
+/// password, 3 unsupported encryption. Decoded by `ENCRYPTION` in
+/// `web/src/engines/pdf/worker.ts`.
 #[wasm_bindgen]
 pub fn encryption(data: Vec<u8>) -> Result<u8, JsError> {
     use pdf_ops::Encryption;

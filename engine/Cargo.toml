@@ -10,6 +10,7 @@ rust-version = "1.85"
 # Every dependency is recorded in docs/DEPENDENCIES.md (versions pinned, default features off).
 [workspace.dependencies]
 hayro-syntax = { version = "=0.10.0", default-features = false, features = ["std"] }
+# Output::finish adds /Encrypt to the trailer this version writes: re-test protect on upgrade.
 pdf-writer = { version = "=0.16.0", default-features = false }
 # Inflate only, and the same version hayro-syntax already links.
 miniz_oxide = { version = "=0.8.9", default-features = false, features = ["with-alloc"] }

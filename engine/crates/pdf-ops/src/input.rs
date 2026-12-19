@@ -1,6 +1,8 @@
 //! Input files for every operation, opened without copying their bytes.
 
 use crate::Error;
+use hayro_syntax::object::{Dict, ObjectIdentifier, Stream};
+use hayro_syntax::reader::{Reader, ReaderExt};
 use hayro_syntax::{DecryptionError, LoadPdfError, Pdf};
 use std::sync::Arc;
 
@@ -45,6 +47,14 @@ impl Files {
     /// Whether there are no files.
     pub fn is_empty(&self) -> bool {
         self.ranges.is_empty()
+    }
+
+    /// Whether file `index` contains `needle` anywhere in its bytes.
+    pub(crate) fn mentions(&self, index: usize, needle: &[u8]) -> bool {
+        self.ranges
+            .get(index)
+            .and_then(|&(start, end)| self.buf.get(start..end))
+            .is_some_and(|data| data.windows(needle.len()).any(|w| w == needle))
     }
 
     /// Parse file `index`. PDFs with only an owner password (permissions)
@@ -108,6 +118,44 @@ pub fn groups_from_flat(pages: &[u32], lengths: &[u32]) -> Result<Vec<Vec<usize>
         return Err(Error::BadRequest);
     }
     Ok(groups)
+}
+
+/// The last revision's trailer dictionary: after the `trailer` keyword of a
+/// classic cross-reference table, or a cross-reference stream's dictionary.
+pub(crate) fn trailer(src: &Pdf) -> Option<Dict<'_>> {
+    let data: &[u8] = src.data().as_ref();
+    let at = data.windows(9).rposition(|w| w == b"startxref")?;
+    let mut r = Reader::new(data.get(at + 9..)?);
+    r.skip_white_spaces();
+    let offset = usize::try_from(r.read_without_context::<i64>()?).ok()?;
+    let table = data.get(offset..)?;
+    if table.starts_with(b"xref") {
+        let at = table.windows(7).position(|w| w == b"trailer")?;
+        let mut r = Reader::new(table.get(at + 7..)?);
+        r.skip_white_spaces();
+        return r.read_without_context::<Dict<'_>>();
+    }
+    let mut r = Reader::new(table);
+    let number = u32::try_from(r.read_without_context::<i64>()?).ok()?;
+    r.skip_white_spaces();
+    let generation = i32::try_from(r.read_without_context::<i64>()?).ok()?;
+    let stream = src
+        .xref()
+        .get::<Stream<'_>>(ObjectIdentifier::new(number, generation))?;
+    Some(stream.dict().clone())
+}
+
+/// The file is encrypted: its last trailer names `/Encrypt`. When the
+/// trailer can't be found (the parser rebuilt a damaged cross-reference
+/// table), any `/Encrypt` key in the file counts.
+pub(crate) fn is_encrypted(pdf: &Pdf) -> bool {
+    match trailer(pdf) {
+        Some(t) => t.contains_key(b"Encrypt"),
+        None => {
+            let data: &[u8] = pdf.data().as_ref();
+            data.windows(8).any(|w| w == b"/Encrypt")
+        }
+    }
 }
 
 #[cfg(test)]
