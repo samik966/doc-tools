@@ -4,6 +4,7 @@
  * browser encodes them (`OffscreenCanvas.convertToBlob`). See ADR 0005.
  */
 import { EngineError } from '@/platform/errors';
+import { canvas2d, encodeCanvas, IMAGE_MIME, type ImageFormat } from '@/platform/image-encode';
 import { exposeWorker } from '@/platform/worker-rpc';
 import { zipBlobs } from '@/platform/zip';
 import init, { type Bitmap, Document, type InitOutput } from './pkg/render.js';
@@ -19,8 +20,7 @@ const memory = (): WebAssembly.Memory => {
   return exports.memory;
 };
 
-const MIME = { png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp' } as const;
-export type ImageFormat = keyof typeof MIME;
+export type { ImageFormat };
 
 export interface ImageOptions {
   format: ImageFormat;
@@ -41,43 +41,21 @@ export interface ImagesResult {
   mime: string;
 }
 
-const tooLarge = () =>
-  new EngineError(
-    'too_large',
-    'The image is too large for this browser. Choose a lower resolution.',
-  );
-
 /** Encode opaque RGBA pixels. Frees the bitmap. */
 async function encode(bitmap: Bitmap, format: ImageFormat, quality?: number): Promise<Blob> {
   const { width, height } = bitmap;
-  let blob: Blob;
+  let canvas: OffscreenCanvas;
   try {
-    let canvas: OffscreenCanvas;
-    try {
-      canvas = new OffscreenCanvas(width, height);
-      const context = canvas.getContext('2d');
-      if (!context) throw tooLarge();
-      // A view into wasm memory, not a copy: putImageData copies it out
-      // before any other wasm call can move or reuse it.
-      const pixels = new Uint8ClampedArray(memory().buffer, bitmap.ptr(), bitmap.len());
-      context.putImageData(new ImageData(pixels, width, height), 0, 0);
-    } finally {
-      bitmap.free();
-    }
-    blob = await canvas.convertToBlob(
-      quality === undefined ? { type: MIME[format] } : { type: MIME[format], quality },
-    );
-  } catch (error) {
-    throw error instanceof EngineError ? error : tooLarge();
+    const target = canvas2d(width, height);
+    canvas = target.canvas;
+    // A view into wasm memory, not a copy: putImageData copies it out
+    // before any other wasm call can move or reuse it.
+    const pixels = new Uint8ClampedArray(memory().buffer, bitmap.ptr(), bitmap.len());
+    target.context.putImageData(new ImageData(pixels, width, height), 0, 0);
+  } finally {
+    bitmap.free();
   }
-  // Browsers fall back to PNG for a type they can't encode.
-  if (blob.type !== MIME[format]) {
-    throw new EngineError(
-      'unsupported_format',
-      `This browser can't save ${format.toUpperCase()} images. Choose PNG.`,
-    );
-  }
-  return blob;
+  return encodeCanvas(canvas, format, quality);
 }
 
 /** Each toImages call takes a number; an older call stops at its next page. */
@@ -114,7 +92,7 @@ const api = {
       }
       const [only] = entries;
       return only && entries.length === 1
-        ? { data: only.data, mime: MIME[format] }
+        ? { data: only.data, mime: IMAGE_MIME[format] }
         : { data: await zipBlobs(entries), mime: 'application/zip' };
     } finally {
       doc.free();
