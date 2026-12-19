@@ -83,14 +83,21 @@ export const manifest: ToolManifest = {
 
 - **Add a tool:** create `features/<id>/` with a manifest and a component. If it needs new engine work, add a module in `engine/crates/<domain>/` and one export in `engine/wasm/<engine>/`.
 - **Remove a tool:** delete its feature folder, plus its engine module and export if nothing else uses them. Nothing else changes.
-- **Add an engine** (e.g. `docx` in M4): new crate in `engine/crates/`, new binding in `engine/wasm/`, new `web/src/engines/<name>/`. Engines never share state.
+- **Add an engine** (as `render` in M2, `docx` in M4):
+  1. An ADR for the choice and its cost.
+  2. A crate in `engine/crates/`, a binding crate in `engine/wasm/<name>/` and `web/src/engines/<name>/` (worker, client).
+  3. A `wasm.<name>` budget in `web/size-budget.json`. `build-engine.sh` builds each engine in its own cargo invocation and names its module `pkg/<name>.js`.
+  4. CI's clippy and test steps for the new crates, also one engine at a time.
+  5. Notices for bundled third-party data in `web/public/third-party-notices.txt`.
+
+  Engines never import each other or share state.
 
 ## Engine call path
 
 1. Feature calls `pdf.merge(files)` from `@/engines/pdf/client`.
 2. The client lazily starts a dedicated Worker (first call only) and sends the bytes as **transferable** buffers (zero-copy).
 3. The worker lazily instantiates the WASM module (`instantiateStreaming`) and calls the Rust export.
-4. Rust works entirely in WASM memory and returns one `Vec<u8>`; the worker transfers it back.
+4. Rust works entirely in WASM memory and returns one `Vec<u8>`; the worker transfers it back. An engine that serves several queries on one file (render) exposes a wasm class instead: its constructor opens the file, its methods answer queries, and the worker frees it in `finally`.
 5. The main thread never parses or encodes files, so the UI never blocks.
 
 Errors cross the boundary as `{ code, message }`. Rust returns `Result<_, JsError>`; the client turns it into a typed `EngineError`.

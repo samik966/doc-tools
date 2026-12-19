@@ -8,14 +8,14 @@ description: Add a new tool (e.g. split-pdf, pdf-to-image) end-to-end — featur
 A tool is self-contained. Follow the steps in order and verify each one.
 
 ## 1. Decide what's needed
-- Which engine does the work? Existing (`pdf`) or new? If new, write an ADR first.
+- Which engine does the work? Existing (`pdf`, `render`) or new? A new engine follows "Add an engine" in `docs/ARCHITECTURE.md`, starting with an ADR.
 - Does the engine already expose the operation? Check `engine/wasm/<engine>/src/lib.rs`.
 - Any new dependency? Then stop and run the `add-dependency` skill first.
 
 ## 2. Engine operation (only if new engine work)
 1. `engine/crates/<domain>/src/<operation>.rs`: a pure function `pub fn <op>(inputs…, opts) -> Result<Vec<u8>, Error>`. No wasm types, no I/O, no panics (`unwrap`/`expect` are forbidden outside tests).
 2. Export it in `engine/crates/<domain>/src/lib.rs` (one `pub mod` + `pub use`).
-3. Tests in the same file (`#[cfg(test)]`) using `tests/fixtures/`. Assert structure (page count, rotation, …) and run `qpdf --check` via the shared test helper.
+3. Tests in the same file (`#[cfg(test)]`) using `tests/fixtures/`. Assert structure (page count, rotation, …); for operations that write a PDF, also run `qpdf --check` via the shared test helper.
 4. One binding function in `engine/wasm/<engine>/src/lib.rs`: convert args, call the domain function, map the error. No logic.
 5. Add the method to `web/src/engines/<engine>/worker.ts` and the typed `client.ts`.
 → verify: `cd engine && cargo test && cargo clippy --all-targets -- -D warnings`
