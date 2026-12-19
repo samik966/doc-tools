@@ -54,7 +54,10 @@ qpdf --encrypt user-secret owner-secret 256 -- text-2p.pdf encrypted-user.pdf
 
 ls -l *.pdf
 
-# 6. Images for images → PDF. Small synthetic pictures covering every path:
+# 6. uncompressed.pdf: every stream decoded, no object streams (for compress).
+qpdf --stream-data=uncompress --object-streams=disable text-2p.pdf uncompressed.pdf
+
+# 7. Images for images → PDF. Small synthetic pictures covering every path:
 #    JPEG passthrough (RGB with EXIF orientation, grayscale, Adobe CMYK),
 #    PNG passthrough (RGB, palette, 16-bit gray, sRGB ICC + eXIf orientation)
 #    and decode-first (RGBA). The ICC fixtures carry an sRGB profile.
