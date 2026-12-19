@@ -5,6 +5,7 @@
   "lazyChunk": 20000,
   "worker": 10000,
   "wasm": {
-    "pdf": 160000
+    "pdf": 160000,
+    "render": 1400000
   }
 }
