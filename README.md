@@ -10,7 +10,8 @@ Private PDF tools that run **entirely in your browser**. Files are processed on 
 | Split PDF | ✅ |
 | Rotate PDF | ✅ |
 | Extract or delete pages | ✅ |
-| Images → PDF, page numbers, watermark, compress | M1 |
+| Images → PDF (JPG, PNG and any format the browser decodes) | ✅ |
+| Page numbers, watermark, compress | M1 |
 | PDF → images, image convert | M2 |
 | Unlock, protect | M3 |
 | Word → PDF (real text) | M4 |

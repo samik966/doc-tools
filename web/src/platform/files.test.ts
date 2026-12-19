@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatBytes, stripExtension } from './files';
+import { formatBytes, isImage, stripExtension } from './files';
 
 describe('formatBytes', () => {
   it.each([
@@ -19,5 +19,13 @@ describe('stripExtension', () => {
   it('keeps dotfiles and names without extension', () => {
     expect(stripExtension('.env')).toBe('.env');
     expect(stripExtension('notes')).toBe('notes');
+  });
+});
+
+describe('isImage', () => {
+  it('accepts image types and extensions', () => {
+    expect(isImage(new File([], 'a.bin', { type: 'image/webp' }))).toBe(true);
+    expect(isImage(new File([], 'Photo.JPG'))).toBe(true);
+    expect(isImage(new File([], 'doc.pdf', { type: 'application/pdf' }))).toBe(false);
   });
 });

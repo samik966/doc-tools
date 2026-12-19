@@ -5,9 +5,9 @@
 
 import { EngineError } from '@/platform/errors';
 import { createWorkerClient } from '@/platform/worker-rpc';
-import type { PdfWorkerApi, SplitResult } from './worker';
+import type { PageLayout, PdfWorkerApi, SplitResult } from './worker';
 
-export type { SplitResult };
+export type { PageLayout, SplitResult };
 
 const client = createWorkerClient<PdfWorkerApi>(
   () => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module', name: 'pdf-engine' }),
@@ -48,4 +48,13 @@ export function split(
  */
 export function rotate(file: ArrayBuffer, turns: number[]): Promise<Uint8Array> {
   return client.call('rotate', [file, turns], [file]);
+}
+
+/**
+ * One page per image, in order. JPEG and PNG are embedded without
+ * re-encoding; other formats the browser can decode are stored losslessly.
+ * The buffers are transferred.
+ */
+export function imagesToPdf(files: ArrayBuffer[], layout: PageLayout): Promise<Uint8Array> {
+  return client.call('imagesToPdf', [files, layout], files);
 }

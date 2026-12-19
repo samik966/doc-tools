@@ -53,3 +53,27 @@ qpdf --encrypt "" owner-secret 256 -- text-2p.pdf encrypted-owner.pdf
 qpdf --encrypt user-secret owner-secret 256 -- text-2p.pdf encrypted-user.pdf
 
 ls -l *.pdf
+
+# 6. Images for images → PDF. Small synthetic pictures covering every path:
+#    JPEG passthrough (RGB with EXIF orientation, grayscale, Adobe CMYK),
+#    PNG passthrough (RGB, palette, 16-bit gray, sRGB ICC + eXIf orientation)
+#    and decode-first (RGBA). The ICC fixtures carry an sRGB profile.
+python3 - <<'PY'
+from PIL import Image, ImageCms
+def gradient(mode, w, h):
+    img = Image.new("RGB", (w, h))
+    img.putdata([(x * 255 // w, y * 255 // h, 128) for y in range(h) for x in range(w)])
+    return img.convert(mode)
+exif = Image.Exif(); exif[0x0112] = 6  # rotate 90° clockwise to display
+gradient("RGB", 40, 20).save("photo-exif6.jpg", quality=80, exif=exif.tobytes())
+gradient("L", 30, 30).save("gray.jpg", quality=80)
+gradient("CMYK", 20, 30).save("cmyk.jpg", quality=80)  # PIL writes an Adobe APP14 marker
+gradient("RGB", 24, 16).save("rgb.png")
+gradient("RGB", 24, 16).quantize(16).save("palette.png")
+gradient("L", 16, 16).convert("I").point(lambda v: v * 257).convert("I;16").save("gray16.png")
+rgba = gradient("RGBA", 16, 16); rgba.putalpha(Image.linear_gradient("L").resize((16, 16)))
+rgba.save("rgba.png")
+srgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+gradient("RGB", 20, 10).save("icc.jpg", quality=80, icc_profile=srgb)
+gradient("RGB", 20, 10).save("icc-exif6.png", icc_profile=srgb, exif=exif.tobytes())
+PY

@@ -37,3 +37,10 @@ export function saveFile(data: Blob, name: string): void {
 export function isPdf(file: File): boolean {
   return file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
 }
+
+const IMAGE_EXTENSIONS = /\.(jpe?g|png|gif|webp|avif|bmp|tiff?|heic|heif)$/i;
+
+/** Whether a File looks like an image (by type or extension). */
+export function isImage(file: File): boolean {
+  return file.type.startsWith('image/') || IMAGE_EXTENSIONS.test(file.name);
+}
