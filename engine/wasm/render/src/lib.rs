@@ -29,8 +29,9 @@ impl Document {
 
     /// Displayed width and height of every page in points, back to back.
     pub fn page_sizes(&self) -> Vec<f32> {
-        (0..self.0.page_count())
-            .filter_map(|i| self.0.page_size(i))
+        self.0
+            .page_sizes()
+            .into_iter()
             .flat_map(|(w, h)| [w, h])
             .collect()
     }

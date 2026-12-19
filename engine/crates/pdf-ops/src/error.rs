@@ -20,9 +20,6 @@ pub enum Error {
     InvalidImage { index: usize },
     /// Stamp text has characters the standard fonts can't show.
     UnsupportedText,
-    /// The output would be too large to create, e.g. a page rendered at too
-    /// high a resolution.
-    TooLarge,
     /// The caller's arguments don't fit together (a bug, not a user mistake).
     BadRequest,
 }
@@ -39,7 +36,6 @@ impl Error {
             Self::PageOutOfRange { .. } => "page_out_of_range",
             Self::InvalidImage { .. } => "invalid_image",
             Self::UnsupportedText => "unsupported_text",
-            Self::TooLarge => "too_large",
             Self::BadRequest => "bad_request",
         }
     }
@@ -73,10 +69,6 @@ impl fmt::Display for Error {
             Self::UnsupportedText => write!(
                 f,
                 "The text can only use Latin letters, digits and common symbols."
-            ),
-            Self::TooLarge => write!(
-                f,
-                "The result would be too large. Choose a lower resolution."
             ),
             Self::BadRequest => write!(f, "Something went wrong. Reload the page and try again."),
             Self::PageOutOfRange { page, count } => write!(
