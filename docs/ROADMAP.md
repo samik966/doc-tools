@@ -40,6 +40,6 @@
 
 ## Known limitations
 
-- Merge, split and reordering pages don't carry bookmarks or form fields yet, since they refer to pages. Operations that keep every page in order keep them.
+- Merge and split don't carry bookmarks or form fields across documents yet. Single-document operations keep them; links to pages left out become null.
 - Text stamps (page numbers, watermark) use the standard Helvetica font, so characters outside Latin-1 aren't supported until M4 adds font embedding.
 - Legacy `.doc` (pre-2007 binary) isn't supported.
