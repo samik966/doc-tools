@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { type FileItem, toFileItems } from './FileList';
-import { type JobState, useJob } from './useJob';
+import { type JobState, useJob } from '@/hooks/useJob';
+import { type FileItem, toFileItems } from '@/platform/files';
 
 interface Options<T> {
   /** Whether a picked file is the right kind. */

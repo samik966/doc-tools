@@ -1,8 +1,8 @@
 import { findTool } from '@/features/registry';
 import styles from './App.module.css';
-import { Home } from './Home';
-import { useRoute } from './router';
-import { ToolPage } from './ToolPage';
+import { useRoute } from './hooks/useRoute';
+import { Home } from './pages/Home/Home';
+import { ToolPage } from './pages/ToolPage/ToolPage';
 
 export function App() {
   const tool = findTool(useRoute());

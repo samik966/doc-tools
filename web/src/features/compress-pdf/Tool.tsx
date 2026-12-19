@@ -1,16 +1,14 @@
+import { Button } from '@/components/Button';
+import { FileList } from '@/components/FileList';
+import { FilePicker } from '@/components/FilePicker';
+import { ResultCard } from '@/components/ResultCard';
+import { Status } from '@/components/Status';
+import { ToolLayout } from '@/components/ToolLayout';
 import { type CompressResult, compress, pageCount } from '@/engines/pdf/client';
+import { useJob } from '@/hooks/useJob';
+import { useSingleFile } from '@/hooks/useSingleFile';
 import { isPdf, stripExtension } from '@/platform/files';
-import {
-  Button,
-  FileList,
-  FilePicker,
-  ResultCard,
-  Status,
-  ToolLayout,
-  useJob,
-  useSingleFile,
-} from '@/ui';
-import { describeSaving } from './saving';
+import { describeSaving } from './lib/saving';
 
 export default function CompressPdf() {
   const job = useJob<CompressResult>();

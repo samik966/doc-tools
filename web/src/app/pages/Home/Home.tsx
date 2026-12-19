@@ -1,6 +1,6 @@
+import { toolHref } from '@/app/routes';
 import { categories, tools } from '@/features/registry';
 import styles from './Home.module.css';
-import { toolHref } from './router';
 
 export function Home() {
   return (

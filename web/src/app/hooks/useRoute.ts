@@ -12,5 +12,3 @@ const read = () => window.location.hash.replace(/^#\/?/, '');
 export function useRoute(): string {
   return useSyncExternalStore(subscribe, read, () => '');
 }
-
-export const toolHref = (id: string) => `#/${id}`;

@@ -1,20 +1,18 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { Button } from '@/components/Button';
+import { FileList } from '@/components/FileList';
+import { FilePicker } from '@/components/FilePicker';
+import { ResultCard } from '@/components/ResultCard';
+import { Status } from '@/components/Status';
+import { ToolLayout } from '@/components/ToolLayout';
 import { organize } from '@/engines/pdf/client';
 import { openDocument, type RenderDocument } from '@/engines/render/client';
+import { useJob } from '@/hooks/useJob';
+import { useSingleFile } from '@/hooks/useSingleFile';
 import { EngineError } from '@/platform/errors';
 import { isPdf, stripExtension } from '@/platform/files';
-import {
-  Button,
-  FileList,
-  FilePicker,
-  ResultCard,
-  Status,
-  ToolLayout,
-  useJob,
-  useSingleFile,
-} from '@/ui';
-import { type Drag, PageCard } from './PageCard';
-import { type Edit, edit, output, unchanged } from './pages';
+import { type Drag, PageCard } from './components/PageCard';
+import { type Edit, edit, output, unchanged } from './lib/pages';
 import styles from './Tool.module.css';
 
 /** Thumbnail width in pixels: the card's CSS width at up to 2× density. */

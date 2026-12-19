@@ -1,23 +1,13 @@
 import { useState } from 'react';
-import { formatBytes } from '@/platform/files';
-import { Button } from './Button';
+import { Button } from '@/components/Button';
+import { type FileItem, formatBytes } from '@/platform/files';
 import styles from './FileList.module.css';
-
-export interface FileItem {
-  id: string;
-  file: File;
-}
 
 interface Props {
   items: FileItem[];
   onChange: (items: FileItem[]) => void;
   /** Allow changing the order (drag, or the arrow buttons for keyboard/touch). */
   reorderable?: boolean;
-}
-
-/** Wrap picked files with stable ids for keys and reordering. */
-export function toFileItems(files: File[]): FileItem[] {
-  return files.map((file) => ({ id: crypto.randomUUID(), file }));
 }
 
 function move<T>(list: T[], from: number, to: number): T[] {

@@ -1,7 +1,7 @@
 import { type ComponentType, type LazyExoticComponent, lazy, Suspense, useEffect } from 'react';
+import { ErrorBoundary } from '@/app/ErrorBoundary';
+import { Status } from '@/components/Status';
 import type { ToolManifest } from '@/features/registry';
-import { Status } from '@/ui';
-import { ErrorBoundary } from './ErrorBoundary';
 import styles from './ToolPage.module.css';
 
 const loaded = new Map<string, LazyExoticComponent<ComponentType>>();

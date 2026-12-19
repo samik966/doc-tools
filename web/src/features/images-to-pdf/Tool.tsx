@@ -1,18 +1,14 @@
 import { useState } from 'react';
+import { Button } from '@/components/Button';
+import { Choice } from '@/components/Choice';
+import { FileList } from '@/components/FileList';
+import { FilePicker } from '@/components/FilePicker';
+import { ResultCard } from '@/components/ResultCard';
+import { Status } from '@/components/Status';
+import { ToolLayout } from '@/components/ToolLayout';
 import { imagesToPdf, type PageLayout } from '@/engines/pdf/client';
-import { isImage, stripExtension } from '@/platform/files';
-import {
-  Button,
-  Choice,
-  type FileItem,
-  FileList,
-  FilePicker,
-  ResultCard,
-  Status,
-  ToolLayout,
-  toFileItems,
-  useJob,
-} from '@/ui';
+import { useJob } from '@/hooks/useJob';
+import { type FileItem, isImage, stripExtension, toFileItems } from '@/platform/files';
 
 const PAPERS = {
   fit: undefined,

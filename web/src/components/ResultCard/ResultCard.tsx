@@ -1,5 +1,5 @@
+import { Button } from '@/components/Button';
 import { formatBytes, saveFile } from '@/platform/files';
-import { Button } from './Button';
 import styles from './ResultCard.module.css';
 
 interface Props {
