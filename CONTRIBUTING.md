@@ -44,7 +44,7 @@ cd web && npm run check && npm run build && npm run size && npm run e2e
 
 - CI is green.
 - The change is reviewed: a correctness review of the diff, plus a spec review when it reads or writes PDF or OOXML structure, an architecture review when it adds or restructures features, engines or shared modules, and a performance review when it affects bundle size, workers or hot paths.
-- Every finding is fixed in a follow-up commit or answered on the PR.
+- Every finding is fixed by a follow-up commit on the same branch, or answered on the PR. A new PR is only for problems found after merge.
 
 Merge by squash, with the PR title as a Conventional Commit subject.
 
