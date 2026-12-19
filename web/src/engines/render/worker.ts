@@ -44,18 +44,26 @@ export interface ImagesResult {
 /** Encode opaque RGBA pixels. Frees the bitmap. */
 async function encode(bitmap: Bitmap, format: ImageFormat, quality?: number): Promise<Blob> {
   const { width, height } = bitmap;
-  let canvas: OffscreenCanvas;
   try {
-    const target = canvas2d(width, height);
-    canvas = target.canvas;
-    // A view into wasm memory, not a copy: putImageData copies it out
-    // before any other wasm call can move or reuse it.
-    const pixels = new Uint8ClampedArray(memory().buffer, bitmap.ptr(), bitmap.len());
-    target.context.putImageData(new ImageData(pixels, width, height), 0, 0);
-  } finally {
-    bitmap.free();
+    let target: ReturnType<typeof canvas2d>;
+    try {
+      target = canvas2d(width, height);
+      // A view into wasm memory, not a copy: putImageData copies it out
+      // before any other wasm call can move or reuse it.
+      const pixels = new Uint8ClampedArray(memory().buffer, bitmap.ptr(), bitmap.len());
+      target.context.putImageData(new ImageData(pixels, width, height), 0, 0);
+    } finally {
+      bitmap.free();
+    }
+    return await encodeCanvas(target.canvas, format, quality);
+  } catch (error) {
+    // Here the fix is in the user's hands: a lower resolution.
+    if (error instanceof EngineError && error.code !== 'too_large') throw error;
+    throw new EngineError(
+      'too_large',
+      'The image is too large for this browser. Choose a lower resolution.',
+    );
   }
-  return encodeCanvas(canvas, format, quality);
 }
 
 /** Each toImages call takes a number; an older call stops at its next page. */
