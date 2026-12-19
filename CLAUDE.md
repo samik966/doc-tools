@@ -28,6 +28,15 @@ this file only adds how the assistant should work within them.
   - `test-writer`: coverage.
 - Run `verify` before reporting work as done. Report skipped or failing steps explicitly.
 
+## Pull requests
+
+Follow the pull request rules in `CONTRIBUTING.md`; never push to `main`. For each PR:
+
+1. Run `verify`, push the branch, open the PR.
+2. Run `/code-review` on the diff, plus the agents that apply: `spec-reviewer` for PDF or OOXML structure, `architect-reviewer` for new or restructured modules, `perf-auditor` for size, workers or hot paths.
+3. Post findings on the PR. Fix them with follow-up commits on the same branch, or reply with the reason a finding doesn't apply.
+4. Squash-merge once CI is green and every finding is resolved.
+
 ## Commits and docs
 
 - Follow the commit convention in `CONTRIBUTING.md`, e.g. `feat(engine): add split by page ranges`.
