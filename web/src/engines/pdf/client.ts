@@ -6,6 +6,7 @@
 import { EngineError } from '@/platform/errors';
 import { createWorkerClient } from '@/platform/worker-rpc';
 import type {
+  CompressResult,
   PageLayout,
   PageNumberOptions,
   PdfWorkerApi,
@@ -13,7 +14,7 @@ import type {
   WatermarkOptions,
 } from './worker';
 
-export type { PageLayout, PageNumberOptions, SplitResult, WatermarkOptions };
+export type { CompressResult, PageLayout, PageNumberOptions, SplitResult, WatermarkOptions };
 
 const client = createWorkerClient<PdfWorkerApi>(
   () => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module', name: 'pdf-engine' }),
@@ -73,4 +74,13 @@ export function pageNumbers(file: ArrayBuffer, options: PageNumberOptions): Prom
 /** Add a semi-transparent text watermark to every page. The buffer is transferred. */
 export function watermark(file: ArrayBuffer, options: WatermarkOptions): Promise<Uint8Array> {
   return client.call('watermark', [file, options], [file]);
+}
+
+/**
+ * Lossless compression: unused objects go, objects are packed into object
+ * streams, and uncompressed or poorly encoded streams are deflated. Images
+ * and fonts are never re-encoded. The buffer is transferred.
+ */
+export function compress(file: ArrayBuffer): Promise<CompressResult> {
+  return client.call('compress', [file], [file]);
 }

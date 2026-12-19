@@ -3,7 +3,7 @@
 | Milestone | Scope | Status |
 |---|---|---|
 | M0 | Engine/web scaffold, CI, Pages deploy, Merge PDF | Done |
-| M1 | Split, rotate, extract/delete pages, images → PDF, page numbers, watermark, lossless compression | In progress |
+| M1 | Split, rotate, extract/delete pages, images → PDF, page numbers, watermark, lossless compression | Done |
 | M2 | Page rendering (thumbnails, PDF → image, visual page organizer), image conversion | Planned |
 | M3 | Unlock (password removal), protect (AES-256, permissions) | Planned |
 | M4 | DOCX → PDF with real text: style resolution, line breaking, pagination, font subsetting | Planned |
