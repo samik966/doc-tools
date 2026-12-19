@@ -7,6 +7,7 @@ import { EngineError } from '@/platform/errors';
 import { createWorkerClient } from '@/platform/worker-rpc';
 import type {
   CompressResult,
+  OrganizedPage,
   PageLayout,
   PageNumberOptions,
   PdfWorkerApi,
@@ -14,7 +15,14 @@ import type {
   WatermarkOptions,
 } from './worker';
 
-export type { CompressResult, PageLayout, PageNumberOptions, SplitResult, WatermarkOptions };
+export type {
+  CompressResult,
+  OrganizedPage,
+  PageLayout,
+  PageNumberOptions,
+  SplitResult,
+  WatermarkOptions,
+};
 
 const client = createWorkerClient<PdfWorkerApi>(
   () => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module', name: 'pdf-engine' }),
@@ -55,6 +63,15 @@ export function split(
  */
 export function rotate(file: ArrayBuffer, turns: number[]): Promise<Uint8Array> {
   return client.call('rotate', [file, turns], [file]);
+}
+
+/**
+ * A new document with `pages` in that order, each turned as given. Pages not
+ * listed are left out. Bookmarks and forms are kept only when every page stays
+ * in its order. The buffer is transferred.
+ */
+export function organize(file: ArrayBuffer, pages: OrganizedPage[]): Promise<Uint8Array> {
+  return client.call('organize', [file, pages], [file]);
 }
 
 /**

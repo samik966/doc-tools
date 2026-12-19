@@ -101,6 +101,17 @@ pub fn rotate(data: Vec<u8>, turns: Vec<u8>) -> Result<Vec<u8>, JsError> {
     pdf_ops::rotate(&single(data), &turns).map_err(to_js)
 }
 
+/// New page order: `pages[i]` (0-based) turned clockwise by `turns[i]`
+/// quarter turns. Unlisted pages are left out.
+#[wasm_bindgen]
+pub fn organize(data: Vec<u8>, pages: Vec<u32>, turns: Vec<u8>) -> Result<Vec<u8>, JsError> {
+    if pages.len() != turns.len() {
+        return Err(to_js(Error::BadRequest));
+    }
+    let pages: Vec<(usize, u8)> = pages.iter().map(|&p| p as usize).zip(turns).collect();
+    pdf_ops::organize(&single(data), &pages).map_err(to_js)
+}
+
 /// Add page numbers. `template` holds `{n}` and `{total}`; `position` indexes
 /// `pdf_ops::Position::ALL`; `first_page` is 0-based. Sizes are in points.
 #[wasm_bindgen]
