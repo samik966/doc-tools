@@ -9,24 +9,34 @@
 //! the document-level catalog entries (bookmarks, forms, names, page labels)
 //! with [`Importer::catalog`].
 
-use hayro_syntax::object::{Dict, MaybeRef, Name as SrcName, Number, Object, ObjectIdentifier};
+use hayro_syntax::content::UntypedIter;
+use hayro_syntax::object::{
+    Array, Dict, MaybeRef, Name as SrcName, Number, Object, ObjectIdentifier, Rect as SrcRect,
+};
+use hayro_syntax::page::{Page, Rotation};
 use hayro_syntax::Pdf as Source;
 use pdf_writer::{Name, Null, Obj, Pdf, Rect, Ref, Settings, Str};
 use std::collections::{HashMap, HashSet};
 
-/// Upper bound on page-tree depth when resolving inheritance (guards against cycles).
-const MAX_TREE_DEPTH: usize = 64;
-
-/// Which page to take, and how much to rotate it (clockwise, multiple of 90).
+/// Which page to take, how to turn it, and what to draw on top of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PageSpec {
     pub index: usize,
-    pub rotate: i32,
+    /// Extra clockwise quarter turns, added to the page's own rotation.
+    pub turns: u8,
+    /// A Form XObject, written by the caller with [`Output::writer`], drawn over
+    /// the page in default user space. It carries its own resources, so its
+    /// names can't collide with the page's.
+    pub overlay: Option<Ref>,
 }
 
 impl From<usize> for PageSpec {
     fn from(index: usize) -> Self {
-        Self { index, rotate: 0 }
+        Self {
+            index,
+            turns: 0,
+            overlay: None,
+        }
     }
 }
 
@@ -39,13 +49,6 @@ pub struct Geometry {
     pub y1: f32,
     /// Effective `/Rotate` of the output page: 0, 90, 180 or 270.
     pub rotate: i32,
-}
-
-/// Extra content drawn on top of a page, with the resources it uses.
-pub struct Overlay<'a> {
-    pub content: &'a [u8],
-    pub fonts: &'a [(&'a [u8], Ref)],
-    pub ext_g_states: &'a [(&'a [u8], Ref)],
 }
 
 /// The PDF being built.
@@ -108,7 +111,7 @@ impl Output {
 
     /// Start copying from `src`. Call [`Importer::finish`] when done.
     pub fn importer<'a>(&'a mut self, src: &'a Source) -> Importer<'a> {
-        let skip = src
+        let source_pages = src
             .pages()
             .iter()
             .filter_map(|p| p.raw().obj_id())
@@ -118,7 +121,10 @@ impl Output {
             src,
             map: HashMap::new(),
             queue: Vec::new(),
-            skip,
+            source_pages,
+            written: HashSet::new(),
+            order: Vec::new(),
+            copy_catalog: false,
         }
     }
 
@@ -150,6 +156,9 @@ fn alloc(next: &mut i32) -> Ref {
 }
 
 /// Copies objects from one source document into an [`Output`].
+///
+/// References to source pages resolve to the copied page wherever it is
+/// copied, regardless of call order; pages never copied become null.
 pub struct Importer<'a> {
     out: &'a mut Output,
     src: &'a Source,
@@ -157,8 +166,13 @@ pub struct Importer<'a> {
     map: HashMap<ObjectIdentifier, Ref>,
     /// Objects referenced but not written yet.
     queue: Vec<(ObjectIdentifier, Ref)>,
-    /// Pages of the source; references to unselected ones become null.
-    skip: HashSet<ObjectIdentifier>,
+    /// Page objects of the source. They are written only when selected.
+    source_pages: HashSet<ObjectIdentifier>,
+    /// Source pages already written.
+    written: HashSet<ObjectIdentifier>,
+    /// Source page indices, in the order written.
+    order: Vec<usize>,
+    copy_catalog: bool,
 }
 
 impl Importer<'_> {
@@ -176,32 +190,62 @@ impl Importer<'_> {
             y0: b.y0 as f32,
             x1: b.x1 as f32,
             y1: b.y1 as f32,
-            rotate: effective_rotation(page.raw(), spec.rotate),
+            rotate: rotation(page, spec.turns),
         })
     }
 
     /// Append pages in the given order. Out-of-range indices are ignored;
     /// a page may appear more than once.
     pub fn pages(&mut self, specs: &[PageSpec]) {
-        let targets: Vec<Option<Ref>> = specs.iter().map(|s| self.reserve(s.index)).collect();
-        for (spec, target) in specs.iter().zip(targets) {
-            if let Some(target) = target {
-                self.write_page(*spec, target, None);
+        for spec in specs {
+            if let Some(target) = self.reserve(spec.index) {
+                self.write_page(*spec, target);
+                self.order.push(spec.index);
             }
         }
     }
 
-    /// Append one page with extra content drawn on top of it.
-    pub fn page_with_overlay(&mut self, spec: PageSpec, overlay: &Overlay<'_>) {
-        if let Some(target) = self.reserve(spec.index) {
-            self.write_page(spec, target, Some(overlay));
+    /// Also copy the document-level catalog entries (outlines, forms, names,
+    /// page labels, viewer settings) at [`Importer::finish`].
+    ///
+    /// They are copied only when every source page was written exactly once,
+    /// in order, since they refer to pages by object and by index. Only the
+    /// first source of an output can provide them.
+    pub fn catalog(&mut self) {
+        self.copy_catalog = true;
+    }
+
+    /// Write the catalog if requested, and every object the copied pages
+    /// still reference.
+    pub fn finish(mut self) {
+        let whole = self.order.iter().copied().eq(0..self.src.pages().len());
+        if self.copy_catalog && whole && !self.out.catalog_written {
+            self.write_catalog();
+        }
+        while let Some((id, target)) = self.queue.pop() {
+            let Output { pdf, next, .. } = &mut *self.out;
+            let mut ctx = Ctx {
+                map: &mut self.map,
+                queue: &mut self.queue,
+                source_pages: &self.source_pages,
+                next,
+            };
+            write_indirect(pdf, &mut ctx, self.src, id, target);
+        }
+        // Referenced pages that were never selected.
+        let mut dangling: Vec<Ref> = self
+            .map
+            .iter()
+            .filter(|(id, _)| self.source_pages.contains(id) && !self.written.contains(id))
+            .map(|(_, r)| *r)
+            .collect();
+        dangling.sort_by_key(|r| r.get());
+        for r in dangling {
+            self.out.pdf.indirect(r).primitive(Null);
         }
     }
 
-    /// Copy document-level catalog entries (outlines, forms, names, page labels,
-    /// viewer settings). Only meaningful when the output keeps every page of
-    /// this source, so internal references stay valid.
-    pub fn catalog(&mut self) {
+    fn write_catalog(&mut self) {
         let Some(catalog) = self.src.xref().get::<Dict<'_>>(self.src.xref().root_id()) else {
             return;
         };
@@ -216,51 +260,43 @@ impl Importer<'_> {
         let mut ctx = Ctx {
             map: &mut self.map,
             queue: &mut self.queue,
-            skip: &self.skip,
+            source_pages: &self.source_pages,
             next,
         };
-        let mut dict = pdf.indirect(*id).dict();
-        dict.pair(Name(b"Type"), Name(b"Catalog"));
-        dict.pair(Name(b"Pages"), *pages);
+        let mut out = pdf.catalog(*id);
+        out.pages(*pages);
         for (key, value) in catalog.entries() {
-            // Perms (signatures) and the old page tree no longer apply.
-            if matches!(key.as_ref(), b"Type" | b"Pages" | b"Perms") {
+            // Perms (signatures) and the old page tree no longer apply; Threads
+            // point at page beads, which aren't copied.
+            if matches!(key.as_ref(), b"Type" | b"Pages" | b"Perms" | b"Threads") {
                 continue;
             }
-            write_value(dict.insert(Name(key.as_ref())), value, &mut ctx);
+            write_value(out.insert(Name(key.as_ref())), value, &mut ctx);
         }
         *catalog_written = true;
-    }
-
-    /// Write every object the copied pages still reference.
-    pub fn finish(mut self) {
-        while let Some((id, target)) = self.queue.pop() {
-            let Output { pdf, next, .. } = &mut *self.out;
-            let mut ctx = Ctx {
-                map: &mut self.map,
-                queue: &mut self.queue,
-                skip: &self.skip,
-                next,
-            };
-            write_indirect(pdf, &mut ctx, self.src, id, target);
-        }
     }
 
     /// Object number for page `index`: the first copy takes the number links
     /// point to; repeated copies get fresh numbers.
     fn reserve(&mut self, index: usize) -> Option<Ref> {
         let page = self.src.pages().get(index)?;
-        Some(match page.raw().obj_id() {
-            Some(id) if !self.map.contains_key(&id) => {
+        let Some(id) = page.raw().obj_id() else {
+            return Some(self.out.alloc());
+        };
+        if !self.written.insert(id) {
+            return Some(self.out.alloc());
+        }
+        Some(match self.map.get(&id) {
+            Some(&r) => r,
+            None => {
                 let r = self.out.alloc();
                 self.map.insert(id, r);
                 r
             }
-            _ => self.out.alloc(),
         })
     }
 
-    fn write_page(&mut self, spec: PageSpec, target: Ref, overlay: Option<&Overlay<'_>>) {
+    fn write_page(&mut self, spec: PageSpec, target: Ref) {
         let Some(page) = self.src.pages().get(spec.index) else {
             return;
         };
@@ -273,57 +309,45 @@ impl Importer<'_> {
             ..
         } = &mut *self.out;
 
-        // Overlay streams: "q" before the original content, "Q" + overlay after,
-        // so the page's graphics state can't leak into the overlay.
-        let overlay_refs = overlay.map(|o| {
-            let (open, close) = (alloc(next), alloc(next));
-            pdf.stream(open, b"q\n");
-            let mut body = Vec::with_capacity(o.content.len() + 3);
-            body.extend_from_slice(b"\nQ\n");
-            body.extend_from_slice(o.content);
-            pdf.stream(close, &body);
-            (open, close)
+        let overlay = spec.overlay.map(|xobject| {
+            let name = unique_name(&page.resources().x_objects);
+            let (open, close) = wrap_streams(page.page_stream().unwrap_or_default(), &name);
+            let (open_ref, close_ref) = (alloc(next), alloc(next));
+            pdf.stream(open_ref, &open);
+            pdf.stream(close_ref, &close);
+            (name, xobject, open_ref, close_ref)
         });
 
         let mut ctx = Ctx {
             map: &mut self.map,
             queue: &mut self.queue,
-            skip: &self.skip,
+            source_pages: &self.source_pages,
             next,
         };
         let mut dict = pdf.indirect(target).dict();
         dict.pair(Name(b"Type"), Name(b"Page"));
         dict.pair(Name(b"Parent"), *pages);
-        dict.pair(Name(b"Rotate"), effective_rotation(raw, spec.rotate));
+        dict.pair(Name(b"Rotate"), rotation(page, spec.turns));
 
         for (key, value) in raw.entries() {
             match key.as_ref() {
                 // Rewritten above. B (article beads) points into threads we don't copy.
                 b"Type" | b"Parent" | b"Rotate" | b"B" => {}
-                b"Contents" if overlay.is_some() => {}
-                b"Resources" if overlay.is_some() => {}
+                b"Contents" | b"Resources" if overlay.is_some() => {}
                 _ => write_value(dict.insert(Name(key.as_ref())), value, &mut ctx),
             }
         }
 
-        for key in [b"MediaBox".as_slice(), b"CropBox"] {
-            if raw.contains_key(key) {
-                continue;
-            }
-            if let Some(value) = inherited_raw(raw, key) {
-                write_value(dict.insert(Name(key)), value, &mut ctx);
-            } else if key == b"MediaBox" {
-                // Required entry missing everywhere: use what the parser assumed.
-                let b = page.media_box();
-                dict.pair(
-                    Name(b"MediaBox"),
-                    Rect::new(b.x0 as f32, b.y0 as f32, b.x1 as f32, b.y1 as f32),
-                );
-            }
+        // Inherited or defaulted attributes, as the parser resolved them through
+        // the page tree (ISO 32000-1 §7.7.3.4).
+        if !raw.contains_key(b"MediaBox") {
+            dict.pair(Name(b"MediaBox"), rect(page.media_box()));
         }
-
-        match (overlay, overlay_refs) {
-            (Some(overlay), Some((open, close))) => {
+        if !raw.contains_key(b"CropBox") && !same_rect(page.crop_box(), page.media_box()) {
+            dict.pair(Name(b"CropBox"), rect(page.crop_box()));
+        }
+        match overlay {
+            Some((name, xobject, open, close)) => {
                 write_contents(
                     dict.insert(Name(b"Contents")),
                     raw,
@@ -332,87 +356,108 @@ impl Importer<'_> {
                     self.src,
                     &mut ctx,
                 );
-                let resources = resolved_inherited::<Dict<'_>>(raw, b"Resources");
                 write_resources(
                     dict.insert(Name(b"Resources")),
-                    resources,
-                    overlay,
+                    page,
+                    Some((&name, xobject)),
                     &mut ctx,
                 );
             }
-            _ => {
-                if !raw.contains_key(b"Resources") {
-                    if let Some(value) = inherited_raw(raw, b"Resources") {
-                        write_value(dict.insert(Name(b"Resources")), value, &mut ctx);
-                    }
-                }
+            None if !raw.contains_key(b"Resources") => {
+                write_resources(dict.insert(Name(b"Resources")), page, None, &mut ctx);
             }
+            None => {}
         }
         drop(dict);
         kids.push(target);
     }
 }
 
-/// `/Rotate` of the page (own or inherited) plus `extra`, normalised to 0..360.
-fn effective_rotation(raw: &Dict<'_>, extra: i32) -> i32 {
-    let own = raw
-        .get::<i32>(b"Rotate")
-        .or_else(|| resolved_inherited::<i32>(raw, b"Rotate"))
-        .unwrap_or(0);
-    // Invalid values (not multiples of 90) are treated as 0, as viewers do.
-    let own = if own % 90 == 0 { own } else { 0 };
-    (own + extra).rem_euclid(360)
+/// Final `/Rotate`: the page's own (or inherited) value plus `turns`.
+fn rotation(page: &Page<'_>, turns: u8) -> i32 {
+    // An integer-valued real such as 90.0 still counts; the parser only reads integers.
+    let own = page
+        .raw()
+        .get::<Number>(b"Rotate")
+        .map(|n| n.as_f64())
+        .filter(|f| f.fract() == 0.0 && f.abs() < 1e9)
+        .map(|f| (f as i64).rem_euclid(360) as i32)
+        .filter(|r| r % 90 == 0)
+        .unwrap_or(match page.rotation() {
+            Rotation::None => 0,
+            Rotation::Horizontal => 90,
+            Rotation::Flipped => 180,
+            Rotation::FlippedHorizontal => 270,
+        });
+    (own + 90 * i32::from(turns % 4)) % 360
 }
 
-/// Find `key` on the nearest ancestor of a page, keeping references intact.
-fn inherited_raw<'a>(page: &Dict<'a>, key: &[u8]) -> Option<MaybeRef<Object<'a>>> {
-    let mut node = page.get::<Dict<'a>>(b"Parent");
-    for _ in 0..MAX_TREE_DEPTH {
-        let current = node?;
-        if let Some(value) = current.get_raw::<Object<'a>>(key) {
-            return Some(value);
-        }
-        node = current.get(b"Parent");
-    }
-    None
+fn same_rect(a: SrcRect, b: SrcRect) -> bool {
+    (a.x0, a.y0, a.x1, a.y1) == (b.x0, b.y0, b.x1, b.y1)
 }
 
-/// Like [`inherited_raw`] but resolved, and checking the page itself first.
-fn resolved_inherited<'a, T>(page: &Dict<'a>, key: &[u8]) -> Option<T>
-where
-    T: TryFrom<Object<'a>>,
-{
-    let mut node = Some(page.clone());
-    for _ in 0..=MAX_TREE_DEPTH {
-        let current = node?;
-        if let Some(value) = current.get::<Object<'a>>(key) {
-            return T::try_from(value).ok();
+fn rect(r: SrcRect) -> Rect {
+    Rect::new(r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32)
+}
+
+/// An XObject name the page doesn't use yet.
+fn unique_name(x_objects: &Dict<'_>) -> Vec<u8> {
+    (0u32..)
+        .map(|n| format!("DtOverlay{n}").into_bytes())
+        .find(|name| !x_objects.contains_key(name.as_slice()))
+        .unwrap_or_default()
+}
+
+/// Streams placed before and after the original content so the overlay starts
+/// from the default graphics state even when the original is unbalanced:
+/// extra `Q`s are absorbed by extra leading `q`s, unclosed `q`s and text
+/// objects are closed before the overlay. Marked as an artifact so tagged
+/// documents stay valid.
+fn wrap_streams(content: &[u8], name: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let (mut depth, mut underflow, mut in_text) = (0usize, 0usize, false);
+    let mut ops = UntypedIter::new(content);
+    while let Some(op) = ops.next() {
+        match &**op.operator {
+            b"q" => depth += 1,
+            b"Q" if depth == 0 => underflow += 1,
+            b"Q" => depth -= 1,
+            b"BT" => in_text = true,
+            b"ET" => in_text = false,
+            _ => {}
         }
-        node = current.get(b"Parent");
     }
-    None
+    let open = b"q\n".repeat(underflow + 1);
+    let mut close = b"\n".to_vec();
+    if in_text {
+        close.extend_from_slice(b"ET\n");
+    }
+    close.extend_from_slice(&b"Q\n".repeat(depth + 1));
+    close.extend_from_slice(b"/Artifact BMC q /");
+    close.extend_from_slice(name);
+    close.extend_from_slice(b" Do Q EMC\n");
+    (open, close)
 }
 
 /// Reference bookkeeping while copying from one source.
 struct Ctx<'c> {
     map: &'c mut HashMap<ObjectIdentifier, Ref>,
     queue: &'c mut Vec<(ObjectIdentifier, Ref)>,
-    skip: &'c HashSet<ObjectIdentifier>,
+    source_pages: &'c HashSet<ObjectIdentifier>,
     next: &'c mut i32,
 }
 
 impl Ctx<'_> {
-    fn target(&mut self, id: ObjectIdentifier) -> Option<Ref> {
+    fn target(&mut self, id: ObjectIdentifier) -> Ref {
         if let Some(&r) = self.map.get(&id) {
-            return Some(r);
-        }
-        if self.skip.contains(&id) {
-            return None;
+            return r;
         }
         let r = alloc(self.next);
         self.map.insert(id, r);
-        self.queue.push((id, r));
-        Some(r)
+        // Pages are written by `Importer::pages`, or as null at the end.
+        if !self.source_pages.contains(&id) {
+            self.queue.push((id, r));
+        }
+        r
     }
 }
 
@@ -448,40 +493,35 @@ fn write_contents(
     array.item(close);
 }
 
-/// The page's resources with the overlay's fonts and graphics states merged in.
+/// The page's effective resources, plus the overlay XObject under `name`.
+/// Always written, even when empty: `/Resources` is required.
 fn write_resources(
     obj: Obj<'_>,
-    resources: Option<Dict<'_>>,
-    overlay: &Overlay<'_>,
+    page: &Page<'_>,
+    overlay: Option<(&[u8], Ref)>,
     ctx: &mut Ctx<'_>,
 ) {
-    let resources = resources.unwrap_or_default();
+    let r = page.resources();
     let mut dict = obj.dict();
-    for (key, value) in resources.entries() {
-        match key.as_ref() {
-            b"Font" | b"ExtGState" => {}
-            _ => write_value(dict.insert(Name(key.as_ref())), value, ctx),
-        }
-    }
-    for (key, extra) in [
-        (b"Font".as_slice(), overlay.fonts),
-        (b"ExtGState", overlay.ext_g_states),
+    for (key, sub) in [
+        (b"ExtGState".as_slice(), &r.ext_g_states),
+        (b"ColorSpace", &r.color_spaces),
+        (b"Pattern", &r.patterns),
+        (b"Shading", &r.shadings),
+        (b"XObject", &r.x_objects),
+        (b"Font", &r.fonts),
+        (b"Properties", &r.properties),
     ] {
-        let existing = resources.get::<Dict<'_>>(key);
-        if existing.is_none() && extra.is_empty() {
+        let extra = overlay.filter(|_| key == b"XObject");
+        if sub.entries().next().is_none() && extra.is_none() {
             continue;
         }
-        let mut sub = dict.insert(Name(key)).dict();
-        if let Some(existing) = existing {
-            for (name, value) in existing.entries() {
-                if extra.iter().any(|(n, _)| *n == name.as_ref()) {
-                    continue;
-                }
-                write_value(sub.insert(Name(name.as_ref())), value, ctx);
-            }
+        let mut out = dict.insert(Name(key)).dict();
+        for (name, value) in sub.entries() {
+            write_value(out.insert(Name(name.as_ref())), value, ctx);
         }
-        for (name, r) in extra {
-            sub.pair(Name(name), *r);
+        if let Some((name, xobject)) = extra {
+            out.pair(Name(name), xobject);
         }
     }
 }
@@ -501,13 +541,16 @@ fn write_indirect(
         Object::Stream(stream) => {
             // Decrypted but still compressed: copied without re-encoding.
             let data = stream.raw_data();
+            let dict = stream.dict();
             let mut out = pdf.stream(target, &data);
-            for (key, value) in stream.dict().entries() {
-                if key.as_ref() == b"Length" {
-                    continue; // pdf-writer writes the real length
+            for (key, value) in dict.entries() {
+                match key.as_ref() {
+                    b"Length" => {} // pdf-writer writes the real length
+                    b"Filter" | b"DecodeParms" => {}
+                    _ => write_value(out.insert(Name(key.as_ref())), value, ctx),
                 }
-                write_value(out.insert(Name(key.as_ref())), value, ctx);
             }
+            write_filters(&mut out, dict, ctx);
         }
         // Reached through a stray reference: never drag in another page tree.
         Object::Dict(dict)
@@ -522,12 +565,50 @@ fn write_indirect(
     }
 }
 
+/// `/Filter` and `/DecodeParms` without `Crypt` stages: the data is already
+/// decrypted and the output has no `/Encrypt` to name them (§7.4.10).
+fn write_filters(out: &mut pdf_writer::Dict<'_>, dict: &Dict<'_>, ctx: &mut Ctx<'_>) {
+    let is_crypt = |o: &Object<'_>| matches!(o, Object::Name(n) if n.as_ref() == b"Crypt");
+    match dict.get::<Object<'_>>(b"Filter") {
+        None => {}
+        Some(Object::Array(filters)) => {
+            let keep: Vec<bool> = filters
+                .iter::<Object<'_>>()
+                .map(|f| !is_crypt(&f))
+                .collect();
+            if !keep.contains(&true) {
+                return;
+            }
+            let mut f = out.insert(Name(b"Filter")).array();
+            for (item, keep) in filters.raw_iter().zip(&keep) {
+                if *keep {
+                    write_value(f.push(), item, ctx);
+                }
+            }
+            drop(f);
+            if let Some(parms) = dict.get::<Array<'_>>(b"DecodeParms") {
+                let mut p = out.insert(Name(b"DecodeParms")).array();
+                for (item, keep) in parms.raw_iter().zip(&keep) {
+                    if *keep {
+                        write_value(p.push(), item, ctx);
+                    }
+                }
+            }
+        }
+        Some(filter) if is_crypt(&filter) => {}
+        Some(_) => {
+            for key in [b"Filter".as_slice(), b"DecodeParms"] {
+                if let Some(value) = dict.get_raw::<Object<'_>>(key) {
+                    write_value(out.insert(Name(key)), value, ctx);
+                }
+            }
+        }
+    }
+}
+
 fn write_value(obj: Obj<'_>, value: MaybeRef<Object<'_>>, ctx: &mut Ctx<'_>) {
     match value {
-        MaybeRef::Ref(r) => match ctx.target(r.into()) {
-            Some(target) => obj.primitive(target),
-            None => obj.primitive(Null),
-        },
+        MaybeRef::Ref(r) => obj.primitive(ctx.target(r.into())),
         MaybeRef::NotRef(object) => write_direct(obj, &object, ctx),
     }
 }
@@ -571,102 +652,305 @@ mod tests {
     use crate::test_util::{fixture, qpdf_check};
     use crate::Files;
 
-    fn first_page(pdf: &[u8], f: impl FnOnce(&Dict<'_>)) {
-        let doc = Source::new(pdf.to_vec()).unwrap();
-        f(doc.pages().first().unwrap().raw());
+    /// A PDF from object bodies numbered from 1; object 1 is the catalog.
+    fn build(objects: &[&str]) -> Vec<u8> {
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes(),
+        );
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
+        );
+        out
     }
 
-    fn import(name: &str, spec: PageSpec) -> Vec<u8> {
-        let files = Files::from_vecs(vec![fixture(name)]);
+    fn stream(data: &str) -> String {
+        format!("<< /Length {} >>\nstream\n{data}\nendstream", data.len())
+    }
+
+    /// Two pages; page 1 links to page 2 and the catalog opens on page 1.
+    fn linked() -> Vec<u8> {
+        build(&[
+            "<< /Type /Catalog /Pages 2 0 R /OpenAction [3 0 R /Fit] /PageMode /UseNone >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /Dest [4 0 R /Fit] >>] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+        ])
+    }
+
+    fn run(src: &[u8], f: impl FnOnce(&mut Importer<'_>)) -> Vec<u8> {
+        let files = Files::from_vecs(vec![src.to_vec()]);
         let src = files.open(0).unwrap();
         let mut out = Output::new();
-        out.import_pages(&src, &[spec]);
-        out.finish()
-    }
-
-    #[test]
-    fn rotation_adds_to_inherited_value() {
-        // inherited-3p.pdf sets /Rotate 90 on the page tree root.
-        let pdf = import(
-            "inherited-3p.pdf",
-            PageSpec {
-                index: 0,
-                rotate: 90,
-            },
-        );
+        let mut importer = out.importer(&src);
+        f(&mut importer);
+        importer.finish();
+        let pdf = out.finish();
         qpdf_check(&pdf);
-        first_page(&pdf, |page| {
-            assert_eq!(page.get::<i32>(b"Rotate"), Some(180))
+        pdf
+    }
+
+    fn spec(index: usize, turns: u8) -> PageSpec {
+        PageSpec {
+            index,
+            turns,
+            overlay: None,
+        }
+    }
+
+    fn page_dict<T>(pdf: &[u8], index: usize, f: impl FnOnce(&Page<'_>) -> T) -> T {
+        let doc = Source::new(pdf.to_vec()).unwrap();
+        let page = doc.pages().get(index).unwrap();
+        f(page)
+    }
+
+    fn catalog_has(pdf: &[u8], key: &[u8]) -> bool {
+        let doc = Source::new(pdf.to_vec()).unwrap();
+        let root = doc.xref().get::<Dict<'_>>(doc.xref().root_id()).unwrap();
+        root.contains_key(key)
+    }
+
+    /// The object a `[page /Fit]` destination's first item points to.
+    fn dest_target(dest: Array<'_>) -> Option<ObjectIdentifier> {
+        match dest.raw_iter().next()? {
+            MaybeRef::Ref(r) => Some(r.into()),
+            MaybeRef::NotRef(_) => None,
+        }
+    }
+
+    #[test]
+    fn rotation_adds_turns_to_inherited_value() {
+        // inherited-3p.pdf sets /Rotate 90 on the page tree root.
+        let pdf = run(&fixture("inherited-3p.pdf"), |i| i.pages(&[spec(0, 1)]));
+        page_dict(&pdf, 0, |p| {
+            assert_eq!(p.raw().get::<i32>(b"Rotate"), Some(180))
+        });
+        let pdf = run(&fixture("text-2p.pdf"), |i| {
+            i.pages(&[spec(0, 3), spec(1, 5)])
+        });
+        page_dict(&pdf, 0, |p| {
+            assert_eq!(p.raw().get::<i32>(b"Rotate"), Some(270))
+        });
+        page_dict(&pdf, 1, |p| {
+            assert_eq!(p.raw().get::<i32>(b"Rotate"), Some(90))
         });
     }
 
     #[test]
-    fn rotation_is_normalized() {
-        let pdf = import(
-            "text-2p.pdf",
-            PageSpec {
-                index: 1,
-                rotate: -90,
-            },
+    fn rotation_accepts_reals_and_huge_values() {
+        let src = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Rotate 90.0 >>",
+            "<< /Type /Page /Parent 2 0 R /Rotate 2147483610 >>",
+        ]);
+        let pdf = run(&src, |i| i.pages(&[spec(0, 0), spec(1, 1)]));
+        page_dict(&pdf, 0, |p| {
+            assert_eq!(p.raw().get::<i32>(b"Rotate"), Some(90))
+        });
+        // 2147483610 = 90 × 23860929, i.e. 90 mod 360; plus one turn.
+        page_dict(&pdf, 1, |p| {
+            assert_eq!(p.raw().get::<i32>(b"Rotate"), Some(180))
+        });
+    }
+
+    #[test]
+    fn inherited_attributes_resolve_without_parent() {
+        let src = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] /CropBox [10 10 200 200] /Rotate 180 /Resources << /Font << /F1 4 0 R >> >> >>",
+            "<< /Type /Page >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+        ]);
+        let pdf = run(&src, |i| i.pages(&[spec(0, 0)]));
+        page_dict(&pdf, 0, |p| {
+            assert_eq!(p.raw().get::<i32>(b"Rotate"), Some(180));
+            assert!(p.raw().contains_key(b"CropBox"));
+            assert!(p.resources().fonts.contains_key(b"F1"));
+        });
+    }
+
+    #[test]
+    fn page_without_resources_gets_empty_dict() {
+        let src = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+        ]);
+        let pdf = run(&src, |i| i.pages(&[spec(0, 0)]));
+        page_dict(&pdf, 0, |p| {
+            assert!(p.raw().get::<Dict<'_>>(b"Resources").is_some())
+        });
+    }
+
+    #[test]
+    fn links_resolve_regardless_of_call_order() {
+        // Catalog requested first, pages appended one call at a time.
+        let pdf = run(&linked(), |i| {
+            i.catalog();
+            i.pages(&[spec(0, 0)]);
+            i.pages(&[spec(1, 0)]);
+        });
+        let doc = Source::new(pdf.clone()).unwrap();
+        let pages = doc.pages();
+        let first = pages.first().unwrap().raw().obj_id();
+        let second = pages.get(1).unwrap().raw().obj_id();
+        let root = doc.xref().get::<Dict<'_>>(doc.xref().root_id()).unwrap();
+        assert_eq!(
+            dest_target(root.get::<Array<'_>>(b"OpenAction").unwrap()),
+            first
         );
-        first_page(&pdf, |page| {
-            assert_eq!(page.get::<i32>(b"Rotate"), Some(270))
+        let annot = pages
+            .first()
+            .unwrap()
+            .raw()
+            .get::<Array<'_>>(b"Annots")
+            .unwrap();
+        let link = annot.iter::<Dict<'_>>().next().unwrap();
+        assert_eq!(dest_target(link.get::<Array<'_>>(b"Dest").unwrap()), second);
+    }
+
+    #[test]
+    fn links_to_unselected_pages_point_to_null() {
+        let pdf = run(&linked(), |i| i.pages(&[spec(0, 0)]));
+        let doc = Source::new(pdf.clone()).unwrap();
+        let annot = doc
+            .pages()
+            .first()
+            .unwrap()
+            .raw()
+            .get::<Array<'_>>(b"Annots")
+            .unwrap();
+        let link = annot.iter::<Dict<'_>>().next().unwrap();
+        let target = dest_target(link.get::<Array<'_>>(b"Dest").unwrap()).unwrap();
+        assert!(matches!(
+            doc.xref().get::<Object<'_>>(target),
+            None | Some(Object::Null(_))
+        ));
+    }
+
+    #[test]
+    fn catalog_is_copied_once_and_only_for_whole_documents() {
+        let whole = run(&linked(), |i| {
+            i.catalog();
+            i.pages(&[spec(0, 0), spec(1, 0)]);
+        });
+        assert!(catalog_has(&whole, b"PageMode"));
+
+        let subset = run(&linked(), |i| {
+            i.catalog();
+            i.pages(&[spec(1, 0)]);
+        });
+        assert!(!catalog_has(&subset, b"PageMode"));
+
+        // Two sources asking for the catalog: the first wins, no duplicate object.
+        let files = Files::from_vecs(vec![linked(), linked()]);
+        let mut out = Output::new();
+        for n in 0..2 {
+            let src = files.open(n).unwrap();
+            let mut importer = out.importer(&src);
+            importer.catalog();
+            importer.pages(&[spec(0, 0), spec(1, 0)]);
+            importer.finish();
+        }
+        let pdf = out.finish();
+        qpdf_check(&pdf);
+        assert!(catalog_has(&pdf, b"PageMode"));
+    }
+
+    #[test]
+    fn overlay_gets_a_name_the_page_does_not_use() {
+        let src = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /DtOverlay0 6 0 R >> >> >>",
+            &stream("BT /F1 12 Tf (a) Tj ET /DtOverlay0 Do"),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+            &stream("0 0 m"),
+        ]);
+        let files = Files::from_vecs(vec![src]);
+        let src = files.open(0).unwrap();
+        let mut out = Output::new();
+        let xobject = out.alloc();
+        out.writer()
+            .form_xobject(xobject, b"BT ET")
+            .bbox(Rect::new(0.0, 0.0, 200.0, 200.0));
+        let mut importer = out.importer(&src);
+        importer.pages(&[PageSpec {
+            overlay: Some(xobject),
+            ..spec(0, 0)
+        }]);
+        importer.finish();
+        let pdf = out.finish();
+        qpdf_check(&pdf);
+        page_dict(&pdf, 0, |p| {
+            let r = p.resources();
+            assert!(r.fonts.contains_key(b"F1"));
+            assert!(r.x_objects.contains_key(b"DtOverlay0"));
+            assert!(r.x_objects.contains_key(b"DtOverlay1"));
+            let contents = p.raw().get::<Array<'_>>(b"Contents").unwrap();
+            assert_eq!(contents.raw_iter().count(), 3);
+            assert!(p
+                .page_stream()
+                .unwrap()
+                .trim_ascii_end()
+                .ends_with(b"/DtOverlay1 Do Q EMC"));
         });
     }
 
     #[test]
-    fn geometry_reports_inherited_box_and_rotation() {
+    fn wrapping_balances_the_original_content() {
+        let (open, close) = wrap_streams(b"q 1 0 0 1 5 5 cm Q", b"X");
+        assert_eq!(open, b"q\n");
+        assert_eq!(close, b"\nQ\n/Artifact BMC q /X Do Q EMC\n");
+
+        // Unclosed q and text object.
+        let (open, close) = wrap_streams(b"0.1 0 0 0.1 0 0 cm q BT /F1 1 Tf", b"X");
+        assert_eq!(open, b"q\n");
+        assert_eq!(close, b"\nET\nQ\nQ\n/Artifact BMC q /X Do Q EMC\n");
+
+        // Extra Q.
+        let (open, close) = wrap_streams(b"Q Q 0 0 m", b"X");
+        assert_eq!(open, b"q\nq\nq\n");
+        assert_eq!(close, b"\nQ\n/Artifact BMC q /X Do Q EMC\n");
+    }
+
+    #[test]
+    fn crypt_filter_stages_are_dropped() {
+        let src = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /PieceInfo << /X 4 0 R >> >>",
+            "<< /Length 1 /Filter [/Crypt /ASCIIHexDecode] /DecodeParms [<< /Name /Identity >> null] >>\nstream\n>\nendstream",
+        ]);
+        let pdf = run(&src, |i| i.pages(&[spec(0, 0)]));
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(!text.contains("/Crypt"));
+        assert!(text.contains("/Filter[/ASCIIHexDecode]/DecodeParms[null]"));
+    }
+
+    #[test]
+    fn geometry_matches_written_page() {
         let files = Files::from_vecs(vec![fixture("inherited-3p.pdf")]);
         let src = files.open(0).unwrap();
         let mut out = Output::new();
         let importer = out.importer(&src);
-        let g = importer
-            .geometry(PageSpec {
-                index: 0,
-                rotate: 0,
-            })
-            .unwrap();
-        assert_eq!(g.rotate, 90);
+        let g = importer.geometry(spec(0, 1)).unwrap();
+        assert_eq!(g.rotate, 180);
         assert!(g.x1 > g.x0 && g.y1 > g.y0);
         assert!(importer.geometry(PageSpec::from(99)).is_none());
-    }
-
-    #[test]
-    fn overlay_keeps_original_content_and_resources() {
-        let files = Files::from_vecs(vec![fixture("text-2p.pdf")]);
-        let src = files.open(0).unwrap();
-        let mut out = Output::new();
-        let font = out.alloc();
-        out.writer().type1_font(font).base_font(Name(b"Helvetica"));
-        let mut importer = out.importer(&src);
-        let overlay = Overlay {
-            content: b"BT /Fx 12 Tf 10 10 Td (x) Tj ET",
-            fonts: &[(b"Fx", font)],
-            ext_g_states: &[],
-        };
-        importer.page_with_overlay(PageSpec::from(0), &overlay);
-        importer.finish();
-        let pdf = out.finish();
-        qpdf_check(&pdf);
-
-        let original = Source::new(fixture("text-2p.pdf")).unwrap();
-        let original_fonts = original
-            .pages()
-            .first()
-            .unwrap()
-            .resources()
-            .fonts
-            .keys()
-            .count();
-        let doc = Source::new(pdf).unwrap();
-        let page = doc.pages().first().unwrap();
-        let fonts = &page.resources().fonts;
-        assert!(fonts.contains_key(b"Fx"));
-        assert_eq!(fonts.keys().count(), original_fonts + 1);
-        // [q, original..., Q + overlay]
-        assert!(page
-            .raw()
-            .get::<hayro_syntax::object::Array<'_>>(b"Contents")
-            .is_some());
     }
 }
