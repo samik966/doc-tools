@@ -244,6 +244,7 @@ impl<'a> Importer<'a> {
         let whole = self.order.iter().copied().eq(0..self.src.pages().len());
         if self.copy_catalog && self.first && whole && !self.out.catalog_written {
             self.write_catalog();
+            self.write_info();
         }
         while let Some((id, target)) = self.queue.pop() {
             let Output { pdf, next, .. } = &mut *self.out;
@@ -265,6 +266,49 @@ impl<'a> Importer<'a> {
         dangling.sort_by_key(|r| r.get());
         for r in dangling {
             self.out.pdf.indirect(r).primitive(Null);
+        }
+    }
+
+    /// The document information dictionary (title, author, dates), rebuilt
+    /// from the fields the parser reads. Other keys aren't kept.
+    fn write_info(&mut self) {
+        let meta = self.src.metadata();
+        let texts = [
+            (&b"Title"[..], &meta.title),
+            (b"Author", &meta.author),
+            (b"Subject", &meta.subject),
+            (b"Keywords", &meta.keywords),
+            (b"Creator", &meta.creator),
+            (b"Producer", &meta.producer),
+        ];
+        let dates = [
+            (&b"CreationDate"[..], &meta.creation_date),
+            (b"ModDate", &meta.modification_date),
+        ];
+        if texts.iter().all(|(_, v)| v.is_none()) && dates.iter().all(|(_, v)| v.is_none()) {
+            return;
+        }
+        let Output { pdf, next, .. } = &mut *self.out;
+        let id = alloc(next);
+        let mut info = pdf.document_info(id);
+        for (key, value) in texts {
+            if let Some(bytes) = value {
+                // Kept as stored: PDFDocEncoding or UTF-16BE with a BOM.
+                info.pair(Name(key), Str(bytes));
+            }
+        }
+        for (key, value) in dates {
+            if let Some(d) = value {
+                let date = pdf_writer::Date::new(d.year)
+                    .month(d.month)
+                    .day(d.day)
+                    .hour(d.hour)
+                    .minute(d.minute)
+                    .second(d.second)
+                    .utc_offset_hour(d.utc_offset_hour)
+                    .utc_offset_minute(d.utc_offset_minute);
+                info.pair(Name(key), date);
+            }
         }
     }
 
@@ -1018,6 +1062,40 @@ mod tests {
         let text = String::from_utf8_lossy(&pdf);
         assert!(!text.contains("/Crypt"));
         assert!(text.contains("/Filter[/ASCIIHexDecode]/DecodeParms[null]"));
+    }
+
+    #[test]
+    fn whole_documents_keep_their_info() {
+        let src = crate::test_util::build_with_trailer(
+            &[
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+                "<< /Type /Page /Parent 2 0 R >>",
+                "<< /Title (Report) /Author <FEFF00C9> /CreationDate (D:20240102030405+01'30') /Custom (x) >>",
+            ],
+            "/Info 4 0 R ",
+        );
+        let pdf = run(&src, |i| {
+            i.catalog();
+            i.pages(&[PageSpec::from(0)]);
+        });
+        let doc = hayro_syntax::Pdf::new(pdf).unwrap();
+        let meta = doc.metadata();
+        assert_eq!(meta.title.as_deref(), Some(&b"Report"[..]));
+        assert_eq!(meta.author.as_deref(), Some(&[0xFE, 0xFF, 0x00, 0xC9][..]));
+        let date = meta.creation_date.unwrap();
+        assert_eq!(
+            (date.year, date.month, date.second, date.utc_offset_minute),
+            (2024, 1, 5, 30)
+        );
+
+        // A selection of pages isn't the whole document: no info.
+        let three = fixture("inherited-3p.pdf");
+        let pdf = run(&three, |i| {
+            i.catalog();
+            i.pages(&[PageSpec::from(1)]);
+        });
+        assert!(!String::from_utf8_lossy(&pdf).contains("/Info"));
     }
 
     #[test]
