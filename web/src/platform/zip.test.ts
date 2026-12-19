@@ -1,0 +1,42 @@
+import { describe, expect, it } from 'vitest';
+import { crc32, zip } from './zip';
+
+const text = (s: string) => new TextEncoder().encode(s);
+
+describe('crc32', () => {
+  it('matches the standard check value', () => {
+    expect(crc32(text('123456789'))).toBe(0xcbf43926);
+    expect(crc32(new Uint8Array())).toBe(0);
+  });
+});
+
+describe('zip', () => {
+  it('stores entries with a central directory pointing at them', () => {
+    const archive = zip(
+      [
+        { name: 'a.pdf', data: text('hello') },
+        { name: 'ü.pdf', data: text('') },
+      ],
+      new Date(2026, 0, 2, 3, 4, 6),
+    );
+    const view = new DataView(archive.buffer);
+    const eocd = archive.length - 22;
+    expect(view.getUint32(eocd, true)).toBe(0x06054b50);
+    expect(view.getUint16(eocd + 10, true)).toBe(2);
+    const central = view.getUint32(eocd + 16, true);
+    expect(view.getUint32(central, true)).toBe(0x02014b50);
+    // The central directory runs exactly up to the end record.
+    expect(central + view.getUint32(eocd + 12, true)).toBe(eocd);
+
+    // First local header: signature, stored, CRC, size, name, then the data.
+    expect(view.getUint32(0, true)).toBe(0x04034b50);
+    expect(view.getUint16(8, true)).toBe(0);
+    expect(view.getUint32(14, true)).toBe(crc32(text('hello')));
+    expect(view.getUint32(18, true)).toBe(5);
+    expect(new TextDecoder().decode(archive.subarray(30, 35))).toBe('a.pdf');
+    expect(new TextDecoder().decode(archive.subarray(35, 40))).toBe('hello');
+    // 2026-01-02 03:04:06
+    expect(view.getUint16(10, true)).toBe((3 << 11) | (4 << 5) | 3);
+    expect(view.getUint16(12, true)).toBe((46 << 9) | (1 << 5) | 2);
+  });
+});

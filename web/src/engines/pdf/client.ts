@@ -16,3 +16,25 @@ const client = createWorkerClient<PdfWorkerApi>(
 export function merge(files: ArrayBuffer[]): Promise<Uint8Array> {
   return client.call('merge', [files], files);
 }
+
+/** Number of pages. The buffer is transferred. */
+export function pageCount(file: ArrayBuffer): Promise<number> {
+  return client.call('pageCount', [file], [file]);
+}
+
+/**
+ * Split one PDF into a file per group of 0-based page indices. One group
+ * returns that PDF; several return a ZIP whose entries are named by `names`.
+ * The buffer is transferred.
+ */
+export function split(file: ArrayBuffer, groups: number[][], names: string[]): Promise<Uint8Array> {
+  return client.call('split', [file, groups, names], [file]);
+}
+
+/**
+ * Turn page `i` clockwise by `turns[i]` quarter turns; pages past the end of
+ * `turns` keep their rotation. The buffer is transferred.
+ */
+export function rotate(file: ArrayBuffer, turns: number[]): Promise<Uint8Array> {
+  return client.call('rotate', [file, turns], [file]);
+}
