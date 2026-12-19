@@ -1,0 +1,141 @@
+import { useState } from 'react';
+import { type PageNumberOptions, pageCount, pageNumbers } from '@/engines/pdf/client';
+import { isPdf, stripExtension } from '@/platform/files';
+import {
+  Button,
+  Choice,
+  Field,
+  FileList,
+  FilePicker,
+  ResultCard,
+  Status,
+  ToolLayout,
+  useJob,
+  useSingleFile,
+} from '@/ui';
+import { planNumbers } from './plan';
+
+const FORMATS = [
+  { value: '{n}', label: '1' },
+  { value: '{n} of {total}', label: '1 of 9' },
+  { value: 'Page {n}', label: 'Page 1' },
+  { value: 'Page {n} of {total}', label: 'Page 1 of 9' },
+] as const;
+const EDGES = [
+  { value: 'bottom', label: 'Bottom' },
+  { value: 'top', label: 'Top' },
+] as const;
+const ALIGNS = [
+  { value: 'left', label: 'Left' },
+  { value: 'center', label: 'Center' },
+  { value: 'right', label: 'Right' },
+] as const;
+const SIZES = [
+  { value: '9', label: 'Small' },
+  { value: '11', label: 'Medium' },
+  { value: '14', label: 'Large' },
+] as const;
+/** Distance from the page edges, in points (about 1 cm). */
+const MARGIN = 28;
+
+export default function PageNumbers() {
+  const [format, setFormat] = useState<(typeof FORMATS)[number]['value']>('{n}');
+  const [edge, setEdge] = useState<(typeof EDGES)[number]['value']>('bottom');
+  const [align, setAlign] = useState<(typeof ALIGNS)[number]['value']>('center');
+  const [size, setSize] = useState<(typeof SIZES)[number]['value']>('11');
+  const [fromPage, setFromPage] = useState('1');
+  const [startAt, setStartAt] = useState('1');
+  const job = useJob<Uint8Array>();
+  /** Any change to the options makes an earlier result stale. */
+  const edit =
+    <T,>(set: (value: T) => void) =>
+    (value: T) => {
+      set(value);
+      job.reset();
+    };
+
+  const input = useSingleFile({ accept: isPdf, inspect: pageCount, onChange: job.reset });
+  const { file } = input;
+  const count = input.info.status === 'done' ? input.info.result : undefined;
+  const plan = count === undefined ? undefined : planNumbers(fromPage, startAt, count);
+
+  const run = () => {
+    if (!file || !plan?.ok) return;
+    const options: PageNumberOptions = {
+      template: format,
+      position: `${edge}-${align}`,
+      start: plan.start,
+      firstPage: plan.firstPage,
+      size: Number(size),
+      margin: MARGIN,
+    };
+    job.run(async () => pageNumbers(await file.arrayBuffer(), options));
+  };
+
+  const { state } = job;
+  const errorFor = (field: 'from' | 'start') =>
+    plan && !plan.ok && plan.field === field ? plan.error : undefined;
+  return (
+    <ToolLayout
+      panel={
+        <>
+          <Choice label="Format" value={format} options={FORMATS} onChange={edit(setFormat)} />
+          <Choice label="Edge" value={edge} options={EDGES} onChange={edit(setEdge)} />
+          <Choice label="Alignment" value={align} options={ALIGNS} onChange={edit(setAlign)} />
+          <Choice label="Size" value={size} options={SIZES} onChange={edit(setSize)} />
+          <Field
+            label="Number from page"
+            inputMode="numeric"
+            value={fromPage}
+            onChange={(e) => edit(setFromPage)(e.currentTarget.value)}
+            hint="Pages before it stay unnumbered, e.g. a cover."
+            error={errorFor('from')}
+          />
+          <Field
+            label="First number"
+            inputMode="numeric"
+            value={startAt}
+            onChange={(e) => edit(setStartAt)(e.currentTarget.value)}
+            error={errorFor('start')}
+          />
+          <p>
+            {count === undefined
+              ? 'Choose a PDF to number.'
+              : plan?.ok
+                ? `Numbers ${plan.pages} of ${count} page${count === 1 ? '' : 's'}.`
+                : `${count} page${count === 1 ? '' : 's'}.`}
+          </p>
+          <Button
+            variant="primary"
+            disabled={!plan?.ok || state.status === 'running'}
+            onClick={run}
+          >
+            Add page numbers
+          </Button>
+          {input.info.status === 'error' && (
+            <Status tone="error">{input.info.error.message}</Status>
+          )}
+          {state.status === 'running' && <Status tone="working">Numbering…</Status>}
+          {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
+          {state.status === 'done' && (
+            <ResultCard
+              name={`${file ? stripExtension(file.name) : 'document'}-numbered.pdf`}
+              data={state.result}
+              mime="application/pdf"
+              ms={state.ms}
+            />
+          )}
+        </>
+      }
+    >
+      <FilePicker
+        accept=".pdf,application/pdf"
+        label="Choose a PDF"
+        hint="or drop it here · it stays on this device"
+        onFiles={input.choose}
+      />
+      {input.rejected && <Status tone="info">That file isn't a PDF.</Status>}
+      <FileList items={input.items} onChange={input.clear} />
+    </ToolLayout>
+  );
+}

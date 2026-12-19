@@ -1,0 +1,29 @@
+import { readFile } from 'node:fs/promises';
+import { expect, fixture, test } from './fixtures';
+
+test('numbers pages from a chosen page as real text', async ({ page }) => {
+  await page.goto('./');
+  await page.getByRole('link', { name: /Add page numbers/ }).click();
+  await page.locator('input[type=file]').setInputFiles(fixture('inherited-3p.pdf'));
+  await page.getByRole('radio', { name: 'Page 1 of 9' }).check();
+  await page.getByLabel('Number from page').fill('2');
+  await expect(page.getByText('Numbers 2 of 3 pages.')).toBeVisible();
+  await page.getByRole('button', { name: 'Add page numbers' }).click();
+
+  const result = page.getByRole('region', { name: 'Result' });
+  await expect(result).toContainText('inherited-3p-numbered.pdf');
+  const download = page.waitForEvent('download');
+  await result.getByRole('button', { name: 'Download' }).click();
+  const text = (await readFile(await (await download).path())).toString('latin1');
+  expect(text).toContain('(Page 1 of 2) Tj');
+  expect(text).toContain('(Page 2 of 2) Tj');
+  expect(text).toMatch(/\/BaseFont ?\/Helvetica/);
+});
+
+test('flags a start page past the end', async ({ page }) => {
+  await page.goto('./#/page-numbers');
+  await page.locator('input[type=file]').setInputFiles(fixture('text-2p.pdf'));
+  await page.getByLabel('Number from page').fill('3');
+  await expect(page.getByText('The file has 2 pages.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Add page numbers' })).toBeDisabled();
+});
