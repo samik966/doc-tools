@@ -1,3 +1,4 @@
+import { deflate } from './deflate';
 /**
  * Decode an image with the browser's own decoders (any format it supports)
  * into zlib-compressed 8-bit samples, ready for a PDF `/FlateDecode` image.
@@ -48,12 +49,4 @@ export function splitChannels(rgba: Uint8ClampedArray | Uint8Array): {
     if (a !== 255) opaque = false;
   }
   return opaque ? { rgb } : { rgb, alpha };
-}
-
-/** zlib (RFC 1950) compression, as PDF's FlateDecode expects. */
-export async function deflate(data: Uint8Array): Promise<Uint8Array> {
-  const stream = new Blob([data as Uint8Array<ArrayBuffer>])
-    .stream()
-    .pipeThrough(new CompressionStream('deflate'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
 }
