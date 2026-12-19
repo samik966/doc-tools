@@ -60,11 +60,10 @@ fn single(data: Vec<u8>) -> Files {
     Files::from_concatenated(data, &[len])
 }
 
-/// Whether an image can be embedded without decoding. The first 256 KB of
-/// the file is enough.
+/// Whether an image (the whole file) can be embedded without decoding.
 #[wasm_bindgen]
-pub fn can_embed_image(head: Vec<u8>) -> bool {
-    pdf_ops::can_embed(&head)
+pub fn can_embed_image(data: &[u8]) -> bool {
+    pdf_ops::can_embed(data)
 }
 
 /// One page per image. The images arrive as in `pdf_ops::images_from_flat`;

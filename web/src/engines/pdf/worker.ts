@@ -25,8 +25,6 @@ function concat(parts: (ArrayBuffer | Uint8Array)[]): { data: Uint8Array; length
   return { data, lengths };
 }
 
-/** Enough of a file for the engine to decide whether it can embed it as is. */
-const IMAGE_HEAD = 256 * 1024;
 /** Image kinds, as `pdf_ops::image_kind`. */
 const ENCODED = 0;
 const SAMPLES = 1;
@@ -77,7 +75,7 @@ const api = {
     const sizes: number[] = [];
     for (const [index, file] of files.entries()) {
       const bytes = new Uint8Array(file);
-      if (wasm.can_embed_image(bytes.subarray(0, IMAGE_HEAD))) {
+      if (wasm.can_embed_image(bytes)) {
         segments.push(bytes);
         kinds.push(ENCODED);
         sizes.push(0, 0);
