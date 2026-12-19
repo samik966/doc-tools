@@ -227,9 +227,11 @@ impl<'a> Importer<'a> {
     /// Also copy the document-level catalog entries (outlines, forms, names,
     /// page labels, viewer settings) at [`Importer::finish`].
     ///
-    /// They are copied only when every source page was written exactly once,
-    /// in order, into an output that had no pages before, since they refer to
-    /// pages by object and by index.
+    /// They are copied only when no source page was written twice, into an
+    /// output that had no pages before: most refer to pages by object, which
+    /// follows a page wherever it lands, and references to pages left out
+    /// become null. Page labels refer to pages by index, so they are copied
+    /// only when every page was written in order.
     pub fn catalog(&mut self) {
         self.copy_catalog = true;
     }
@@ -244,8 +246,10 @@ impl<'a> Importer<'a> {
     /// still reference.
     pub fn finish(mut self) {
         let whole = self.order.iter().copied().eq(0..self.src.pages().len());
-        if self.copy_catalog && self.first && whole && !self.out.catalog_written {
-            self.write_catalog();
+        let mut seen = HashSet::new();
+        let distinct = self.order.iter().all(|i| seen.insert(*i));
+        if self.copy_catalog && self.first && distinct && !self.out.catalog_written {
+            self.write_catalog(whole);
             self.write_info();
         }
         while let Some((id, target)) = self.queue.pop() {
@@ -305,7 +309,8 @@ impl<'a> Importer<'a> {
         }
     }
 
-    fn write_catalog(&mut self) {
+    /// `in_order`: every source page was written, in order.
+    fn write_catalog(&mut self, in_order: bool) {
         let Some(catalog) = self.src.xref().get::<Dict<'_>>(self.src.xref().root_id()) else {
             return;
         };
@@ -329,6 +334,7 @@ impl<'a> Importer<'a> {
             // Perms (signatures) and the old page tree no longer apply; Threads
             // point at page beads, which aren't copied.
             if matches!(key.as_ref(), b"Type" | b"Pages" | b"Perms" | b"Threads")
+                || (key.as_ref() == b"PageLabels" && !in_order)
                 || self.skip_catalog.contains(&key.as_ref())
             {
                 continue;
@@ -823,7 +829,7 @@ mod tests {
     /// Two pages; page 1 links to page 2 and the catalog opens on page 1.
     fn linked() -> Vec<u8> {
         build(&[
-            "<< /Type /Catalog /Pages 2 0 R /OpenAction [3 0 R /Fit] /PageMode /UseNone >>",
+            "<< /Type /Catalog /Pages 2 0 R /OpenAction [3 0 R /Fit] /PageMode /UseNone /PageLabels << /Nums [0 << /S /r >>] >> >>",
             "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
             "<< /Type /Page /Parent 2 0 R /Annots [<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /Dest [4 0 R /Fit] >>] >>",
             "<< /Type /Page /Parent 2 0 R >>",
@@ -982,18 +988,30 @@ mod tests {
     }
 
     #[test]
-    fn catalog_is_copied_once_and_only_for_whole_documents() {
+    fn catalog_is_copied_once_without_repeated_pages() {
         let whole = run(&linked(), |i| {
             i.catalog();
             i.pages(&[spec(0, 0), spec(1, 0)]);
         });
         assert!(catalog_has(&whole, b"PageMode"));
+        assert!(catalog_has(&whole, b"PageLabels"));
 
-        let subset = run(&linked(), |i| {
+        // Reordered or partial: kept, but page labels count pages by index.
+        for pages in [[spec(1, 0), spec(0, 0)].as_slice(), &[spec(1, 0)]] {
+            let pdf = run(&linked(), |i| {
+                i.catalog();
+                i.pages(pages);
+            });
+            qpdf_check(&pdf);
+            assert!(catalog_has(&pdf, b"PageMode"));
+            assert!(!catalog_has(&pdf, b"PageLabels"));
+        }
+
+        let repeated = run(&linked(), |i| {
             i.catalog();
-            i.pages(&[spec(1, 0)]);
+            i.pages(&[spec(0, 0), spec(0, 0)]);
         });
-        assert!(!catalog_has(&subset, b"PageMode"));
+        assert!(!catalog_has(&repeated, b"PageMode"));
 
         // Two sources asking for the catalog: the first wins, no duplicate object.
         let files = Files::from_vecs(vec![linked(), linked()]);

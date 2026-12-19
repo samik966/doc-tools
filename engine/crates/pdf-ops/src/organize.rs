@@ -5,12 +5,14 @@ use crate::{Error, Files, Output, PageSpec};
 /// Build a PDF from `pages`, in that order: each is a 0-based source index
 /// and extra clockwise quarter turns. Pages not listed are left out.
 ///
-/// Bookmarks, forms and other document-level entries are kept when every
-/// page stays, in its order; they refer to pages, so they are dropped otherwise.
+/// Bookmarks, forms, tags, layers and other document-level entries are kept:
+/// they follow their pages, and links to pages left out become null. Page
+/// labels are kept only when every page stays in its order.
 ///
 /// Errors: [`Error::NoInput`] without a file, the file's open error,
-/// [`Error::NoPages`] for no pages, and [`Error::PageOutOfRange`] for an
-/// index past the last page.
+/// [`Error::NoPages`] for no pages, [`Error::PageOutOfRange`] for an index
+/// past the last page, and [`Error::BadRequest`] for a page listed twice
+/// (its annotations can belong to one page only).
 pub fn organize(file: &Files, pages: &[(usize, u8)]) -> Result<Vec<u8>, Error> {
     if file.is_empty() {
         return Err(Error::NoInput);
@@ -22,6 +24,13 @@ pub fn organize(file: &Files, pages: &[(usize, u8)]) -> Result<Vec<u8>, Error> {
     }
     if let Some(&(page, _)) = pages.iter().find(|(p, _)| *p >= count) {
         return Err(Error::PageOutOfRange { page, count });
+    }
+    let mut seen = vec![false; count];
+    if pages
+        .iter()
+        .any(|&(p, _)| std::mem::replace(&mut seen[p], true))
+    {
+        return Err(Error::BadRequest);
     }
     let specs: Vec<PageSpec> = pages
         .iter()
@@ -76,16 +85,21 @@ mod tests {
     }
 
     #[test]
-    fn keeps_document_entries_only_for_the_same_pages_in_order() {
+    fn keeps_document_entries_in_any_order() {
         let f = file("text-2p.pdf");
         assert!(kept_catalog(&organize(&f, &[(0, 1), (1, 0)]).unwrap()));
-        assert!(!kept_catalog(&organize(&f, &[(1, 0), (0, 0)]).unwrap()));
+        assert!(kept_catalog(&organize(&f, &[(1, 0), (0, 0)]).unwrap()));
+        assert!(kept_catalog(&organize(&f, &[(1, 0)]).unwrap()));
     }
 
     #[test]
     fn rejects_bad_requests() {
         let f = file("text-2p.pdf");
         assert!(matches!(organize(&f, &[]), Err(Error::NoPages)));
+        assert!(matches!(
+            organize(&f, &[(0, 0), (0, 1)]),
+            Err(Error::BadRequest)
+        ));
         assert!(matches!(
             organize(&f, &[(2, 0)]),
             Err(Error::PageOutOfRange { page: 2, count: 2 })
