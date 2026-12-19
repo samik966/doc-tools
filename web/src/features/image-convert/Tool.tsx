@@ -1,0 +1,130 @@
+import { useState } from 'react';
+import { convertImages, type ImageFormat } from '@/engines/image/client';
+import { isImage } from '@/platform/files';
+import {
+  Button,
+  Choice,
+  type FileItem,
+  FileList,
+  FilePicker,
+  ResultCard,
+  Status,
+  ToolLayout,
+  toFileItems,
+  useJob,
+} from '@/ui';
+import { outputNames } from './names';
+
+const FORMATS = [
+  { value: 'jpeg', label: 'JPEG' },
+  { value: 'png', label: 'PNG' },
+  { value: 'webp', label: 'WebP' },
+] as const;
+const EXTENSIONS = { png: 'png', jpeg: 'jpg', webp: 'webp' } as const;
+const QUALITIES = { high: 0.92, medium: 0.8, low: 0.6 } as const;
+const QUALITY_OPTIONS = [
+  { value: 'high', label: 'High' },
+  { value: 'medium', label: 'Medium' },
+  { value: 'low', label: 'Small file' },
+] as const;
+
+interface Output {
+  name: string;
+  data: Blob;
+  mime: string;
+  count: number;
+}
+
+export default function ImageConvert() {
+  const [items, setItems] = useState<FileItem[]>([]);
+  const [skipped, setSkipped] = useState(0);
+  const [format, setFormat] = useState<ImageFormat>('jpeg');
+  const [quality, setQuality] = useState<keyof typeof QUALITIES>('high');
+  const job = useJob<Output>();
+  /** Any change to the input or options makes an earlier result stale. */
+  const edit =
+    <T,>(set: (value: T) => void) =>
+    (value: T) => {
+      set(value);
+      job.reset();
+    };
+
+  const add = (files: File[]) => {
+    const images = files.filter(isImage);
+    setSkipped(files.length - images.length);
+    edit(setItems)([...items, ...toFileItems(images)]);
+  };
+  const lossy = format !== 'png';
+  const run = () => {
+    const files = items.map((i) => i.file);
+    const names = outputNames(
+      files.map((f) => f.name),
+      EXTENSIONS[format],
+    );
+    job.run(async () => {
+      const options = lossy ? { format, names, quality: QUALITIES[quality] } : { format, names };
+      const { data, mime } = await convertImages(files, options);
+      const name = files.length > 1 ? 'images.zip' : (names[0] as string);
+      return { name, data, mime, count: files.length };
+    });
+  };
+
+  const { state } = job;
+  return (
+    <ToolLayout
+      panel={
+        <>
+          <Choice label="Format" value={format} options={FORMATS} onChange={edit(setFormat)} />
+          {lossy && (
+            <Choice
+              label="Quality"
+              value={quality}
+              options={QUALITY_OPTIONS}
+              onChange={edit(setQuality)}
+            />
+          )}
+          <p>
+            {items.length === 0
+              ? 'Add one or more images.'
+              : `${items.length} image${items.length === 1 ? '' : 's'}. ${
+                  format === 'jpeg' ? 'Transparent areas become white. ' : ''
+                }Animated images keep their first frame.`}
+          </p>
+          <Button
+            variant="primary"
+            disabled={items.length === 0 || state.status === 'running'}
+            onClick={run}
+          >
+            Convert
+          </Button>
+          {state.status === 'running' && <Status tone="working">Converting…</Status>}
+          {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
+          {state.status === 'done' && (
+            <ResultCard
+              name={state.result.name}
+              data={state.result.data}
+              mime={state.result.mime}
+              details={state.result.count > 1 ? `${state.result.count} images` : undefined}
+              ms={state.ms}
+            />
+          )}
+        </>
+      }
+    >
+      <FilePicker
+        accept="image/*,.heic,.heif"
+        multiple
+        label="Choose images"
+        hint="JPG, PNG, WebP, GIF, AVIF… · they stay on this device"
+        onFiles={add}
+      />
+      {skipped > 0 && (
+        <Status tone="info">
+          Skipped {skipped} file{skipped > 1 ? 's' : ''} that{' '}
+          {skipped > 1 ? "aren't images" : "isn't an image"}.
+        </Status>
+      )}
+      <FileList items={items} onChange={edit(setItems)} />
+    </ToolLayout>
+  );
+}
