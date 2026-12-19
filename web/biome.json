@@ -26,6 +26,54 @@
   },
   "overrides": [
     {
+      "includes": ["src/app/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["@/features/**", "!@/features/registry"],
+                    "message": "The app shell reaches tools only through @/features/registry."
+                  },
+                  {
+                    "group": ["@/engines/**"],
+                    "message": "The app shell doesn't use engines; tools do."
+                  },
+                  {
+                    "group": ["@/components/*/**", "@/hooks/*/**"],
+                    "message": "Import a shared component or hook through its module (@/components/Button), not its files."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["src/features/*.ts"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["@/app/**", "@/components/**", "@/hooks/**", "@/engines/**"],
+                    "message": "The registry and the manifest contract depend on nothing but the feature folders."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
       "includes": ["src/features/*/*.{ts,tsx}"],
       "linter": {
         "rules": {
@@ -45,6 +93,10 @@
                   {
                     "group": ["@/engines/*/worker", "@/engines/*/pkg/**"],
                     "message": "Use the engine's client, not its internals."
+                  },
+                  {
+                    "group": ["@/components/*/**", "@/hooks/*/**"],
+                    "message": "Import a shared component or hook through its module (@/components/Button), not its files."
                   }
                 ]
               }
@@ -73,6 +125,10 @@
                   {
                     "group": ["@/engines/*/worker", "@/engines/*/pkg/**"],
                     "message": "Use the engine's client, not its internals."
+                  },
+                  {
+                    "group": ["@/components/*/**", "@/hooks/*/**"],
+                    "message": "Import a shared component or hook through its module (@/components/Button), not its files."
                   }
                 ]
               }
@@ -93,6 +149,10 @@
                   {
                     "group": ["@/features/**", "@/engines/**", "@/app/**", "@/hooks/**", "../**"],
                     "message": "Shared components are presentational: they may only use @/components and @/platform."
+                  },
+                  {
+                    "group": ["@/components/*/**", "@/hooks/*/**"],
+                    "message": "Import a shared component or hook through its module (@/components/Button), not its files."
                   }
                 ]
               }

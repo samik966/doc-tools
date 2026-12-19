@@ -23,10 +23,22 @@
 /* Arial (or Liberation Sans) sized to the web font's metrics, so text doesn't move when it arrives. */
 @font-face {
   font-family: "Atkinson Fallback";
+  font-weight: 200 599;
   src: local("Arial"), local("Liberation Sans"), local("Helvetica");
   size-adjust: 99.3%;
   ascent-override: 99.1%;
   descent-override: 31.8%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: "Atkinson Fallback";
+  font-weight: 600 800;
+  src:
+    local("Arial Bold"), local("Arial-BoldMT"), local("Liberation Sans Bold"),
+    local("Helvetica Bold");
+  size-adjust: 99.2%;
+  ascent-override: 99.2%;
+  descent-override: 31.9%;
   line-gap-override: 0%;
 }
 

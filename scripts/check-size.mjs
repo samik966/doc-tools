@@ -1,4 +1,4 @@
-// Fails when a built file exceeds its gzip budget (web/size-budget.json).
+// Fails when a built file exceeds its budget (web/size-budget.json): gzip bytes, or served bytes for woff2.
 // Initial = what the home page downloads; lazy = tool chunks; plus workers, wasm and fonts.
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -33,8 +33,11 @@ const assets = readdirSync(join(dist, 'assets')).map((f) => `assets/${f}`);
 const initialFiles = [...initial];
 check('initial JS', initialFiles.filter((f) => f.endsWith('.js')), budget.initialJs);
 check('initial CSS', initialFiles.filter((f) => f.endsWith('.css')), budget.initialCss);
+// The latin subset is fetched by every page; other subsets only when their characters appear.
+const initialFont = assets.filter((f) => /-latin-wght-[^/]+\.woff2$/.test(f));
+check('initial font', initialFont, budget.font);
 for (const f of assets) {
-  if (initial.has(f)) continue;
+  if (initial.has(f) || initialFont.includes(f)) continue;
   if (f.endsWith('.wasm')) {
     // One budget per engine: assets/<engine>_bg-<hash>.wasm
     const engine = /\/([\w-]+?)_bg-[^/]+\.wasm$/.exec(f)?.[1] ?? '';

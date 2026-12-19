@@ -20,8 +20,9 @@ export function useSingleFile<T>({ accept, inspect, onChange }: Options<T>) {
   const choose = (files: File[]) => {
     const picked = files[0];
     if (!picked) return;
-    setRejected(!accept(picked));
-    if (!accept(picked)) return;
+    const ok = accept(picked);
+    setRejected(!ok);
+    if (!ok) return;
     setItems(toFileItems([picked]));
     onChange?.();
     if (inspect) info.run(async () => inspect(await picked.arrayBuffer()));

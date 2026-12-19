@@ -3,3 +3,4 @@ dist/
 src/engines/*/pkg/
 test-results/
 playwright-report/
+*.tsbuildinfo

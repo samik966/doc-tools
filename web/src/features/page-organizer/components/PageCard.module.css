@@ -1,0 +1,31 @@
+.card {
+  display: grid;
+  gap: 6px;
+  padding: var(--space-2);
+  border: 1px dashed transparent;
+  border-radius: var(--radius);
+  cursor: grab;
+}
+.number {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.actions {
+  display: flex;
+  justify-content: space-between;
+}
+.actions > button {
+  padding-inline: 6px;
+}
+.card[data-dragging] {
+  opacity: 0.4;
+}
+.card[data-removed] {
+  border-color: var(--rule-strong);
+}
+.card[data-removed] > :first-child,
+.card[data-removed] > .number {
+  opacity: 0.3;
+}

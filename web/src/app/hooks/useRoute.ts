@@ -1,12 +1,11 @@
 import { useSyncExternalStore } from 'react';
+import { parseHash } from '@/app/routes';
 
-// Hash routing (#/merge-pdf) works on any static host, GitHub Pages included,
-// with no server rewrites.
 const subscribe = (onChange: () => void) => {
   window.addEventListener('hashchange', onChange);
   return () => window.removeEventListener('hashchange', onChange);
 };
-const read = () => window.location.hash.replace(/^#\/?/, '');
+const read = () => parseHash(window.location.hash);
 
 /** Current route: "" for home, otherwise a tool id. */
 export function useRoute(): string {

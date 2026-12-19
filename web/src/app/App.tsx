@@ -1,3 +1,4 @@
+import { homeHref } from '@/app/routes';
 import { findTool } from '@/features/registry';
 import styles from './App.module.css';
 import { useRoute } from './hooks/useRoute';
@@ -11,7 +12,7 @@ export function App() {
     <>
       <header className={styles.header}>
         <div className={`${styles.bar} wrap`}>
-          <a className={styles.brand} href="#/">
+          <a className={styles.brand} href={homeHref}>
             <svg
               className={styles.mark}
               width="18"

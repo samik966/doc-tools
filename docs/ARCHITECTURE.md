@@ -37,7 +37,7 @@ doc-tools/
 │  └─ src/
 │     ├─ app/                shell: App, ErrorBoundary, routes.ts, hooks/ (useRoute),
 │     │                      pages/<Page>/ (Home, ToolPage), styles/ (tokens, global)
-│     ├─ features/<tool-id>/ manifest.ts, Tool.tsx, Tool.module.css; when needed
+│     ├─ features/<tool-id>/ manifest.ts, Tool.tsx; when needed Tool.module.css,
 │     │                      components/, hooks/ and lib/ (pure logic, with tests)
 │     ├─ engines/<engine>/   client.ts (public API) · worker.ts · pkg/ (WASM engines; generated, git-ignored)
 │     ├─ platform/           worker RPC, files, errors; small format helpers used by
@@ -60,16 +60,16 @@ app ──► features ──► engines ──► platform
 
 | Layer | May import | Must not import |
 |---|---|---|
-| `app/` | `features/registry`, `components`, `hooks`, `platform` | a specific feature's internals |
+| `app/` | `features/registry`, `components`, `hooks`, `platform` | a specific feature's internals, `engines` |
 | `features/<x>/` | `components`, `hooks`, `engines/*/client`, `platform`, its own files | other features, `app` |
 | `engines/<x>/` | `platform`, its own files | `features`, `components`, `hooks`, `app`, other engines |
 | `components/` | `platform`, other `components` | `hooks`, `features`, `engines`, `app` |
 | `hooks/` | `platform`, other `hooks` | `components`, `features`, `engines`, `app` |
 | `platform/` | nothing in `src` | everything else |
 
-Biome's `noRestrictedImports` enforces this per folder (`web/biome.json`). Imports across layers use the `@/` alias. A relative `../` import out of a feature folder is an error; a feature has at most one level of subfolders.
+Biome's `noRestrictedImports` enforces this per folder (`web/biome.json`), including `features/registry.ts` and `types.ts`, which import no other layer. Imports across layers use the `@/` alias. A relative `../` import out of a feature folder is an error; a feature has at most one level of subfolders.
 
-Folders follow the usual React split: components render, hooks hold state and effects, `lib/` holds pure functions. Shared code is imported from its own module (`@/components/Button`, `@/hooks/useJob`), not through a folder-wide barrel file.
+Folders follow the usual React split: components render, hooks hold state and effects, `lib/` holds pure functions. Shared code is imported from its own module (`@/components/Button`, `@/hooks/useJob`), not through a folder-wide barrel file or a deep path into its folder.
 
 On the Rust side the same rule holds: `crates/*` never depend on `wasm/*` or on `wasm-bindgen`. A `wasm/*` crate holds no logic, only argument conversion.
 
@@ -84,7 +84,6 @@ export const manifest: ToolManifest = {
   title: 'Merge PDF',
   summary: 'Combine several PDFs into one, in the order you choose.',
   category: 'organize',
-  from: 'PDF', to: 'PDF',
   load: () => import('./Tool'),    // own chunk, loaded on demand
 };
 ```

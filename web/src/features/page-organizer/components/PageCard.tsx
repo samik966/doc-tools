@@ -2,7 +2,7 @@ import { type Dispatch, memo } from 'react';
 import { Button } from '@/components/Button';
 import { Thumbnail } from '@/components/Thumbnail';
 import type { Card, Edit } from '../lib/pages';
-import styles from '../Tool.module.css';
+import styles from './PageCard.module.css';
 
 /** Drag handlers shared by every card; stable, so they don't re-render the grid. */
 export interface Drag {

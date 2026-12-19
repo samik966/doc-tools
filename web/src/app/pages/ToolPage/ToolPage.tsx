@@ -1,5 +1,6 @@
 import { type ComponentType, type LazyExoticComponent, lazy, Suspense, useEffect } from 'react';
 import { ErrorBoundary } from '@/app/ErrorBoundary';
+import { homeHref } from '@/app/routes';
 import { Status } from '@/components/Status';
 import type { ToolManifest } from '@/features/registry';
 import styles from './ToolPage.module.css';
@@ -27,7 +28,7 @@ export function ToolPage({ tool }: { tool: ToolManifest }) {
 
   return (
     <main className={styles.page}>
-      <a className={styles.back} href="#/">
+      <a className={styles.back} href={homeHref}>
         ← All tools
       </a>
       <h1 className={styles.title}>{tool.title}</h1>
