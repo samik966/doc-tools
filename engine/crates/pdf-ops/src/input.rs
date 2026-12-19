@@ -82,3 +82,38 @@ impl AsRef<[u8]> for View {
         self.buf.get(self.start..self.end).unwrap_or_default()
     }
 }
+
+/// Rebuild groups sent across the wasm boundary as one flat list of page
+/// indices plus each group's length.
+///
+/// Errors: [`Error::BadRequest`] when the lengths don't add up to the list.
+pub fn groups_from_flat(pages: &[u32], lengths: &[u32]) -> Result<Vec<Vec<usize>>, Error> {
+    let mut rest = pages;
+    let mut groups = Vec::with_capacity(lengths.len());
+    for &len in lengths {
+        let (group, tail) = rest
+            .split_at_checked(len as usize)
+            .ok_or(Error::BadRequest)?;
+        groups.push(group.iter().map(|&p| p as usize).collect());
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        return Err(Error::BadRequest);
+    }
+    Ok(groups)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn groups_from_flat_checks_lengths() {
+        assert_eq!(
+            groups_from_flat(&[2, 0, 1], &[2, 1]),
+            Ok(vec![vec![2, 0], vec![1]])
+        );
+        assert_eq!(groups_from_flat(&[0], &[2]), Err(Error::BadRequest));
+        assert_eq!(groups_from_flat(&[0, 1], &[1]), Err(Error::BadRequest));
+    }
+}

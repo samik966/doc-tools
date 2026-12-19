@@ -12,6 +12,12 @@ pub enum Error {
     PasswordRequired { index: usize },
     /// File number `index` (0-based) uses encryption we can't read.
     UnsupportedEncryption { index: usize },
+    /// The selection contains no pages.
+    NoPages,
+    /// Page `page` (0-based) doesn't exist in a file of `count` pages.
+    PageOutOfRange { page: usize, count: usize },
+    /// The caller's arguments don't fit together (a bug, not a user mistake).
+    BadRequest,
 }
 
 impl Error {
@@ -22,6 +28,9 @@ impl Error {
             Self::InvalidPdf { .. } => "invalid_pdf",
             Self::PasswordRequired { .. } => "password_required",
             Self::UnsupportedEncryption { .. } => "unsupported_encryption",
+            Self::NoPages => "no_pages",
+            Self::PageOutOfRange { .. } => "page_out_of_range",
+            Self::BadRequest => "bad_request",
         }
     }
 }
@@ -44,6 +53,14 @@ impl fmt::Display for Error {
                 f,
                 "File {} uses an encryption method that isn't supported.",
                 index + 1
+            ),
+            Self::NoPages => write!(f, "Select at least one page."),
+            Self::BadRequest => write!(f, "Something went wrong. Reload the page and try again."),
+            Self::PageOutOfRange { page, count } => write!(
+                f,
+                "Page {} doesn't exist: the file has {count} page{}.",
+                page + 1,
+                if *count == 1 { "" } else { "s" }
             ),
         }
     }

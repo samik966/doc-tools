@@ -8,7 +8,7 @@ Everything runs in the browser. Files never leave the device.
 │  features/<tool>/  one folder per tool, discovered automatically│
 │        │ calls                                                  │
 │  engines/<engine>/  typed client → Web Worker → WASM module     │
-│  platform/  browser adapters (files, save, worker RPC)          │
+│  platform/  browser adapters and format helpers (RPC, zip, …)   │
 └────────────────────────────────┬───────────────────────────────┘
                                  │ loads lazily (per engine)
 ┌──────────── engine/ (Rust → WebAssembly) ──────────────────────┐
@@ -36,8 +36,9 @@ doc-tools/
 │     ├─ app/                shell: App, router, Home, ToolPage, global styles
 │     ├─ features/<tool-id>/ manifest.ts · Tool.tsx · (optional) run.ts, *.test.ts
 │     ├─ engines/<engine>/   client.ts (public API) · worker.ts · pkg/ (generated, git-ignored)
-│     ├─ platform/           worker-rpc, read-file, save-file, format helpers
-│     └─ ui/                 FilePicker, FileList, Button, Status, ResultCard, …
+│     ├─ platform/           worker RPC, files, errors; small format helpers used by
+│     │                      several tools or engines (page ranges, ZIP)
+│     └─ ui/                 ToolLayout, FilePicker, FileList, Choice, Field, ResultCard, useJob, …
 ├─ tests/fixtures/           sample files shared by Rust and web tests
 ├─ scripts/                  build-engine.sh, check-size.mjs
 └─ .github/workflows/        ci.yml (checks, then Pages deploy on main)

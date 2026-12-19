@@ -8,7 +8,7 @@ interface Props {
   mime: string;
   /** Processing time, shown to make the "done on your device" speed visible. */
   ms?: number;
-  details?: string;
+  details?: string | undefined;
 }
 
 export function ResultCard({ name, data, mime, ms, details }: Props) {

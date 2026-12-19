@@ -2,8 +2,12 @@
  * Public API of the PDF engine. Features import only this file.
  * The worker and its WASM module load on the first call.
  */
+
+import { EngineError } from '@/platform/errors';
 import { createWorkerClient } from '@/platform/worker-rpc';
-import type { PdfWorkerApi } from './worker';
+import type { PdfWorkerApi, SplitResult } from './worker';
+
+export type { SplitResult };
 
 const client = createWorkerClient<PdfWorkerApi>(
   () => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module', name: 'pdf-engine' }),
@@ -15,4 +19,33 @@ const client = createWorkerClient<PdfWorkerApi>(
  */
 export function merge(files: ArrayBuffer[]): Promise<Uint8Array> {
   return client.call('merge', [files], files);
+}
+
+/** Number of pages. The buffer is transferred. */
+export function pageCount(file: ArrayBuffer): Promise<number> {
+  return client.call('pageCount', [file], [file]);
+}
+
+/**
+ * Split one PDF into a file per group of 0-based page indices. One group gives
+ * that PDF; several give a ZIP with one entry per group, named by `names`
+ * (one name per group). The buffer is transferred.
+ */
+export function split(
+  file: ArrayBuffer,
+  groups: number[][],
+  names: string[],
+): Promise<SplitResult> {
+  if (names.length !== groups.length) {
+    return Promise.reject(new EngineError('bad_request', 'Each part needs a file name.'));
+  }
+  return client.call('split', [file, groups, names], [file]);
+}
+
+/**
+ * Turn page `i` clockwise by `turns[i]` quarter turns; pages past the end of
+ * `turns` keep their rotation. The buffer is transferred.
+ */
+export function rotate(file: ArrayBuffer, turns: number[]): Promise<Uint8Array> {
+  return client.call('rotate', [file, turns], [file]);
 }
