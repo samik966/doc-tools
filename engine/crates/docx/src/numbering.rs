@@ -8,6 +8,7 @@
 use crate::styles::{ParaProps, RunProps};
 use crate::xml::{Element, Ns};
 use std::collections::HashMap;
+use typeset::model::NumberFormat;
 
 const LEVELS: usize = 9;
 /// Longest `numStyleLink` chain followed.
@@ -345,57 +346,16 @@ impl Numbering {
 
 /// A list number in the given format.
 pub fn format_number(n: u32, format: Format) -> String {
-    match format {
-        Format::None => String::new(),
-        Format::Decimal | Format::Bullet => n.to_string(),
-        Format::DecimalZero if n < 10 => format!("0{n}"),
-        Format::DecimalZero => n.to_string(),
-        Format::LowerLetter => letters(n).to_ascii_lowercase(),
-        Format::UpperLetter => letters(n),
-        Format::LowerRoman => roman(n).to_ascii_lowercase(),
-        Format::UpperRoman => roman(n),
-    }
-}
-
-/// Word's letter numbering: A–Z, then AA–ZZ, then AAA… (the letter repeated).
-fn letters(n: u32) -> String {
-    if n == 0 {
-        return String::new();
-    }
-    let index = (n - 1) % 26;
-    let repeat = ((n - 1) / 26 + 1).min(50) as usize;
-    let letter = char::from(b'A' + index as u8);
-    std::iter::repeat_n(letter, repeat).collect()
-}
-
-fn roman(n: u32) -> String {
-    if n == 0 || n >= 4000 {
-        return n.to_string();
-    }
-    const PARTS: [(u32, &str); 13] = [
-        (1000, "M"),
-        (900, "CM"),
-        (500, "D"),
-        (400, "CD"),
-        (100, "C"),
-        (90, "XC"),
-        (50, "L"),
-        (40, "XL"),
-        (10, "X"),
-        (9, "IX"),
-        (5, "V"),
-        (4, "IV"),
-        (1, "I"),
-    ];
-    let mut out = String::new();
-    let mut rest = n;
-    for (value, digits) in PARTS {
-        while rest >= value {
-            out.push_str(digits);
-            rest -= value;
-        }
-    }
-    out
+    let model = match format {
+        Format::None => return String::new(),
+        Format::DecimalZero if n < 10 => return format!("0{n}"),
+        Format::Decimal | Format::DecimalZero | Format::Bullet => NumberFormat::Decimal,
+        Format::LowerLetter => NumberFormat::LowerLetter,
+        Format::UpperLetter => NumberFormat::UpperLetter,
+        Format::LowerRoman => NumberFormat::LowerRoman,
+        Format::UpperRoman => NumberFormat::UpperRoman,
+    };
+    model.format(n)
 }
 
 #[cfg(test)]

@@ -5,9 +5,12 @@
 //! Streams are written uncompressed; the caller compresses the result.
 
 use crate::font::FaceId;
-use crate::layout::{Fonts, Layout, Page};
+use crate::layout::{Fonts, Layout, OutlineItem, Page};
+use crate::model::Link;
 use crate::Error;
-use pdf_writer::types::{CidFontType, FontFlags, SystemInfo, UnicodeCmap};
+use pdf_writer::types::{
+    ActionType, AnnotationType, CidFontType, FontFlags, PageMode, SystemInfo, UnicodeCmap,
+};
 use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -47,7 +50,12 @@ fn rgb([r, g, b]: [u8; 3]) -> (f32, f32, f32) {
 }
 
 /// Write the pages as a PDF.
-pub fn write(layout: &Layout, fonts: &Fonts, title: Option<&str>) -> Result<Vec<u8>, Error> {
+pub fn write(
+    layout: &Layout,
+    fonts: &Fonts,
+    title: Option<&str>,
+    links: &[Link],
+) -> Result<Vec<u8>, Error> {
     let mut pdf = Pdf::new();
     let mut ids = Ids(0);
     let catalog = ids.next();
@@ -142,16 +150,34 @@ pub fn write(layout: &Layout, fonts: &Fonts, title: Option<&str>) -> Result<Vec<
         .iter()
         .map(|_| (ids.next(), ids.next()))
         .collect();
-    pdf.catalog(catalog).pages(tree);
+    let outline = (!layout.outline.is_empty()).then(|| ids.next());
+    let mut catalog_writer = pdf.catalog(catalog);
+    catalog_writer.pages(tree);
+    if let Some(outline) = outline {
+        catalog_writer
+            .outlines(outline)
+            .page_mode(PageMode::UseOutlines);
+    }
+    catalog_writer.finish();
     pdf.pages(tree)
         .kids(page_ids.iter().map(|&(page, _)| page))
         .count(page_ids.len() as i32);
+    let targets = targets(layout, links);
     for (page, &(page_id, content_id)) in layout.pages.iter().zip(&page_ids) {
         let mut writer = pdf.page(page_id);
         writer
             .parent(tree)
             .media_box(Rect::new(0.0, 0.0, page.width, page.height))
             .contents(content_id);
+        let annotations: Vec<(Ref, &Target, &crate::layout::LinkArea)> = page
+            .links
+            .iter()
+            .filter_map(|area| Some((targets.get(area.link)?.as_ref()?, area)))
+            .map(|(target, area)| (ids.next(), target, area))
+            .collect();
+        if !annotations.is_empty() {
+            writer.annotations(annotations.iter().map(|(id, ..)| *id));
+        }
         let mut resources = writer.resources();
         let mut font_dict = resources.fonts();
         for (name, id) in names.values() {
@@ -161,11 +187,190 @@ pub fn write(layout: &Layout, fonts: &Fonts, title: Option<&str>) -> Result<Vec<
         resources.finish();
         writer.finish();
         pdf.stream(content_id, &content(page, &names));
+        for (id, target, area) in annotations {
+            let mut annotation = pdf.annotation(id);
+            annotation
+                .subtype(AnnotationType::Link)
+                .rect(Rect::new(
+                    area.x,
+                    page.height - area.y - area.height,
+                    area.x + area.width,
+                    page.height - area.y,
+                ))
+                .border(0.0, 0.0, 0.0, None);
+            let mut action = annotation.action();
+            match *target {
+                Target::Uri(ref uri) => {
+                    action.action_type(ActionType::Uri).uri(Str(uri.as_bytes()));
+                }
+                Target::Page(index, y) => {
+                    if let Some(&(page_id, _)) = page_ids.get(index) {
+                        let top = layout.pages.get(index).map_or(0.0, |p| p.height - y);
+                        action
+                            .action_type(ActionType::GoTo)
+                            .destination()
+                            .page(page_id)
+                            .xyz(0.0, top, None);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(root) = outline {
+        write_outline(&mut pdf, &mut ids, root, layout, &page_ids);
     }
     if let Some(title) = title.filter(|t| !t.trim().is_empty()) {
         pdf.document_info(ids.next()).title(TextStr(title.trim()));
     }
     Ok(pdf.finish())
+}
+
+enum Target {
+    Uri(String),
+    /// Page index and top, from the top of the page.
+    Page(usize, f32),
+}
+
+/// Where each link goes, if it can be written: a web or mail address
+/// (other schemes, such as `file:` or `javascript:`, are left out), or an
+/// anchor that was laid out.
+fn targets(layout: &Layout, links: &[Link]) -> Vec<Option<Target>> {
+    // By name, then document order, so a search finds the first of equal names.
+    let mut anchors: Vec<(&str, usize, f32)> = layout
+        .anchors
+        .iter()
+        .map(|(name, page, y)| (name.as_str(), *page, *y))
+        .collect();
+    anchors.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then(a.2.total_cmp(&b.2)));
+    links
+        .iter()
+        .map(|link| match link {
+            Link::Uri(uri) => {
+                let scheme = uri.split_once(':')?.0.to_ascii_lowercase();
+                matches!(scheme.as_str(), "http" | "https" | "mailto")
+                    .then(|| Target::Uri(ascii_uri(uri)))
+            }
+            Link::Anchor(name) => {
+                let at = anchors.partition_point(|a| a.0 < name.as_str());
+                let &(found, page, y) = anchors.get(at)?;
+                (found == name).then_some(Target::Page(page, y))
+            }
+        })
+        .collect()
+}
+
+/// `uri` in 7-bit ASCII, as a URI action requires: other bytes, spaces and
+/// controls percent-encoded.
+fn ascii_uri(uri: &str) -> String {
+    let mut out = String::with_capacity(uri.len());
+    for &b in uri.as_bytes() {
+        if b <= b' ' || b >= 0x7F {
+            out.push('%');
+            for digit in [b >> 4, b & 15] {
+                let hex = char::from_digit(u32::from(digit), 16).unwrap_or('0');
+                out.push(hex.to_ascii_uppercase());
+            }
+        } else {
+            out.push(char::from(b));
+        }
+    }
+    out
+}
+
+/// Links of one outline entry to its relatives, by index.
+#[derive(Debug, Clone, Copy, Default)]
+struct Family {
+    parent: Option<usize>,
+    prev: Option<usize>,
+    next: Option<usize>,
+    first: Option<usize>,
+    last: Option<usize>,
+    descendants: usize,
+}
+
+/// The document outline: each heading under the nearest one above it
+/// with a lower level. Built in one pass over the headings.
+fn write_outline(
+    pdf: &mut Pdf,
+    ids: &mut Ids,
+    root: Ref,
+    layout: &Layout,
+    page_ids: &[(Ref, Ref)],
+) {
+    let items = &layout.outline;
+    let refs: Vec<Ref> = items.iter().map(|_| ids.next()).collect();
+    let mut family = vec![Family::default(); items.len()];
+    let (mut top_first, mut top_last) = (None, None);
+    let mut stack: Vec<usize> = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        while stack
+            .last()
+            .and_then(|&s| items.get(s))
+            .is_some_and(|top: &OutlineItem| top.level >= item.level)
+        {
+            stack.pop();
+        }
+        let parent = stack.last().copied();
+        let last = match parent.and_then(|p| family.get(p)) {
+            Some(p) => p.last,
+            None => top_last,
+        };
+        if let Some(entry) = family.get_mut(i) {
+            entry.parent = parent;
+            entry.prev = last;
+        }
+        if let Some(prev) = last.and_then(|l| family.get_mut(l)) {
+            prev.next = Some(i);
+        }
+        match parent.and_then(|p| family.get_mut(p)) {
+            Some(p) => {
+                p.first.get_or_insert(i);
+                p.last = Some(i);
+            }
+            None => {
+                top_first.get_or_insert(i);
+                top_last = Some(i);
+            }
+        }
+        for &ancestor in &stack {
+            if let Some(a) = family.get_mut(ancestor) {
+                a.descendants += 1;
+            }
+        }
+        stack.push(i);
+    }
+    let reference = |i: usize| refs.get(i).copied().unwrap_or(root);
+    let mut outline = pdf.outline(root);
+    if let (Some(first), Some(last)) = (top_first, top_last) {
+        outline.first(reference(first)).last(reference(last));
+    }
+    outline.count(i32::try_from(items.len()).unwrap_or(i32::MAX));
+    outline.finish();
+    for ((i, item), f) in items.iter().enumerate().zip(&family) {
+        let mut writer = pdf.outline_item(reference(i));
+        writer
+            .title(TextStr(&item.title))
+            .parent(f.parent.map_or(root, reference));
+        if let Some(prev) = f.prev {
+            writer.prev(reference(prev));
+        }
+        if let Some(next) = f.next {
+            writer.next(reference(next));
+        }
+        if let (Some(first), Some(last)) = (f.first, f.last) {
+            writer
+                .first(reference(first))
+                .last(reference(last))
+                .count(i32::try_from(f.descendants).unwrap_or(i32::MAX));
+        }
+        if let Some(&(page_id, _)) = page_ids.get(item.page) {
+            let top = layout
+                .pages
+                .get(item.page)
+                .map_or(0.0, |p| p.height - item.y);
+            writer.dest().page(page_id).xyz(0.0, top, None);
+        }
+    }
 }
 
 /// A page's content stream: backgrounds and lines first, then the text.

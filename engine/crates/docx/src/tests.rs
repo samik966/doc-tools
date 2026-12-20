@@ -8,7 +8,10 @@
 use super::*;
 use crate::zip::tests::zip;
 use std::path::PathBuf;
-use typeset::model::{Align, Block, Inline, LineSpacing, Paragraph, TabAlign};
+use typeset::model::{
+    Align, Block, Field, FieldKind, Inline, LineSpacing, Link, NumberFormat, Paragraph,
+    SectionStart, TabAlign,
+};
 
 const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006""#;
 
@@ -32,21 +35,48 @@ fn docx(body: &str) -> Vec<u8> {
 
 /// A .docx with extra styles and, if given, a numbering part.
 fn docx_with(body: &str, styles: &str, numbering: Option<&str>) -> Vec<u8> {
+    package(body, styles, numbering, "", &[])
+}
+
+/// A .docx with extra settings and extra parts of the main document,
+/// each `(relationship id, type, part name, root element)`; an empty type
+/// adds a file under `word/` that the main document doesn't refer to.
+fn package(
+    body: &str,
+    styles: &str,
+    numbering: Option<&str>,
+    settings: &str,
+    extra: &[(&str, &str, &str, &str)],
+) -> Vec<u8> {
     let document = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {W}><w:body>{body}</w:body></w:document>"#
     );
     let styles = format!("<w:styles {W}>{STYLES}{styles}</w:styles>");
     let numbering = numbering.map(|n| format!("<w:numbering {W}>{n}</w:numbering>"));
-    let settings = format!(r#"<w:settings {W}><w:defaultTabStop w:val="720"/></w:settings>"#);
+    let settings =
+        format!(r#"<w:settings {W}><w:defaultTabStop w:val="720"/>{settings}</w:settings>"#);
     let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
       <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
       <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>"#;
-    let doc_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+    let extra_rels: String = extra
+        .iter()
+        .filter(|(_, kind, ..)| !kind.is_empty())
+        .map(|(id, kind, name, _)| {
+            format!(r#"<Relationship Id="{id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}" Target="{name}"/>"#)
+        })
+        .collect();
+    let doc_rels = format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
       <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
       <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>
       <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="/word/settings.xml"/>
       <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com" TargetMode="External"/>
-      <Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>"#;
+      <Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>{extra_rels}</Relationships>"#
+    );
+    let roots: Vec<(String, String)> = extra
+        .iter()
+        .map(|(_, _, name, root)| (format!("word/{name}"), root.replace("{W}", W)))
+        .collect();
     let core = r#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Annual report</dc:title></cp:coreProperties>"#;
     let mut parts: Vec<(&str, &[u8])> = vec![
         ("[Content_Types].xml", b"<Types/>"),
@@ -60,6 +90,9 @@ fn docx_with(body: &str, styles: &str, numbering: Option<&str>) -> Vec<u8> {
     ];
     if let Some(n) = &numbering {
         parts.push(("word/numbering.xml", n.as_bytes()));
+    }
+    for (name, root) in &roots {
+        parts.push((name, root.as_bytes()));
     }
     zip(&parts)
 }
@@ -81,6 +114,7 @@ fn text(p: &Paragraph) -> String {
             Inline::Text(t, _) => t.as_str(),
             Inline::Tab(_) => "\t",
             Inline::LineBreak | Inline::PageBreak => "\n",
+            Inline::Field(..) => "#",
         })
         .collect()
 }
@@ -130,10 +164,10 @@ fn resolves_paragraphs_styles_and_page_setup() {
 fn shows_field_results_and_accepted_revisions_only() {
     let (doc, _) = read(&docx(
         r#"<w:p><w:r><w:t xml:space="preserve">Page </w:t></w:r>
-        <w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>
+        <w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGEREF _Toc1 \h </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>
         <w:r><w:t>3</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>
         <w:ins w:id="1"><w:r><w:t xml:space="preserve"> added</w:t></w:r></w:ins><w:del w:id="2"><w:r><w:delText> removed</w:delText></w:r></w:del>
-        <w:r><w:rPr><w:vanish/></w:rPr><w:t>hidden</w:t></w:r><w:fldSimple w:instr="NUMPAGES"><w:r><w:t xml:space="preserve"> of 9</w:t></w:r></w:fldSimple></w:p>"#,
+        <w:r><w:rPr><w:vanish/></w:rPr><w:t>hidden</w:t></w:r><w:fldSimple w:instr="TIME"><w:r><w:t xml:space="preserve"> of 9</w:t></w:r></w:fldSimple></w:p>"#,
     ))
     .unwrap();
     assert_eq!(text(paragraphs(&doc)[0]), "Page 3 added of 9");
@@ -226,7 +260,7 @@ fn splits_sections_and_reads_their_page_setup() {
         (wide.width, wide.height, wide.top, wide.left),
         (792.0, 612.0, 36.0, 54.0)
     );
-    assert!(doc.sections[1].new_page);
+    assert_eq!(doc.sections[1].start, SectionStart::NewPage);
 }
 
 #[test]
@@ -238,7 +272,7 @@ fn reports_what_it_leaves_out_or_substitutes() {
         <w:p><mc:AlternateContent><mc:Choice Requires="wps"><w:r><w:drawing/></w:r></mc:Choice><mc:Fallback><w:r><w:pict/></w:r></mc:Fallback></mc:AlternateContent></w:p>
         <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr></w:pPr><w:r><w:t>Item</w:t></w:r></w:p>
         <w:p><w:pPr><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr><w:r><w:t>Not an item</w:t></w:r></w:p>
-        <w:sectPr><w:headerReference w:type="default" r:id="rId8"/><w:footerReference w:type="default" r:id="rId9"/></w:sectPr>"#,
+        <w:sectPr/>"#,
     ))
     .unwrap();
     let texts: Vec<String> = paragraphs(&doc).into_iter().map(text).collect();
@@ -251,7 +285,7 @@ fn reports_what_it_leaves_out_or_substitutes() {
         (report.pictures, report.tables, report.footnotes),
         (2, 1, 1)
     );
-    assert_eq!((report.number_formats, report.headers_footers), (0, 2));
+    assert_eq!(report.number_formats, 0);
 }
 
 #[test]
@@ -549,4 +583,292 @@ fn list_labels_follow_word_rules() {
     // The style's indent wins over the level's when the style names the list.
     assert_eq!(texts[5], "\u{2022}\tStyled");
     assert_eq!(ps[5].style.indent_left, 18.0);
+}
+
+fn header(id: &str, text: &str) -> String {
+    format!(r#"<w:hdr {{W}}><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:hdr>"#).replace("{{W}}", id)
+}
+
+fn margin_text(blocks: &[Block]) -> String {
+    blocks
+        .iter()
+        .map(|Block::Paragraph(p)| text(p))
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+#[test]
+fn reads_headers_and_footers_with_word_inheritance() {
+    let default = header("{W}", "Default");
+    let first = header("{W}", "First");
+    let even = header("{W}", "Even");
+    let footer = r#"<w:ftr {W}><w:p><w:r><w:t>Foot</w:t></w:r></w:p></w:ftr>"#;
+    let body = r#"<w:p><w:pPr><w:sectPr>
+          <w:headerReference w:type="default" r:id="rH1"/><w:headerReference w:type="first" r:id="rH2"/>
+          <w:headerReference w:type="even" r:id="rH3"/><w:footerReference w:type="default" r:id="rF1"/>
+          <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="360" w:footer="540"/><w:titlePg/>
+        </w:sectPr></w:pPr><w:r><w:t>One</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Two</w:t></w:r></w:p><w:sectPr><w:type w:val="oddPage"/></w:sectPr>"#;
+    let file = package(
+        body,
+        "",
+        None,
+        "<w:evenAndOddHeaders/>",
+        &[
+            ("rH1", "header", "header1.xml", &default),
+            ("rH2", "header", "header2.xml", &first),
+            ("rH3", "header", "header3.xml", &even),
+            ("rF1", "footer", "footer1.xml", footer),
+        ],
+    );
+    let (doc, _) = read(&file).unwrap();
+    let [one, two] = &doc.sections[..] else {
+        panic!("two sections");
+    };
+    assert_eq!(margin_text(&one.headers.default), "Default");
+    assert_eq!(margin_text(one.headers.first.as_deref().unwrap()), "First");
+    assert_eq!(margin_text(one.headers.even.as_deref().unwrap()), "Even");
+    assert_eq!(margin_text(&one.footers.default), "Foot");
+    assert_eq!((one.page.header, one.page.footer), (18.0, 27.0));
+    // The second section references nothing: it inherits, and has no title page.
+    assert_eq!(margin_text(&two.headers.default), "Default");
+    assert_eq!(two.headers.first, None);
+    assert_eq!(margin_text(two.headers.even.as_deref().unwrap()), "Even");
+    assert_eq!(margin_text(&two.footers.default), "Foot");
+    assert_eq!(two.start, SectionStart::OddPage);
+}
+
+#[test]
+fn reads_page_fields_and_numbering() {
+    let (doc, _) = read(&docx(
+        r#"<w:p><w:r><w:t xml:space="preserve">Page </w:t></w:r>
+        <w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE \* roman </w:instrText></w:r>
+        <w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>iv</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>
+        <w:r><w:t xml:space="preserve"> of </w:t></w:r><w:fldSimple w:instr=" NUMPAGES "><w:r><w:t>9</w:t></w:r></w:fldSimple>
+        <w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>DATE</w:instrText></w:r>
+        <w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>today</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
+        <w:sectPr><w:pgNumType w:start="3" w:fmt="upperLetter"/><w:type w:val="continuous"/></w:sectPr>"#,
+    ))
+    .unwrap();
+    let p = paragraphs(&doc)[0];
+    assert_eq!(text(p), "Page # of #today");
+    let fields: Vec<&Field> = p
+        .inlines
+        .iter()
+        .filter_map(|i| match i {
+            Inline::Field(f, _) => Some(f),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            &Field {
+                kind: FieldKind::Page,
+                format: Some(NumberFormat::LowerRoman)
+            },
+            &Field {
+                kind: FieldKind::Pages,
+                format: None
+            }
+        ]
+    );
+    let section = &doc.sections[0];
+    assert_eq!(section.numbering.start, Some(3));
+    assert_eq!(section.numbering.format, NumberFormat::UpperLetter);
+    assert_eq!(section.start, SectionStart::Continuous);
+}
+
+#[test]
+fn reads_hyperlinks_bookmarks_and_outline_levels() {
+    let (doc, _) = read(&docx(
+        r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:outlineLvl w:val="0"/></w:pPr><w:bookmarkStart w:id="0" w:name="_Toc1"/><w:bookmarkStart w:id="1" w:name="_GoBack"/><w:r><w:t>Intro</w:t></w:r></w:p>
+        <w:p><w:hyperlink r:id="rId4"><w:r><w:t>site</w:t></w:r></w:hyperlink><w:r><w:t xml:space="preserve"> </w:t></w:r>
+        <w:hyperlink w:anchor="_Toc1"><w:r><w:t>back</w:t></w:r></w:hyperlink>
+        <w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> HYPERLINK "mailto:a@example.com" </w:instrText></w:r>
+        <w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>mail</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>
+        <w:r><w:t>plain</w:t></w:r></w:p>"#,
+    ))
+    .unwrap();
+    assert_eq!(
+        doc.links,
+        [
+            Link::Uri("https://example.com".to_string()),
+            Link::Anchor("_Toc1".to_string()),
+            Link::Uri("mailto:a@example.com".to_string())
+        ]
+    );
+    let ps = paragraphs(&doc);
+    assert_eq!(ps[0].outline, Some(0));
+    assert_eq!(ps[0].anchors, ["_Toc1"]);
+    assert_eq!(ps[1].outline, None);
+    let links: Vec<(&str, Option<usize>)> = ps[1]
+        .inlines
+        .iter()
+        .filter_map(|i| match i {
+            Inline::Text(t, s) => Some((t.as_str(), s.link)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        links,
+        [
+            ("site", Some(0)),
+            (" ", None),
+            ("back", Some(1)),
+            ("mail", Some(2)),
+            ("plain", None)
+        ]
+    );
+}
+
+/// Headers and footers as LibreOffice writes them: a title page with its own
+/// header and none in the footer, even and odd headers, `PAGE of NUMPAGES`
+/// footers, a contents list linking to bookmarked headings, web and mail
+/// links, and an appendix that starts on an odd page and restarts numbering
+/// in roman. LibreOffice renders it in 5 pages with the same headers.
+#[test]
+fn lays_out_headers_footers_and_links() {
+    let data = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../tests/fixtures/headers.docx"
+    ))
+    .unwrap();
+    let (_, out, report) = convert(&data);
+    assert_eq!((out.pages, out.missing_glyphs), (5, 0));
+    assert_eq!(report, Report::default());
+    tool("qpdf", &["--check"], &out.pdf);
+    let pdf = String::from_utf8_lossy(&out.pdf);
+    // Four contents entries, tab leader included, and two external links.
+    assert_eq!(pdf.matches("/Subtype /Link").count(), 6);
+    assert!(pdf.contains("/UseOutlines"));
+    let Some(text) = tool("pdftotext", &["-layout"], &out.pdf) else {
+        return;
+    };
+    let pages: Vec<&str> = text.split('\u{c}').collect();
+    let header = |p: usize| pages[p].lines().next().unwrap_or("").trim();
+    let footer = |p: usize| {
+        pages[p]
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("")
+            .trim()
+    };
+    assert_eq!(header(0), "Title page");
+    assert!(!footer(0).starts_with("Page"), "{}", footer(0));
+    assert_eq!(header(1), "Synthetic report, even page");
+    assert_eq!(footer(1), "Page 2 of 5");
+    assert_eq!(header(2), "Synthetic report");
+    // The appendix inherits the header and numbers its pages i, ii, …
+    assert_eq!(header(4), "Synthetic report");
+    assert_eq!(footer(4), "Page i of 5");
+}
+
+/// The `Field`s and the text of the first paragraph of a body.
+fn fields_and_text(body: &str) -> (Vec<Field>, String, Document) {
+    let (doc, _) = read(&docx(body)).unwrap();
+    let p = paragraphs(&doc)[0].clone();
+    let fields = p
+        .inlines
+        .iter()
+        .filter_map(|i| match i {
+            Inline::Field(f, _) => Some(*f),
+            _ => None,
+        })
+        .collect();
+    (fields, text(&p), doc)
+}
+
+#[test]
+fn a_field_inside_another_fields_instructions_is_not_shown() {
+    let begin = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#;
+    let separate = r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r>"#;
+    let end = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    let (fields, text, _) = fields_and_text(&format!(
+        r#"<w:p>{begin}<w:r><w:instrText xml:space="preserve"> IF </w:instrText></w:r>
+        {begin}<w:r><w:instrText> PAGE </w:instrText></w:r>{separate}<w:r><w:t>1</w:t></w:r>{end}
+        <w:fldSimple w:instr="NUMPAGES"><w:r><w:t>3</w:t></w:r></w:fldSimple>
+        <w:r><w:instrText xml:space="preserve"> = 1 "first" "other" </w:instrText></w:r>{separate}<w:r><w:t>other</w:t></w:r>{end}</w:p>"#
+    ));
+    assert_eq!((fields, text.as_str()), (vec![], "other"));
+}
+
+#[test]
+fn reads_hyperlink_switches_and_fragments() {
+    let field = |instr: &str| {
+        format!(
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve">{instr}</w:instrText></w:r>
+            <w:r><w:fldChar w:fldCharType="separate"/><w:t>x</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/><w:t>y</w:t></w:r>"#
+        )
+    };
+    let (_, text, doc) = fields_and_text(&format!(
+        r#"<w:p>{}{}<w:hyperlink r:id="rId4" w:anchor="part"><w:r><w:t>z</w:t></w:r></w:hyperlink></w:p>"#,
+        field(r#" HYPERLINK \l "ch2" \o "Go to chapter two" "#),
+        field(r#" HYPERLINK "https://example.com/a b" \l "frag" \t "_blank" "#),
+    ));
+    assert_eq!(text, "xyxyz");
+    assert_eq!(
+        doc.links,
+        [
+            Link::Anchor("ch2".into()),
+            Link::Uri("https://example.com/a b#frag".into()),
+            Link::Uri("https://example.com#part".into())
+        ]
+    );
+    // A link ends with its field, even inside a run.
+    let links: Vec<Option<usize>> = paragraphs(&doc)[0]
+        .inlines
+        .iter()
+        .filter_map(|i| match i {
+            Inline::Text(_, s) => Some(s.link),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(links, [Some(0), None, Some(1), None, Some(2)]);
+}
+
+#[test]
+fn keeps_damaged_files_converting_and_bounds_page_numbers() {
+    let file = package(
+        r#"<w:p><w:r><w:t>Body</w:t></w:r></w:p><w:sectPr><w:headerReference w:type="default" r:id="rH1"/>
+        <w:pgMar w:top="-2000" w:bottom="1440" w:left="1440" w:right="1440"/><w:pgNumType w:start="4294967295" w:fmt="upperLetter"/></w:sectPr>"#,
+        "",
+        None,
+        "",
+        &[("rH1", "header", "header1.xml", "<w:hdr {W}><w:p>")],
+    );
+    let (doc, _) = read(&file).unwrap();
+    let section = &doc.sections[0];
+    assert!(section.headers.default.is_empty());
+    assert_eq!(section.numbering.start, Some(32767));
+    assert!(section.page.top_fixed && !section.page.bottom_fixed);
+    assert_eq!(section.page.top, 100.0);
+}
+
+#[test]
+fn reads_hyperlinks_in_headers_through_their_own_relationships() {
+    let header = r#"<w:hdr {W}><w:p><w:hyperlink r:id="rId1"><w:r><w:t>Home</w:t></w:r></w:hyperlink></w:p></w:hdr>"#;
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.org/" TargetMode="External"/></Relationships>"#;
+    let file = package(
+        r#"<w:p><w:hyperlink r:id="rId4"><w:r><w:t>Body</w:t></w:r></w:hyperlink></w:p><w:sectPr><w:headerReference w:type="default" r:id="rH1"/></w:sectPr>"#,
+        "",
+        None,
+        "",
+        &[
+            ("rH1", "header", "header1.xml", header),
+            ("", "", "_rels/header1.xml.rels", rels),
+        ],
+    );
+    let (doc, _) = read(&file).unwrap();
+    assert_eq!(
+        doc.links,
+        [
+            Link::Uri("https://example.com".into()),
+            Link::Uri("https://example.org/".into())
+        ]
+    );
+    let Block::Paragraph(p) = &doc.sections[0].headers.default[0];
+    assert!(matches!(&p.inlines[0], Inline::Text(t, s) if t == "Home" && s.link == Some(1)));
 }
