@@ -5,5 +5,6 @@ export const manifest: ToolManifest = {
   title: 'Organize Pages',
   summary: 'See every page, then drag to reorder, turn or remove pages, and save a new PDF.',
   category: 'organize',
+  accepts: { kind: 'pdf', multiple: false },
   load: () => import('./Tool'),
 };
