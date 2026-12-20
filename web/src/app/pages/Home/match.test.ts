@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ToolManifest } from '@/features/registry';
-import { kindOf, matchTools } from './match';
+import { hasUnsupported, kindOf, matchTools } from './match';
 
 const tool = (id: string, accepts: ToolManifest['accepts']): ToolManifest => ({
   id,
@@ -32,13 +32,21 @@ describe('kindOf', () => {
   });
 });
 
+describe('hasUnsupported', () => {
+  it('flags files that are neither PDFs nor images', () => {
+    expect(hasUnsupported([pdf, png])).toBe(false);
+    expect(hasUnsupported([pdf, new File([''], 'report.docx')])).toBe(true);
+  });
+});
+
 describe('matchTools', () => {
   it('offers single-file tools only for one file', () => {
     expect(ids(matchTools(tools, 'pdf', 1))).toEqual(['merge', 'split', 'unlock']);
     expect(ids(matchTools(tools, 'pdf', 3))).toEqual(['merge']);
     expect(ids(matchTools(tools, 'image', 2))).toEqual(['convert']);
   });
-  it('puts tools that open locked files first', () => {
-    expect(ids(matchTools(tools, 'pdf', 1, true))).toEqual(['unlock', 'merge', 'split']);
+  it('offers only Unlock for a password and lists it first for limits', () => {
+    expect(ids(matchTools(tools, 'pdf', 1, 'password'))).toEqual(['unlock']);
+    expect(ids(matchTools(tools, 'pdf', 1, 'restricted'))).toEqual(['unlock', 'merge', 'split']);
   });
 });

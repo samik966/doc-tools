@@ -11,19 +11,25 @@ export function kindOf(files: readonly File[]): Kind | undefined {
   return undefined;
 }
 
+/** Whether any file is neither a PDF nor an image. */
+export const hasUnsupported = (files: readonly File[]) =>
+  files.some((f) => !isPdf(f) && !isImage(f));
+
 /**
- * Tools that take these files, in list order. A locked PDF (password or
- * permission limits) puts the tools that open locked files first.
+ * Tools that take these files, in list order. A password-protected PDF gets
+ * only the tools that open it (Unlock); one with permission limits lists them first.
  */
 export function matchTools(
   tools: readonly ToolManifest[],
   kind: Kind,
   count: number,
-  locked = false,
+  protection?: 'password' | 'restricted',
 ): ToolManifest[] {
   const fit = tools.filter(
     ({ accepts }) => accepts.kind === kind && (accepts.multiple || count === 1),
   );
-  if (!locked) return fit;
-  return [...fit.filter((t) => t.accepts.locked), ...fit.filter((t) => !t.accepts.locked)];
+  const opens = fit.filter((t) => t.accepts.locked);
+  if (protection === 'password') return opens;
+  if (protection === 'restricted') return [...opens, ...fit.filter((t) => !t.accepts.locked)];
+  return fit;
 }

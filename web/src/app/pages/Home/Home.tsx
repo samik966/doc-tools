@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useWindowDrop } from '@/app/hooks/useWindowDrop';
 import { FilePicker } from '@/components/FilePicker';
 import { categories, tools } from '@/features/registry';
+import { takeHandoff } from '@/platform/handoff';
 import styles from './Home.module.css';
 import { Matches } from './Matches';
 import paper400 from './paper-400.webp';
@@ -20,6 +21,10 @@ export function Home() {
     setPickId((n) => n + 1);
   };
   const dragging = useWindowDrop(pick);
+  // Files parked for a tool that never opened (its chunk failed, or the user came back) are dropped.
+  useEffect(() => {
+    takeHandoff();
+  }, []);
 
   return (
     <main className={styles.home}>
@@ -45,7 +50,7 @@ export function Home() {
         </div>
         <picture className={styles.art}>
           <source media="(min-width: 900px)" srcSet={`${paper400} 1x, ${paper800} 2x`} />
-          <img src={BLANK} alt="" width={400} height={515} decoding="async" />
+          <img src={BLANK} alt="" width={400} height={515} fetchPriority="high" />
         </picture>
       </section>
 

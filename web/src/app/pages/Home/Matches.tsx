@@ -7,7 +7,7 @@ import { useJob } from '@/hooks/useJob';
 import { formatBytes } from '@/platform/files';
 import { handOff } from '@/platform/handoff';
 import styles from './Home.module.css';
-import { kindOf, matchTools } from './match';
+import { hasUnsupported, kindOf, matchTools } from './match';
 import { ToolList } from './ToolList';
 
 interface Props {
@@ -31,9 +31,13 @@ export function Matches({ files, onClear }: Props) {
     });
   }, [kind, single, run]);
 
-  const protection = check.state.status === 'done' ? check.state.result : undefined;
-  const locked = protection === 'password' || protection === 'restricted';
-  const list = kind ? matchTools(tools, kind, files.length, locked) : [];
+  const { state } = check;
+  const result = state.status === 'done' ? state.result : undefined;
+  const protection = result === 'password' || result === 'restricted' ? result : undefined;
+  // Offer nothing until a single PDF is checked, or when it can't be opened at all.
+  const blocked =
+    state.status === 'running' || state.status === 'error' || result === 'unsupported';
+  const list = kind && !blocked ? matchTools(tools, kind, files.length, protection) : [];
   const total = files.reduce((sum, f) => sum + f.size, 0);
 
   return (
@@ -43,16 +47,22 @@ export function Matches({ files, onClear }: Props) {
       </p>
       {kind === undefined && (
         <Status tone="error">
-          These files can't be used together. Choose PDFs or images, not both.
+          {hasUnsupported(files)
+            ? 'Only PDFs and images can be opened here.'
+            : "PDFs and images can't be used together. Choose one kind."}
         </Status>
       )}
-      {check.state.status === 'running' && <Status tone="working">Checking the PDF…</Status>}
+      {state.status === 'running' && <Status tone="working">Checking the PDF…</Status>}
+      {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
+      {result === 'unsupported' && (
+        <Status tone="error">This PDF uses an encryption method these tools can't open.</Status>
+      )}
       {protection === 'password' && (
         <Status tone="info">
           This PDF needs its password. Unlock it first to use other tools.
         </Status>
       )}
-      {list.length > 0 && check.state.status !== 'running' && (
+      {list.length > 0 && (
         <>
           <h2 className={styles.ask}>What do you want to do?</h2>
           <ToolList tools={list} onOpen={() => handOff(files)} />

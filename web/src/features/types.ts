@@ -7,7 +7,7 @@ export interface Accepts {
   kind: 'pdf' | 'image';
   /** Takes several files at once. */
   multiple: boolean;
-  /** Opens password-protected PDFs (other tools need them unlocked first). */
+  /** Opens password-protected PDFs; the home page offers only these tools for such a file. */
   locked?: true;
 }
 

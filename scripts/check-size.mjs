@@ -23,7 +23,7 @@ for (const [key, chunk] of Object.entries(manifest)) if (chunk.isEntry) visit(ke
 
 const rows = [];
 // woff2 and raster images are compressed already: count their bytes as served.
-const served = /\.(woff2|webp|avif|png|jpe?g)$/;
+const served = /\.(woff2|webp|avif|png|jpe?g|gif)$/;
 const size = (file) => (served.test(file) ? statSync(join(dist, file)).size : gz(file));
 const check = (label, files, limit) => {
   const total = files.reduce((sum, f) => sum + size(f), 0);
@@ -51,7 +51,7 @@ for (const f of assets) {
   }
   else if (/\/worker-[^/]+\.js$/.test(f)) check(f, [f], budget.worker);
   else if (f.endsWith('.woff2')) check(f, [f], budget.font);
-  else if (/\.(webp|avif|png|jpe?g)$/.test(f)) check(f, [f], budget.image);
+  else if (/\.(webp|avif|png|jpe?g|gif|svg)$/.test(f)) check(f, [f], budget.image);
   else if (f.endsWith('.js') || f.endsWith('.css')) check(f, [f], budget.lazyChunk);
 }
 

@@ -28,8 +28,10 @@ export type {
   WatermarkOptions,
 };
 
+// Ended after a minute idle: wasm memory never shrinks, and one large file would hold it for the session.
 const client = createWorkerClient<PdfWorkerApi>(
   () => new Worker(new URL('./worker.ts', import.meta.url), { type: 'module', name: 'pdf-engine' }),
+  { idleMs: 60_000 },
 );
 
 /**

@@ -17,7 +17,10 @@ export function ToolList({
           <a
             className={styles.row}
             href={toolHref(tool.id)}
-            onClick={onOpen}
+            onClick={(e) => {
+              // A new tab or window starts without the files: hand them over only for a plain click.
+              if (e.button === 0 && !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)) onOpen?.();
+            }}
             onPointerEnter={() => void tool.load()}
             onFocus={() => void tool.load()}
           >

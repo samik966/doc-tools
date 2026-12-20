@@ -16,13 +16,13 @@ test('offers the tools for a picked PDF and opens one with the file loaded', asy
   await expect(page.getByText('Turns 1 of 2 pages.')).toBeVisible();
 });
 
-test('puts Unlock first for a password-protected PDF', async ({ page }) => {
+test('offers only Unlock for a password-protected PDF', async ({ page }) => {
   await page.goto('./');
   await page.locator('input[type=file]').setInputFiles(fixture('encrypted-user.pdf'));
 
   await expect(page.getByText('This PDF needs its password.')).toBeVisible();
   const offered = page.getByRole('heading', { name: 'What do you want to do?' }).locator('..');
-  await expect(offered.getByRole('link').first()).toContainText('Unlock PDF');
+  await expect(offered.getByRole('link')).toHaveText([/Unlock PDF/]);
 });
 
 test('offers only multi-file tools for several images', async ({ page }) => {
@@ -33,4 +33,14 @@ test('offers only multi-file tools for several images', async ({ page }) => {
   await expect(offered.getByRole('link')).toHaveText([/Convert Images/, /Images to PDF/]);
   await offered.getByRole('link', { name: /Images to PDF/ }).click();
   await expect(page.getByText('gray.jpg')).toBeVisible();
+});
+
+test('explains a file type it cannot open', async ({ page }) => {
+  await page.goto('./');
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'notes.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('hello'),
+  });
+  await expect(page.getByRole('alert')).toHaveText('Only PDFs and images can be opened here.');
 });
