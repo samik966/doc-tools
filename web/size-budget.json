@@ -5,6 +5,7 @@
   "lazyChunk": 20000,
   "worker": 10000,
   "font": 36000,
+  "image": 45000,
   "wasm": {
     "pdf": 168000,
     "render": 1330000

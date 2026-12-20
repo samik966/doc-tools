@@ -1,5 +1,5 @@
-// Fails when a built file exceeds its budget (web/size-budget.json): gzip bytes, or served bytes for woff2.
-// Initial = what the home page downloads; lazy = tool chunks; plus workers, wasm and fonts.
+// Fails when a built file exceeds its budget (web/size-budget.json): gzip bytes, or served bytes for fonts and images.
+// Initial = what the home page downloads; lazy = tool chunks; plus workers, wasm, fonts and images.
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -22,8 +22,9 @@ const visit = (key) => {
 for (const [key, chunk] of Object.entries(manifest)) if (chunk.isEntry) visit(key);
 
 const rows = [];
-// woff2 is already Brotli-compressed: count its bytes as served.
-const size = (file) => (file.endsWith('.woff2') ? statSync(join(dist, file)).size : gz(file));
+// woff2 and raster images are compressed already: count their bytes as served.
+const served = /\.(woff2|webp|avif|png|jpe?g)$/;
+const size = (file) => (served.test(file) ? statSync(join(dist, file)).size : gz(file));
 const check = (label, files, limit) => {
   const total = files.reduce((sum, f) => sum + size(f), 0);
   rows.push({ label, size: total, limit, ok: total <= limit });
@@ -50,6 +51,7 @@ for (const f of assets) {
   }
   else if (/\/worker-[^/]+\.js$/.test(f)) check(f, [f], budget.worker);
   else if (f.endsWith('.woff2')) check(f, [f], budget.font);
+  else if (/\.(webp|avif|png|jpe?g)$/.test(f)) check(f, [f], budget.image);
   else if (f.endsWith('.js') || f.endsWith('.css')) check(f, [f], budget.lazyChunk);
 }
 

@@ -60,7 +60,7 @@ app ──► features ──► engines ──► platform
 
 | Layer | May import | Must not import |
 |---|---|---|
-| `app/` | `features/registry`, `components`, `hooks`, `platform` | a specific feature's internals, `engines` |
+| `app/` | `features/registry`, `components`, `hooks`, `engines/*/client`, `platform` | a specific feature's internals, engine internals |
 | `features/<x>/` | `components`, `hooks`, `engines/*/client`, `platform`, its own files | other features, `app` |
 | `engines/<x>/` | `platform`, its own files | `features`, `components`, `hooks`, `app`, other engines |
 | `components/` | `platform`, other `components` | `hooks`, `features`, `engines`, `app` |
@@ -84,9 +84,12 @@ export const manifest: ToolManifest = {
   title: 'Merge PDF',
   summary: 'Combine several PDFs into one, in the order you choose.',
   category: 'organize',
+  accepts: { kind: 'pdf', multiple: true },  // offered on the home page for these files
   load: () => import('./Tool'),    // own chunk, loaded on demand
 };
 ```
+
+The home page takes files first. It offers the tools whose `accepts` matches them; for a single PDF it asks the PDF engine whether the file is protected (a password or permission limits), and lists tools with `accepts.locked` (Unlock) first. Choosing a tool parks the files in `platform/handoff.ts`, and the tool takes them on mount through `useHandoff` (built into `useSingleFile`), so it opens with the files loaded.
 
 - **Add a tool:** create `features/<id>/` with a manifest and a component. If it needs new engine work, add a module in `engine/crates/<domain>/` and one export in `engine/wasm/<engine>/`.
 - **Remove a tool:** delete its feature folder, plus its engine module and export if nothing else uses them. Nothing else changes.

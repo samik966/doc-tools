@@ -1,0 +1,36 @@
+import { expect, fixture, test } from './fixtures';
+
+test('offers the tools for a picked PDF and opens one with the file loaded', async ({ page }) => {
+  await page.goto('./');
+  await page.locator('input[type=file]').setInputFiles(fixture('text-2p.pdf'));
+
+  const offered = page.getByRole('heading', { name: 'What do you want to do?' }).locator('..');
+  await expect(offered.getByRole('link', { name: /Rotate PDF/ })).toBeVisible();
+  await expect(offered.getByRole('link', { name: /Images to PDF/ })).toHaveCount(0);
+
+  await offered.getByRole('link', { name: /Rotate PDF/ }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Rotate PDF');
+  await expect(page.getByText('text-2p.pdf')).toBeVisible();
+  await page.getByRole('radio', { name: 'Some pages' }).check();
+  await page.getByLabel('Pages to turn').fill('2');
+  await expect(page.getByText('Turns 1 of 2 pages.')).toBeVisible();
+});
+
+test('puts Unlock first for a password-protected PDF', async ({ page }) => {
+  await page.goto('./');
+  await page.locator('input[type=file]').setInputFiles(fixture('encrypted-user.pdf'));
+
+  await expect(page.getByText('This PDF needs its password.')).toBeVisible();
+  const offered = page.getByRole('heading', { name: 'What do you want to do?' }).locator('..');
+  await expect(offered.getByRole('link').first()).toContainText('Unlock PDF');
+});
+
+test('offers only multi-file tools for several images', async ({ page }) => {
+  await page.goto('./');
+  await page.locator('input[type=file]').setInputFiles([fixture('rgb.png'), fixture('gray.jpg')]);
+
+  const offered = page.getByRole('heading', { name: 'What do you want to do?' }).locator('..');
+  await expect(offered.getByRole('link')).toHaveText([/Convert Images/, /Images to PDF/]);
+  await offered.getByRole('link', { name: /Images to PDF/ }).click();
+  await expect(page.getByText('gray.jpg')).toBeVisible();
+});

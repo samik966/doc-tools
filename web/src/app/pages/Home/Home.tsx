@@ -1,47 +1,104 @@
-import { toolHref } from '@/app/routes';
+import { useState } from 'react';
+import { useWindowDrop } from '@/app/hooks/useWindowDrop';
+import { FilePicker } from '@/components/FilePicker';
 import { categories, tools } from '@/features/registry';
 import styles from './Home.module.css';
+import { Matches } from './Matches';
+import paper400 from './paper-400.webp';
+import paper800 from './paper-800.webp';
+import { ToolList } from './ToolList';
+
+/** One transparent pixel: phones skip the picture and download nothing for it. */
+const BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
 
 export function Home() {
+  const [picked, setPicked] = useState<File[]>([]);
+  // A new pick remounts Matches, so nothing from the previous files carries over.
+  const [pickId, setPickId] = useState(0);
+  const pick = (files: File[]) => {
+    setPicked(files);
+    setPickId((n) => n + 1);
+  };
+  const dragging = useWindowDrop(pick);
+
   return (
     <main className={styles.home}>
-      <div className={styles.intro}>
-        <h1 className={styles.headline}>PDF and image tools</h1>
-        <p className={styles.lead}>
-          Everything runs in this browser. Files are processed on your device and never uploaded.
-        </p>
-      </div>
-      {categories.map((category) => {
-        const list = tools.filter((tool) => tool.category === category.id);
-        if (list.length === 0) return null;
-        return (
-          <section
-            key={category.id}
-            className={styles.group}
-            aria-labelledby={`cat-${category.id}`}
-          >
-            <h2 id={`cat-${category.id}`} className={styles.heading}>
-              {category.label}
-            </h2>
-            <ul className={styles.list}>
-              {list.map((tool) => (
-                <li key={tool.id} className={styles.item}>
-                  <a
-                    className={styles.row}
-                    href={toolHref(tool.id)}
-                    // Prefetch the tool's chunk on intent, so opening it is instant.
-                    onPointerEnter={() => void tool.load()}
-                    onFocus={() => void tool.load()}
-                  >
-                    <span className={styles.title}>{tool.title}</span>
-                    <span className={styles.summary}>{tool.summary}</span>
-                  </a>
-                </li>
-              ))}
-            </ul>
-          </section>
-        );
-      })}
+      <section className={styles.hero} aria-labelledby="home-title">
+        <div className={styles.start}>
+          <h1 id="home-title" className={styles.headline}>
+            PDF and image tools that never upload your files
+          </h1>
+          <p className={styles.lead}>
+            Merge, split, convert, compress, unlock and protect, all inside this browser.
+          </p>
+          {picked.length > 0 ? (
+            <Matches key={pickId} files={picked} onClear={() => setPicked([])} />
+          ) : (
+            <FilePicker
+              accept=".pdf,application/pdf,image/*"
+              multiple
+              label="Choose files"
+              hint="PDFs or images"
+              onFiles={pick}
+            />
+          )}
+        </div>
+        <picture className={styles.art}>
+          <source media="(min-width: 900px)" srcSet={`${paper400} 1x, ${paper800} 2x`} />
+          <img src={BLANK} alt="" width={400} height={515} decoding="async" />
+        </picture>
+      </section>
+
+      <section className={styles.section} aria-labelledby="all-tools">
+        <h2 id="all-tools" className={styles.title}>
+          All tools
+        </h2>
+        {categories.map((category) => {
+          const list = tools.filter((tool) => tool.category === category.id);
+          if (list.length === 0) return null;
+          return (
+            <div key={category.id} className={styles.group}>
+              <h3 className={styles.heading}>{category.label}</h3>
+              <ToolList tools={list} />
+            </div>
+          );
+        })}
+      </section>
+
+      <section className={styles.section} aria-labelledby="privacy">
+        <h2 id="privacy" className={styles.title}>
+          How your files stay private
+        </h2>
+        <dl className={styles.facts}>
+          <div>
+            <dt>Processed on this device</dt>
+            <dd>
+              The tools are compiled to WebAssembly and run in this browser tab. Files are read into
+              memory and saved back as downloads; nothing is sent to a server.
+            </dd>
+          </div>
+          <div>
+            <dt>Text stays text</dt>
+            <dd>
+              Merging, splitting, numbering or protecting a PDF keeps its text selectable and
+              searchable. Pages become images only when you ask for images.
+            </dd>
+          </div>
+          <div>
+            <dt>Open source, no account</dt>
+            <dd>
+              The code is public on <a href="https://github.com/samik966/doc-tools">GitHub</a>.
+              There are no accounts, limits or tracking.
+            </dd>
+          </div>
+        </dl>
+      </section>
+
+      {dragging && (
+        <div className={styles.dropping} aria-hidden="true">
+          Drop to open
+        </div>
+      )}
     </main>
   );
 }

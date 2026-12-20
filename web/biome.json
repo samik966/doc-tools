@@ -39,8 +39,8 @@
                     "message": "The app shell reaches tools only through @/features/registry."
                   },
                   {
-                    "group": ["@/engines/**"],
-                    "message": "The app shell doesn't use engines; tools do."
+                    "group": ["@/engines/**", "!@/engines/*/client"],
+                    "message": "The app shell may use an engine's client (to inspect a picked file), not its internals."
                   },
                   {
                     "group": ["@/components/*/**", "@/hooks/*/**"],
