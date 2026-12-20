@@ -26,6 +26,9 @@ Every dependency, runtime or dev, is listed here with the alternatives that were
 | `miniz_oxide` | 0.8.9, `default-features=false, features=["with-alloc"]` | Inflate inside WASM: hayro-syntax decodes with it, and lossless compression inflates Flate streams strictly, with a size limit | Same version hayro-syntax already links; the direct use adds under 2 KB gz | hayro-syntax's decoder (lenient: returns partial data for damaged streams, no output limit), native `DecompressionStream` (async, JS-side only) | No new crate in the tree. Deflate is done by the browser's `CompressionStream('deflate')` in the worker (images → PDF, lossless compression), so the engine needs no deflate of its own: see ADR 0004. |
 | `hayro` | 0.10.0, `default-features=false, features=["embed-fonts"]` | Render pages to pixels (render engine only), with its interpreter, vello_cpu rasteriser, font and image decoders (JPEG, JPEG 2000, JBIG2, CCITT) | **1.31 MB gz**, a separate wasm loaded only by tools that render | pdf.js 6.5 (514 KB gz, decoders on demand, but slower and paints on the main thread), PDFium compiled to wasm (larger, C++ toolchain), own renderer | Same parser as the PDF engine, 2–5× faster than pdf.js per page with equal accuracy, everything stays in the worker: see ADR 0005. All crates MIT/Apache-2.0 (some also Zlib or Unicode-3.0); the embedded Foxit fonts are BSD-3-Clause, credited in `web/public/third-party-notices.txt`. |
 | `aes`, `cbc`, `sha2` | 0.9.4, 0.2.1 (`alloc`, `block-padding`), 0.11.3; `default-features=false` | Write AES-256 encryption (revision 6): AES-256-CBC for strings and streams, the algorithm 2.B password hash, key wrapping | **+11.8 KB gz** on the PDF engine, including the handler (compact software backends) | WebCrypto (async only, so a two-phase engine protocol that rewrites every object; no unpadded CBC or ECB), own AES and SHA-2 (smaller, but new constant-time crypto to maintain) | Synchronous inside the importer, constant-time on wasm, widely used. MIT OR Apache-2.0, transitive crates from the same project: see ADR 0007. |
+| `quick-xml` | 0.42.0, `default-features=false` | Read the XML parts of a `.docx` (docx engine), with namespace resolution | **19.9 KB gz** alone (spike, below) | `roxmltree` (25.9 KB, DOM only), `xmlparser` (17.7 KB, tokens only: entities and namespaces by hand), own parser | Streaming reader with namespaces and entity handling, smallest complete option, widely used. MIT: see ADR 0009. |
+| `unicode-linebreak` | 0.1.5, `default-features=false` | Line-break opportunities (UAX #14) for Word to PDF | **11.3 KB gz** (pair table) | Breaking at spaces and hyphens by hand (~1 KB, wrong around quotes, slashes, non-breaking spaces and CJK), ICU4X segmenter (larger data) | The Unicode algorithm with no dependencies. Apache-2.0. |
+| Carlito, Caladea, Liberation Sans/Serif/Mono (font files, not a package) | Debian `fonts-crosextra-carlito` 20230309, `fonts-crosextra-caladea` 20200211, `fonts-liberation` 2.1.5 | Embedded in PDFs by Word to PDF: metric-compatible with Calibri, Cambria, Arial, Times New Roman, Courier New | Fetched per document: Latin files 19–55 KB, Greek/Cyrillic/Vietnamese files 59–106 KB (WOFF, served size) | Full fonts (~261 KB gz per Carlito face), WOFF 2 (smaller, but the engine would need Brotli and a glyph transform decoder), system fonts (unreadable from a web page, differ per device) | Same advance widths as Word's fonts, so the same line and page breaks. SIL OFL 1.1; Carlito and Liberation cut files renamed as their Reserved Font Names require: see ADR 0009. |
 | Atkinson Hyperlegible Next (font files, not a package) | 5.3.1 build from Fontsource, variable `wght` 200–800, latin and latin-ext woff2 | Interface typeface | **34.0 KB** latin on first visit; latin-ext 19.1 KB only when needed | System font stack (0 KB, metrics vary by platform), Public Sans (26.8 KB), Hanken Grotesk (34.7 KB), Schibsted Grotesk (46.8 KB) | Distinct `Il1` and `0O` for file names and page ranges, one variable file for all weights, metric-matched fallback so nothing shifts. SIL OFL 1.1: see ADR 0008. |
 | `wasm-bindgen` | 0.2.130 | Rust ↔ JS glue | ~2–5 KB JS glue (measured: whole worker chunk 1.7 KB gz) | raw `extern "C"` ABI with a hand-written loader (smaller but untyped, error-prone for strings/errors) | Standard toolchain, typed TS bindings, used across the ecosystem. |
 
@@ -49,6 +52,23 @@ Built as `cdylib` for `wasm32-unknown-unknown` with `opt-level="z"`, LTO, `codeg
 | `lopdf` load + merge + compress + save | 766 KB | 330 KB |
 | `hayro-syntax` + `pdf-writer` | 241 KB | 106 KB |
 
+### Spike: Word to PDF crate sizes (2026-12-20)
+
+Each variant alone in a `cdylib`, `opt-level="z"`, LTO, `wasm-opt -Oz`; baseline 5.3 KB gzip.
+
+| Variant | gzip -9 |
+|---|---:|
+| `rustybuzz` (shaping) | 218 KB |
+| `subsetter` default / no default features | 201 / 56 KB |
+| `ttf-parser` | 41 KB |
+| `roxmltree` | 25.9 KB |
+| `quick-xml` | 19.9 KB |
+| `xmlparser` | 17.7 KB |
+| own font reader + `glyf` subsetter | 14.9 KB |
+| `unicode-linebreak` | 11.3 KB |
+| chosen set: `pdf-writer`, `quick-xml`, `unicode-linebreak`, inflate, own font code | 69.7 KB |
+| shipped docx engine (with the reader and layout) | 114 KB |
+
 ## Build and dev only (never shipped)
 
 | Dependency | Version | Used for | Alternatives checked | Why this one |
@@ -64,3 +84,5 @@ Built as `cdylib` for `wasm32-unknown-unknown` with `opt-level="z"`, LTO, `codeg
 | `@types/node` | 22.20.8 | Types for Node-side files only (`e2e/`, configs) via `tsconfig.node.json` | none | Keeps browser code from seeing Node APIs while still type-checking tooling code. |
 | GitHub Actions: `actions/checkout@v7`, `actions/setup-node@v7`, `actions/cache@v6`, `actions/upload-pages-artifact@v5`, `actions/deploy-pages@v5`, `Swatinem/rust-cache@v2` | — | CI and Pages deploy | `dtolnay/rust-toolchain` (not needed: `engine/rust-toolchain.toml` makes the preinstalled rustup fetch the pinned toolchain) | Official actions plus the de-facto standard Rust cache; one third-party action in total. |
 | `qpdf` (CI only, apt) | system | Validate every PDF we write (`qpdf --check`) | — | Reference PDF validator. |
+| `poppler-utils` (CI only, apt) | system | `pdftotext` checks that Word to PDF output carries real, extractable text | `qpdf --qdf` plus own content-stream decoding | Standard extractor; tests skip the check where it isn't installed. |
+| `fontTools` (Python, run by hand) | 4.69.1 | `scripts/cut-fonts.py`: subset, rename and convert the bundled fonts to WOFF | `pyftsubset` CLI (same package, no renaming), own subsetter (already written in Rust, but no WOFF writer) | The reference font toolkit; output is committed, so CI never runs it. |

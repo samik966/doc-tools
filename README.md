@@ -19,14 +19,14 @@ Private PDF tools that run **entirely in your browser**. Files are processed on 
 | Image convert (to PNG, JPEG, WebP; metadata removed) | ✅ |
 | Unlock (remove a password or permission limits) | ✅ |
 | Protect (AES-256 password, permission limits) | ✅ |
-| Word → PDF (real text) | M4 |
+| Word → PDF (real text; text, styles and page setup so far) | 🚧 M4 |
 | PDF → Word (editable) | M5 |
 
 Roadmap: [`docs/ROADMAP.md`](docs/ROADMAP.md) · Structure: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · Design: [`docs/DESIGN.md`](docs/DESIGN.md) · Dependencies: [`docs/DEPENDENCIES.md`](docs/DEPENDENCIES.md) · Decisions: [`docs/adr/`](docs/adr)
 
 ## Develop
 
-Requirements: Rust (rustup; the toolchain is pinned in `engine/rust-toolchain.toml`), Node 22, `cargo install wasm-bindgen-cli --version 0.2.130 --locked`, and `qpdf` for engine tests.
+Requirements: Rust (rustup; the toolchain is pinned in `engine/rust-toolchain.toml`), Node 22, `cargo install wasm-bindgen-cli --version 0.2.130 --locked`, `qpdf` and `pdftotext` (poppler) for engine tests.
 
 ```bash
 cd web && npm ci && cd ..

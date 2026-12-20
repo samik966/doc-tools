@@ -1,0 +1,46 @@
+# 0009. Word to PDF: own layout engine with bundled metric-compatible fonts
+
+- Status: accepted
+- Date: 2026-12-20
+
+## Context
+Word to PDF has to lay a `.docx` out the way Word does, offline, with text that stays selectable and searchable. Browsers expose no Office renderer. Word's own layout isn't specified beyond ECMA-376's markup, so the target is "close to Word" on fonts, line breaks and page breaks, not pixel identity.
+
+Three parts are needed: an OOXML reader, a typesetter (measure, break lines, paginate) and a PDF writer that embeds fonts. The PDF writer exists already (`pdf-writer`).
+
+## Options
+
+Sizes are wasm, `opt-level="z"`, LTO, `wasm-opt -Oz`, gzip -9, each next to a 5.3 KB baseline.
+
+| Part | Candidate | gzip | Notes |
+|---|---|---:|---|
+| XML | `quick-xml` 0.42 | 19.9 KB | Streaming, namespace resolution, MIT |
+| | `roxmltree` | 25.9 KB | DOM only, needs the whole part in memory twice |
+| | `xmlparser` | 17.7 KB | Tokens only: entities and namespaces by hand |
+| Fonts | `rustybuzz` | 218 KB | Full shaping; not needed for Latin, Greek, Cyrillic without kerning |
+| | `subsetter` (default / no default features) | 201 / 56 KB | Subsets CFF too, which these fonts don't use |
+| | `ttf-parser` | 41 KB | Parsing only; subsetting still to write |
+| | Own reader + `glyf` subsetter | 14.9 KB | cmap 4/12, hmtx, hhea, OS/2, post; composite closure |
+| Line breaks | `unicode-linebreak` 0.1.5 | 11.3 KB | UAX #14 pair table |
+| | Hand-written spaces-and-hyphens | ~1 KB | Wrong for CJK, slashes, quotes, non-breaking spaces |
+
+The chosen set (pdf-writer, quick-xml, unicode-linebreak, miniz_oxide inflate, own font code) measured **69.7 KB** in the spike; the shipped engine with the docx reader is **114 KB** gzip.
+
+Fonts: Word documents name Calibri, Cambria, Arial, Times New Roman and Courier New far more than any others. Their metric-compatible open counterparts are Carlito, Caladea and Liberation Sans, Serif and Mono (OFL 1.1): same advance widths, so the same line and page breaks. Full Carlito is about 261 KB gzip per face, too much to fetch for every document.
+
+## Decision
+- **Own engine in two crates.** `typeset` holds the document model, font reader and subsetter, line breaking, pagination and the PDF writer; `docx` reads the package into that model. Each can be tested alone, and a later reader (another input format) reuses `typeset`.
+- **Style resolution in ECMA-376 order**: document defaults, paragraph style chain, character style chain, direct formatting. Toggle properties (bold, italic, caps) XOR along the style chain; direct formatting is absolute. Theme fonts are resolved through the theme part.
+- **Greedy line breaking**, as Word does, rather than Knuth–Plass: optimal breaking produces different breaks from Word's and moves page breaks. Justification stretches the spaces of every line except the last.
+- **No shaping.** Advance widths from `hmtx`, no kerning or ligatures. Word applies neither by default, so breaks match. Complex scripts (Arabic, Indic) are out of scope.
+- **Fonts cut at build time** by `scripts/cut-fonts.py` (fontTools, dev only) into WOFF 1.0: a Latin file per face (19–55 KB) and an `-ext` file adding Greek, Cyrillic and Vietnamese (59–106 KB). Hinting and layout tables are dropped. The worker fetches only the files a document uses, after the engine lists them, and caches them for its lifetime. WOFF 1.0 is zlib per table, which the engine inflates with the `miniz_oxide` it already links; WOFF 2 would need Brotli and a glyph transform decoder.
+- **Unknown fonts** map by the font table's family class (roman, swiss, modern) to Liberation Serif, Sans or Mono, and the tool reports the substitution. Aptos, Word's newer default, has no open metric-compatible counterpart and is replaced by Liberation Sans.
+- **Fonts embedded as CIDFontType2** subsets (Identity-H, `W` widths, `ToUnicode`), so text can be copied and searched.
+- **Streams are written uncompressed** and the feature passes the result through the PDF engine's `compress` (ADR 0004): engines stay independent and deflate stays in the browser.
+- **OFL naming.** Carlito and Liberation reserve their names; the cut files are Modified Versions, so they are renamed (DT Sans; DT Grotesk, DT Roman, DT Mono), and PDFs name the embedded subsets the same way.
+
+## Consequences
+- The docx engine is a separate wasm (114 KB gzip), loaded only by Word to PDF. Fonts are budgeted per file at served size (`documentFont`, 110 000 bytes).
+- A typical document fetches two to four Latin files, 100–200 KB, once per session.
+- Documents set in fonts outside the five families, Aptos included, keep their structure but break lines differently from Word.
+- Out of scope for M4: text wrapping around objects, text boxes, charts, equations, comments, columns, right-to-left and complex scripts, legacy `.doc`. Tracked changes are shown accepted. The first version also leaves lists, custom tab stops, keep-with-next, headers and footers, tables, pictures and footnotes to follow-up work; tables are shown as text and the rest is counted and reported.
