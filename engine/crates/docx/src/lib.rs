@@ -6,6 +6,7 @@
 mod document;
 mod error;
 mod fonts;
+mod numbering;
 mod styles;
 mod xml;
 mod zip;
@@ -29,8 +30,9 @@ pub struct Report {
     pub tables: usize,
     pub equations: usize,
     pub footnotes: usize,
-    /// Paragraphs in numbered or bulleted lists, drawn without their numbers.
-    pub lists: usize,
+    /// List labels in a number format other than decimal, letters or roman
+    /// numerals, written as decimal.
+    pub number_formats: usize,
     /// Header and footer references, not drawn yet.
     pub headers_footers: usize,
 }
@@ -144,8 +146,12 @@ pub fn read(data: &[u8]) -> Result<(Document, Report), Error> {
         .and_then(|core| core.child(Ns::Dc, "title").map(Element::text))
         .filter(|t| !t.trim().is_empty());
 
+    let numbering = package
+        .related_xml(&main, "numbering")?
+        .map(|n| numbering::Numbering::parse(&n, styles.numbering_styles()))
+        .unwrap_or_default();
     let (sections, report) =
-        document::Walker::new(&styles, &theme, &font_table, tab_stop).body(body);
+        document::Walker::new(&styles, &theme, &font_table, numbering, tab_stop).body(body);
     Ok((Document { sections, title }, report))
 }
 

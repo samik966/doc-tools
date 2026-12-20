@@ -108,3 +108,67 @@ PY
 # Import as a Writer document, not Writer/Web (which collapses paragraph spacing like HTML).
 soffice --headless --infilter='HTML (StarWriter)' --convert-to 'docx:MS Word 2007 XML' --outdir "$tmp" "$tmp/report.html" >/dev/null
 cp "$tmp/report.docx" report.docx
+
+# 9. lists.docx: lists, tab stops and keep rules as LibreOffice writes them:
+#    a contents page with right-aligned page numbers on dot leaders, nested
+#    numbered lists (1. / a)), a bullet list, headings kept with the next
+#    paragraph, and a soft hyphen inside a long word. Written as flat ODT so
+#    each property is explicit.
+python3 - "$tmp/lists.fodt" <<'PY'
+import sys
+words = ("Each item is long enough to wrap onto a second line, so the hanging "
+         "indent of the list level is visible in the output. ")
+toc = "".join(
+  f'<text:p text:style-name="TOC">Chapter {n}: synthetic heading<text:tab/>{n * 3}</text:p>'
+  for n in range(1, 9))
+def numbered(depth):
+  items = []
+  for n in range(1, 4):
+    inner = f'<text:list>{numbered(depth + 1)}</text:list>' if depth == 0 and n == 2 else ''
+    items.append(f'<text:list-item><text:p text:style-name="Item">{words}</text:p>{inner}</text:list-item>')
+  return "".join(items)
+sections = []
+for n in range(1, 9):
+  sections.append(f'<text:h text:style-name="Head" text:outline-level="1">Chapter {n}</text:h>')
+  sections.append(f'<text:list text:style-name="Numbers">{numbered(0)}</text:list>')
+  sections.append(f'<text:list text:style-name="Bullets">'
+                  + f'<text:list-item><text:p text:style-name="Item">{words}</text:p></text:list-item>' * 2
+                  + '</text:list>')
+  sections.append('<text:p text:style-name="Body">Hyphenation: '
+                  + 'supercalifragilistic\u00adexpialidocious ' * 12 + '</text:p>')
+open(sys.argv[1], "w").write(f'''<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+ xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+ xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+ xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
+ office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">
+<office:font-face-decls><style:font-face style:name="Calibri" svg:font-family="Calibri" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"/></office:font-face-decls>
+<office:styles>
+ <style:default-style style:family="paragraph"><style:paragraph-properties style:tab-stop-distance="1.27cm"/>
+  <style:text-properties style:font-name="Calibri" fo:font-size="11pt"/></style:default-style>
+ <style:style style:name="Body" style:family="paragraph"><style:paragraph-properties fo:margin-bottom="0.2cm" fo:text-align="justify"/></style:style>
+ <style:style style:name="Item" style:family="paragraph"><style:paragraph-properties fo:margin-bottom="0.1cm"/></style:style>
+ <style:style style:name="Head" style:family="paragraph"><style:paragraph-properties fo:margin-top="0.6cm" fo:margin-bottom="0.2cm" fo:keep-with-next="always" fo:keep-together="always"/>
+  <style:text-properties fo:font-size="16pt" fo:font-weight="bold"/></style:style>
+ <style:style style:name="TOC" style:family="paragraph"><style:paragraph-properties>
+  <style:tab-stops><style:tab-stop style:position="16cm" style:type="right" style:leader-style="dotted" style:leader-text="."/></style:tab-stops>
+ </style:paragraph-properties></style:style>
+ <text:list-style style:name="Numbers">
+  <text:list-level-style-number text:level="1" style:num-format="1" style:num-suffix=".">
+   <style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="listtab" text:list-tab-stop-position="1.27cm" fo:text-indent="-0.635cm" fo:margin-left="1.27cm"/></style:list-level-properties></text:list-level-style-number>
+  <text:list-level-style-number text:level="2" style:num-format="a" style:num-suffix=")">
+   <style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="listtab" text:list-tab-stop-position="2.54cm" fo:text-indent="-0.635cm" fo:margin-left="2.54cm"/></style:list-level-properties></text:list-level-style-number>
+ </text:list-style>
+ <text:list-style style:name="Bullets">
+  <text:list-level-style-bullet text:level="1" text:bullet-char="•">
+   <style:list-level-properties text:list-level-position-and-space-mode="label-alignment"><style:list-level-label-alignment text:label-followed-by="listtab" text:list-tab-stop-position="1.27cm" fo:text-indent="-0.635cm" fo:margin-left="1.27cm"/></style:list-level-properties></text:list-level-style-bullet>
+ </text:list-style>
+</office:styles>
+<office:automatic-styles><style:page-layout style:name="A4"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm" fo:margin-top="2.5cm" fo:margin-bottom="2.5cm" fo:margin-left="2.5cm" fo:margin-right="2.5cm"/></style:page-layout></office:automatic-styles>
+<office:master-styles><style:master-page style:name="Standard" style:page-layout-name="A4"/></office:master-styles>
+<office:body><office:text>
+<text:h text:style-name="Head" text:outline-level="1">Contents</text:h>{toc}{"".join(sections)}
+</office:text></office:body></office:document>''')
+PY
+soffice --headless --convert-to 'docx:MS Word 2007 XML' --outdir "$tmp" "$tmp/lists.fodt" >/dev/null
+cp "$tmp/lists.docx" lists.docx
