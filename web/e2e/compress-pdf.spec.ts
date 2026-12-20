@@ -1,9 +1,10 @@
 import { readFile } from 'node:fs/promises';
-import { expect, fixture, test } from './fixtures';
+import { expect, fixture, opened, test } from './fixtures';
 
 test('compresses losslessly with object streams', async ({ page }) => {
   await page.goto('./');
   await page.getByRole('link', { name: /Compress PDF/ }).click();
+  await opened(page, 'Compress PDF');
   await page.locator('input[type=file]').setInputFiles(fixture('uncompressed.pdf'));
   await page.getByRole('button', { name: 'Compress PDF' }).click();
 
@@ -23,6 +24,7 @@ test('compresses losslessly with object streams', async ({ page }) => {
 
 test('returns the original when it is already compact', async ({ page }) => {
   await page.goto('./#/compress-pdf');
+  await opened(page, 'Compress PDF');
   await page.locator('input[type=file]').setInputFiles(fixture('inherited-3p.pdf'));
   await page.getByRole('button', { name: 'Compress PDF' }).click();
   await expect(page.getByRole('region', { name: 'Result' })).toContainText(
@@ -32,6 +34,7 @@ test('returns the original when it is already compact', async ({ page }) => {
 
 test('explains password-protected input', async ({ page }) => {
   await page.goto('./#/compress-pdf');
+  await opened(page, 'Compress PDF');
   await page.locator('input[type=file]').setInputFiles(fixture('encrypted-user.pdf'));
   await expect(page.getByRole('alert')).toContainText('password-protected');
 });

@@ -1,4 +1,5 @@
 import { toolHref } from '@/app/routes';
+import { preloadTool } from '@/app/tool-modules';
 import type { ToolManifest } from '@/features/registry';
 import styles from './Home.module.css';
 
@@ -21,8 +22,8 @@ export function ToolList({
               // A new tab or window starts without the files: hand them over only for a plain click.
               if (e.button === 0 && !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)) onOpen?.();
             }}
-            onPointerEnter={() => void tool.load()}
-            onFocus={() => void tool.load()}
+            onPointerEnter={() => void preloadTool(tool)}
+            onFocus={() => void preloadTool(tool)}
           >
             <span className={styles.name}>{tool.title}</span>
             <span className={styles.summary}>{tool.summary}</span>

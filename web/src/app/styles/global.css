@@ -102,3 +102,16 @@ a {
   }
 }
 /* biome-ignore-end lint/complexity/noImportantStyles: end of reduced-motion override */
+
+/* View transitions (platform/view-transition.ts): short, ease-out. A reorder
+   moves only the named elements, so the rest of the page holds still. */
+::view-transition-group(*),
+::view-transition-old(*),
+::view-transition-new(*) {
+  animation-duration: var(--duration-base);
+  animation-timing-function: var(--ease-out);
+}
+html:active-view-transition-type(reorder)::view-transition-old(root),
+html:active-view-transition-type(reorder)::view-transition-new(root) {
+  animation: none;
+}

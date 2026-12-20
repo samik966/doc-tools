@@ -35,6 +35,10 @@
   font-size: var(--text-sm);
   opacity: 0.85;
 }
+/* Only where files can be dragged: a mouse or trackpad. */
+.drop {
+  display: none;
+}
 @media (hover: hover) and (pointer: fine) {
   .zone {
     border: 2px dashed var(--rule-strong);
@@ -59,8 +63,11 @@
     color: var(--pen);
     font-size: var(--text-lg);
   }
-  .hint {
+  .hint,
+  .drop {
+    display: block;
     color: var(--muted);
+    font-size: var(--text-sm);
     opacity: 1;
   }
 }

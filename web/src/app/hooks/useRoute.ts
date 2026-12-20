@@ -1,9 +1,12 @@
 import { useSyncExternalStore } from 'react';
 import { parseHash } from '@/app/routes';
+import { withViewTransition } from '@/platform/view-transition';
 
 const subscribe = (onChange: () => void) => {
-  window.addEventListener('hashchange', onChange);
-  return () => window.removeEventListener('hashchange', onChange);
+  // Crossfade between pages where the browser supports view transitions.
+  const changed = () => withViewTransition('route', onChange);
+  window.addEventListener('hashchange', changed);
+  return () => window.removeEventListener('hashchange', changed);
 };
 const read = () => parseHash(window.location.hash);
 

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Choice } from '@/components/Choice';
 import { FileList } from '@/components/FileList';
@@ -9,6 +10,7 @@ import { ToolLayout } from '@/components/ToolLayout';
 import { convertImages, type ImageFormat } from '@/engines/image/client';
 import { useHandoff } from '@/hooks/useHandoff';
 import { useJob } from '@/hooks/useJob';
+import { useWindowDrop } from '@/hooks/useWindowDrop';
 import { type FileItem, isImage, toFileItems } from '@/platform/files';
 import { outputNames } from './lib/names';
 
@@ -52,6 +54,7 @@ export default function ImageConvert() {
     edit(setItems)([...items, ...toFileItems(images)]);
   };
   useHandoff(add);
+  const dropping = useWindowDrop(add);
 
   const lossy = format !== 'png';
   const run = () => {
@@ -60,9 +63,9 @@ export default function ImageConvert() {
       files.map((f) => f.name),
       EXTENSIONS[format],
     );
-    job.run(async () => {
+    job.run(async (progress) => {
       const options = lossy ? { format, names, quality: QUALITIES[quality] } : { format, names };
-      const { data, mime } = await convertImages(files, options);
+      const { data, mime } = await convertImages(files, options, progress);
       const name = files.length > 1 ? 'images.zip' : (names[0] as string);
       return { name, data, mime, count: files.length };
     });
@@ -71,6 +74,7 @@ export default function ImageConvert() {
   const { state } = job;
   return (
     <ToolLayout
+      dropping={dropping}
       panel={
         <>
           <Choice label="Format" value={format} options={FORMATS} onChange={edit(setFormat)} />
@@ -89,24 +93,31 @@ export default function ImageConvert() {
                   format === 'jpeg' ? 'Transparent areas become white. ' : ''
                 }Animated images keep their first frame.`}
           </p>
-          <Button
-            variant="primary"
-            disabled={items.length === 0 || state.status === 'running'}
-            onClick={run}
-          >
-            Convert
-          </Button>
-          {state.status === 'running' && <Status tone="working">Converting…</Status>}
-          {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
-          {state.status === 'done' && (
-            <ResultCard
-              name={state.result.name}
-              data={state.result.data}
-              mime={state.result.mime}
-              details={state.result.count > 1 ? `${state.result.count} images` : undefined}
-              ms={state.ms}
-            />
-          )}
+          <ActionBar>
+            {state.status === 'running' && (
+              <Status tone="working" progress={state.progress}>
+                Converting…
+              </Status>
+            )}
+            {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
+            {state.status === 'done' ? (
+              <ResultCard
+                name={state.result.name}
+                data={state.result.data}
+                mime={state.result.mime}
+                details={state.result.count > 1 ? `${state.result.count} images` : undefined}
+                ms={state.ms}
+              />
+            ) : (
+              <Button
+                variant="primary"
+                disabled={items.length === 0 || state.status === 'running'}
+                onClick={run}
+              >
+                Convert
+              </Button>
+            )}
+          </ActionBar>
         </>
       }
     >

@@ -1,8 +1,9 @@
 import { readFile } from 'node:fs/promises';
-import { expect, fixture, test } from './fixtures';
+import { expect, fixture, opened, test } from './fixtures';
 
 test('protects with a password, then unlocks', async ({ page }) => {
   await page.goto('./#/protect-pdf');
+  await opened(page, 'Protect PDF');
   await page.locator('input[type=file]').setInputFiles(fixture('text-2p.pdf'));
   await page.getByLabel('Password to open').fill('open sesame');
   await page.getByLabel('Repeat password').fill('open sesame');
@@ -19,6 +20,7 @@ test('protects with a password, then unlocks', async ({ page }) => {
   expect(encrypted).toMatch(/\/V 5/);
 
   await page.goto('./#/unlock-pdf');
+  await opened(page, 'Unlock PDF');
   await page.locator('input[type=file]').setInputFiles({
     name: 'secret.pdf',
     mimeType: 'application/pdf',
@@ -42,6 +44,7 @@ test('protects with a password, then unlocks', async ({ page }) => {
 
 test('unlocks an older file with the password as typed', async ({ page }) => {
   await page.goto('./#/unlock-pdf');
+  await opened(page, 'Unlock PDF');
   await page.locator('input[type=file]').setInputFiles(fixture('encrypted-legacy.pdf'));
   // NFKC turns µ into μ, which the file's PDFDocEncoding password can't hold.
   await page.getByLabel('Password', { exact: true }).fill('5µm');
@@ -53,6 +56,7 @@ test('unlocks an older file with the password as typed', async ({ page }) => {
 
 test('removes permission limits without a password', async ({ page }) => {
   await page.goto('./#/unlock-pdf');
+  await opened(page, 'Unlock PDF');
   await page.locator('input[type=file]').setInputFiles(fixture('encrypted-owner.pdf'));
   await page.getByRole('button', { name: 'Remove limits' }).click();
   await expect(page.getByRole('region', { name: 'Result' })).toContainText(
@@ -62,6 +66,7 @@ test('removes permission limits without a password', async ({ page }) => {
 
 test('says when a file has nothing to unlock', async ({ page }) => {
   await page.goto('./#/unlock-pdf');
+  await opened(page, 'Unlock PDF');
   await page.locator('input[type=file]').setInputFiles(fixture('text-2p.pdf'));
   await expect(page.getByText("This PDF isn't protected.")).toBeVisible();
   await expect(page.getByRole('button', { name: 'Unlock' })).toBeDisabled();
@@ -69,6 +74,7 @@ test('says when a file has nothing to unlock', async ({ page }) => {
 
 test('limits permissions behind an owner password', async ({ page }) => {
   await page.goto('./#/protect-pdf');
+  await opened(page, 'Protect PDF');
   await page.locator('input[type=file]').setInputFiles(fixture('text-2p.pdf'));
   await page.getByRole('radio', { name: 'Print only' }).check();
   await page.getByLabel('Owner password').fill('owner');

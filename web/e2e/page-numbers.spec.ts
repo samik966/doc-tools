@@ -1,9 +1,10 @@
 import { readFile } from 'node:fs/promises';
-import { expect, fixture, test } from './fixtures';
+import { expect, fixture, opened, test } from './fixtures';
 
 test('numbers pages from a chosen page as real text', async ({ page }) => {
   await page.goto('./');
   await page.getByRole('link', { name: /Add page numbers/ }).click();
+  await opened(page, 'Add page numbers');
   await page.locator('input[type=file]').setInputFiles(fixture('inherited-3p.pdf'));
   await page.getByRole('radio', { name: 'Page 1 of 9' }).check();
   await page.getByLabel('Number from page').fill('2');
@@ -22,6 +23,7 @@ test('numbers pages from a chosen page as real text', async ({ page }) => {
 
 test('flags a start page past the end', async ({ page }) => {
   await page.goto('./#/page-numbers');
+  await opened(page, 'Add page numbers');
   await page.locator('input[type=file]').setInputFiles(fixture('text-2p.pdf'));
   await page.getByLabel('Number from page').fill('3');
   await expect(page.getByText('The file has 2 pages.')).toBeVisible();

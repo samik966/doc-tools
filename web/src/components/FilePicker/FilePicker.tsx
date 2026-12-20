@@ -48,6 +48,9 @@ export function FilePicker({ accept, multiple = false, label, hint, onFiles }: P
             {hint}
           </span>
         )}
+        <span className={styles.drop}>
+          or drop {multiple ? 'files' : 'a file'} anywhere on this page
+        </span>
       </button>
       <input
         ref={input}

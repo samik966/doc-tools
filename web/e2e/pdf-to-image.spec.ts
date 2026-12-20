@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
-import { expect, fixture, test } from './fixtures';
+import { expect, fixture, opened, test } from './fixtures';
 
 test('saves every page as a PNG in a ZIP', async ({ page }) => {
   await page.goto('./#/pdf-to-image');
+  await opened(page, 'PDF to Image');
   await page.locator('input[type=file]').setInputFiles(fixture('inherited-3p.pdf'));
   // 300 × 200 pt turned 90°, at 150 dpi.
   await expect(page.getByText('Saves 3 images, 416 × 625 pixels')).toBeVisible();
@@ -24,6 +25,7 @@ test('saves every page as a PNG in a ZIP', async ({ page }) => {
 
 test('saves one chosen page as a JPEG', async ({ page }) => {
   await page.goto('./#/pdf-to-image');
+  await opened(page, 'PDF to Image');
   await page.locator('input[type=file]').setInputFiles(fixture('text-2p.pdf'));
   await page.getByRole('radio', { name: 'JPEG' }).check();
   await page.getByRole('radio', { name: /Screen/ }).check();
@@ -42,6 +44,7 @@ test('saves one chosen page as a JPEG', async ({ page }) => {
 
 test('explains password-protected files', async ({ page }) => {
   await page.goto('./#/pdf-to-image');
+  await opened(page, 'PDF to Image');
   await page.locator('input[type=file]').setInputFiles(fixture('encrypted-user.pdf'));
   await expect(page.getByRole('alert')).toContainText('password-protected');
 });

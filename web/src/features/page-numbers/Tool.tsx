@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Choice } from '@/components/Choice';
 import { Field } from '@/components/Field';
@@ -75,6 +76,7 @@ export default function PageNumbers() {
     plan && !plan.ok && plan.field === field ? plan.error : undefined;
   return (
     <ToolLayout
+      dropping={input.dropping}
       panel={
         <>
           <Choice label="Format" value={format} options={FORMATS} onChange={edit(setFormat)} />
@@ -103,35 +105,33 @@ export default function PageNumbers() {
                 ? `Numbers ${plan.pages} of ${count} page${count === 1 ? '' : 's'}.`
                 : `${count} page${count === 1 ? '' : 's'}.`}
           </p>
-          <Button
-            variant="primary"
-            disabled={!plan?.ok || state.status === 'running'}
-            onClick={run}
-          >
-            Add page numbers
-          </Button>
-          {input.info.status === 'error' && (
-            <Status tone="error">{input.info.error.message}</Status>
-          )}
-          {state.status === 'running' && <Status tone="working">Numbering…</Status>}
-          {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
-          {state.status === 'done' && (
-            <ResultCard
-              name={`${file ? stripExtension(file.name) : 'document'}-numbered.pdf`}
-              data={state.result}
-              mime="application/pdf"
-              ms={state.ms}
-            />
-          )}
+          <ActionBar>
+            {input.info.status === 'error' && (
+              <Status tone="error">{input.info.error.message}</Status>
+            )}
+            {state.status === 'running' && <Status tone="working">Numbering…</Status>}
+            {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
+            {state.status === 'done' ? (
+              <ResultCard
+                name={`${file ? stripExtension(file.name) : 'document'}-numbered.pdf`}
+                data={state.result}
+                mime="application/pdf"
+                ms={state.ms}
+              />
+            ) : (
+              <Button
+                variant="primary"
+                disabled={!plan?.ok || state.status === 'running'}
+                onClick={run}
+              >
+                Add page numbers
+              </Button>
+            )}
+          </ActionBar>
         </>
       }
     >
-      <FilePicker
-        accept=".pdf,application/pdf"
-        label="Choose a PDF"
-        hint="or drop it here"
-        onFiles={input.choose}
-      />
+      <FilePicker accept=".pdf,application/pdf" label="Choose a PDF" onFiles={input.choose} />
       {input.rejected && <Status tone="info">That file isn't a PDF.</Status>}
       <FileList items={input.items} onChange={input.clear} />
     </ToolLayout>

@@ -1,22 +1,16 @@
-import { type ComponentType, type LazyExoticComponent, lazy, Suspense, useEffect } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { ErrorBoundary } from '@/app/ErrorBoundary';
 import { homeHref } from '@/app/routes';
+import { toolComponent } from '@/app/tool-modules';
+import { Icon } from '@/components/Icon';
 import { Status } from '@/components/Status';
 import type { ToolManifest } from '@/features/registry';
 import styles from './ToolPage.module.css';
 
-const loaded = new Map<string, LazyExoticComponent<ComponentType>>();
-const lazyTool = (tool: ToolManifest) => {
-  let component = loaded.get(tool.id);
-  if (!component) {
-    component = lazy(tool.load);
-    loaded.set(tool.id, component);
-  }
-  return component;
-};
-
 export function ToolPage({ tool }: { tool: ToolManifest }) {
-  const Tool = lazyTool(tool);
+  // Chosen once per visit (App keys this page by tool id): switching from the
+  // lazy component to the loaded one mid-visit would remount the tool.
+  const [Tool] = useState(() => toolComponent(tool));
 
   useEffect(() => {
     document.title = `${tool.title} – Doc Tools`;
@@ -29,7 +23,8 @@ export function ToolPage({ tool }: { tool: ToolManifest }) {
   return (
     <main className={styles.page}>
       <a className={styles.back} href={homeHref}>
-        ← All tools
+        <Icon name="left" />
+        All tools
       </a>
       <h1 className={styles.title}>{tool.title}</h1>
       <p className={styles.summary}>{tool.summary}</p>

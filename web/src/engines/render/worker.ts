@@ -5,7 +5,7 @@
  */
 import { EngineError } from '@/platform/errors';
 import { canvas2d, encodeCanvas, IMAGE_MIME, type ImageFormat } from '@/platform/image-encode';
-import { exposeWorker } from '@/platform/worker-rpc';
+import { exposeWorker, type Progress } from '@/platform/worker-rpc';
 import { zipBlobs } from '@/platform/zip';
 import init, { type Bitmap, Document, type InitOutput } from './pkg/render.js';
 
@@ -126,7 +126,11 @@ const api = {
   },
 
   /** Render pages to images, one page at a time to bound memory. */
-  async toImages(file: ArrayBuffer, options: ImageOptions): Promise<ImagesResult> {
+  async toImages(
+    file: ArrayBuffer,
+    options: ImageOptions,
+    progress?: Progress,
+  ): Promise<ImagesResult> {
     const { format, dpi, pages, names, quality } = options;
     if (pages.length === 0 || names.length !== pages.length) {
       throw new EngineError('bad_request', 'Something went wrong. Reload the page and try again.');
@@ -141,6 +145,7 @@ const api = {
           throw new EngineError('cancelled', 'A newer conversion replaced this one.');
         const data = await encode(doc.render(page, dpi / 72), format, quality);
         entries.push({ name: names[i] as string, data });
+        progress?.(i + 1, pages.length);
       }
       const [only] = entries;
       return only && entries.length === 1

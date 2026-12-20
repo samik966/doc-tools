@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Choice } from '@/components/Choice';
 import { Field } from '@/components/Field';
@@ -56,6 +57,7 @@ export default function ProtectPdf() {
   const { state } = job;
   return (
     <ToolLayout
+      dropping={input.dropping}
       panel={
         <form
           onSubmit={(e) => {
@@ -91,31 +93,33 @@ export default function ProtectPdf() {
               hint="Lifts the limits. Viewers honour them; the encryption doesn't enforce them."
             />
           )}
-          <Button type="submit" variant="primary" disabled={!ready || state.status === 'running'}>
-            Protect
-          </Button>
-          {input.info.status === 'error' && (
-            <Status tone="error">{input.info.error.message}</Status>
-          )}
-          {state.status === 'running' && <Status tone="working">Encrypting…</Status>}
-          {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
-          {state.status === 'done' && (
-            <ResultCard
-              name={`${file ? stripExtension(file.name) : 'document'}-protected.pdf`}
-              data={state.result}
-              mime="application/pdf"
-              ms={state.ms}
-            />
-          )}
+          <ActionBar>
+            {input.info.status === 'error' && (
+              <Status tone="error">{input.info.error.message}</Status>
+            )}
+            {state.status === 'running' && <Status tone="working">Encrypting…</Status>}
+            {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
+            {state.status === 'done' ? (
+              <ResultCard
+                name={`${file ? stripExtension(file.name) : 'document'}-protected.pdf`}
+                data={state.result}
+                mime="application/pdf"
+                ms={state.ms}
+              />
+            ) : (
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={!ready || state.status === 'running'}
+              >
+                Protect
+              </Button>
+            )}
+          </ActionBar>
         </form>
       }
     >
-      <FilePicker
-        accept=".pdf,application/pdf"
-        label="Choose a PDF"
-        hint="or drop it here"
-        onFiles={input.choose}
-      />
+      <FilePicker accept=".pdf,application/pdf" label="Choose a PDF" onFiles={input.choose} />
       {input.rejected && <Status tone="info">That file isn't a PDF.</Status>}
       <FileList items={input.items} onChange={input.clear} />
     </ToolLayout>

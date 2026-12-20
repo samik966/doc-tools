@@ -11,10 +11,16 @@
  *   the worker is replaced before the next call.
  * - With `idleMs`, a worker with no call in flight is terminated after that
  *   long: a WebAssembly memory never shrinks, so this returns it to the system.
+ * - A worker function can report progress: it receives a `Progress` callback
+ *   after the call's arguments (so worker functions take no optional
+ *   parameters), and the caller passes `onProgress` to `call`.
  */
 import { EngineError } from './errors';
 
 type AnyFn = (...args: never[]) => unknown;
+
+/** Reports how much of a call is done, e.g. pages rendered out of all pages. */
+export type Progress = (done: number, total: number) => void;
 export type WorkerApi = Record<string, AnyFn>;
 
 interface Request {
@@ -24,6 +30,7 @@ interface Request {
 }
 
 type Response =
+  | { id: number; progress: [done: number, total: number] }
   | { id: number; ok: true; value: unknown }
   | { id: number; ok: false; code: string; message: string; fatal: boolean };
 
@@ -34,7 +41,9 @@ export function exposeWorker(api: WorkerApi): void {
     try {
       const fn = api[method] as ((...a: unknown[]) => unknown) | undefined;
       if (!fn) throw new EngineError('unknown_method', `Unknown method: ${method}`);
-      const value = await fn(...args);
+      const progress: Progress = (done, total) =>
+        self.postMessage({ id, progress: [done, total] } satisfies Response);
+      const value = await fn(...args, progress);
       const transfer = transferables(value);
       self.postMessage({ id, ok: true, value } satisfies Response, { transfer });
     } catch (error) {
@@ -63,11 +72,20 @@ function transferables(value: unknown): Transferable[] {
   return [...new Set(values.map(own).filter((t) => t !== undefined))];
 }
 
+/** A worker function's arguments without its trailing `Progress`: the caller passes `onProgress` instead. */
+export type CallArgs<F extends AnyFn> =
+  Required<Parameters<F>> extends [...infer Rest, infer Last]
+    ? [NonNullable<Last>] extends [Progress]
+      ? Rest
+      : Parameters<F>
+    : Parameters<F>;
+
 export interface WorkerClient<T extends WorkerApi> {
   call<K extends keyof T & string>(
     method: K,
-    args: Parameters<T[K]>,
+    args: CallArgs<T[K]>,
     transfer?: Transferable[],
+    onProgress?: Progress,
   ): Promise<Awaited<ReturnType<T[K]>>>;
 }
 
@@ -84,7 +102,10 @@ export function createWorkerClient<T extends WorkerApi>(
   let worker: Worker | undefined;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let nextId = 0;
-  const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  const pending = new Map<
+    number,
+    { resolve: (v: unknown) => void; reject: (e: Error) => void; onProgress?: Progress | undefined }
+  >();
 
   /** Fail every pending call and start a fresh worker on the next one. */
   const discard = (w: Worker) => {
@@ -112,6 +133,10 @@ export function createWorkerClient<T extends WorkerApi>(
       const res = event.data;
       const entry = pending.get(res.id);
       if (!entry) return;
+      if ('progress' in res) {
+        entry.onProgress?.(...res.progress);
+        return;
+      }
       pending.delete(res.id);
       if (res.ok) entry.resolve(res.value);
       else entry.reject(new EngineError(res.code, res.message));
@@ -126,13 +151,13 @@ export function createWorkerClient<T extends WorkerApi>(
   };
 
   return {
-    call(method, args, transfer = []) {
+    call(method, args, transfer = [], onProgress) {
       clearTimeout(idleTimer);
       worker ??= start();
       const id = nextId++;
       const w = worker;
       return new Promise((resolve, reject) => {
-        pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+        pending.set(id, { resolve: resolve as (v: unknown) => void, reject, onProgress });
         w.postMessage({ id, method, args } satisfies Request, { transfer });
       });
     },

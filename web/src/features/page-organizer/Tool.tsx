@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { FileList } from '@/components/FileList';
 import { FilePicker } from '@/components/FilePicker';
@@ -106,6 +107,7 @@ export default function PageOrganizer() {
   const { state } = job;
   return (
     <ToolLayout
+      dropping={input.dropping}
       panel={
         <>
           <p>
@@ -120,37 +122,40 @@ export default function PageOrganizer() {
           {doc && pages.length === 0 && (
             <Status tone="info">Keep at least one page to save a PDF.</Status>
           )}
-          <Button
-            variant="primary"
-            disabled={!doc || pages.length === 0 || unchanged(list) || state.status === 'running'}
-            onClick={run}
-          >
-            Save PDF
-          </Button>
-          {doc && !unchanged(list) && (
-            <Button variant="quiet" onClick={() => dispatch({ type: 'reset', count: list.length })}>
-              Undo all changes
-            </Button>
-          )}
-          {state.status === 'running' && <Status tone="working">Saving…</Status>}
-          {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
-          {state.status === 'done' && file && (
-            <ResultCard
-              name={`${stripExtension(file.name)}-organized.pdf`}
-              data={state.result}
-              mime="application/pdf"
-              ms={state.ms}
-            />
-          )}
+          <ActionBar>
+            {doc && !unchanged(list) && (
+              <Button
+                variant="quiet"
+                onClick={() => dispatch({ type: 'reset', count: list.length })}
+              >
+                Undo all changes
+              </Button>
+            )}
+            {state.status === 'running' && <Status tone="working">Saving…</Status>}
+            {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
+            {state.status === 'done' && file ? (
+              <ResultCard
+                name={`${stripExtension(file.name)}-organized.pdf`}
+                data={state.result}
+                mime="application/pdf"
+                ms={state.ms}
+              />
+            ) : (
+              <Button
+                variant="primary"
+                disabled={
+                  !doc || pages.length === 0 || unchanged(list) || state.status === 'running'
+                }
+                onClick={run}
+              >
+                Save PDF
+              </Button>
+            )}
+          </ActionBar>
         </>
       }
     >
-      <FilePicker
-        accept=".pdf,application/pdf"
-        label="Choose a PDF"
-        hint="or drop it here"
-        onFiles={input.choose}
-      />
+      <FilePicker accept=".pdf,application/pdf" label="Choose a PDF" onFiles={input.choose} />
       {input.rejected && <Status tone="info">That file isn't a PDF.</Status>}
       <FileList items={input.items} onChange={input.clear} />
       {error && <Status tone="error">{error.message}</Status>}

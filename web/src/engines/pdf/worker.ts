@@ -6,7 +6,7 @@
 import { deflate } from '@/platform/deflate';
 import { EngineError } from '@/platform/errors';
 import { imageSamples } from '@/platform/image-samples';
-import { exposeWorker } from '@/platform/worker-rpc';
+import { exposeWorker, type Progress } from '@/platform/worker-rpc';
 import { zip } from '@/platform/zip';
 import { unpack } from './packed';
 import { preparePassword } from './password';
@@ -138,7 +138,11 @@ const api = {
     return { data: zip(pdfs.map((data, i) => ({ name: names[i] as string, data }))), zipped: true };
   },
 
-  async imagesToPdf(files: ArrayBuffer[], layout: PageLayout): Promise<Uint8Array> {
+  async imagesToPdf(
+    files: ArrayBuffer[],
+    layout: PageLayout,
+    progress?: Progress,
+  ): Promise<Uint8Array> {
     await load();
     const segments: Uint8Array[] = [];
     const kinds: number[] = [];
@@ -149,6 +153,7 @@ const api = {
         segments.push(bytes);
         kinds.push(ENCODED);
         sizes.push(0, 0);
+        progress?.(index + 1, files.length);
         continue;
       }
       const image = await imageSamples(bytes).catch(() => {
@@ -161,6 +166,7 @@ const api = {
       if (image.alpha) segments.push(image.alpha);
       kinds.push(image.alpha ? SAMPLES_WITH_ALPHA : SAMPLES);
       sizes.push(image.width, image.height);
+      progress?.(index + 1, files.length);
     }
     const { data, lengths } = concat(segments);
     return wasm.images_to_pdf(

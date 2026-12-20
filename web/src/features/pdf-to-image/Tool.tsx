@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Choice } from '@/components/Choice';
 import { Field } from '@/components/Field';
@@ -63,9 +64,9 @@ export default function PdfToImage() {
   const run = () => {
     if (!file || !plan?.ok) return;
     const { pages, names } = plan;
-    job.run(async () => {
+    job.run(async (progress) => {
       const options = { format, dpi: Number(dpi), pages, names, quality: QUALITY };
-      const { data, mime } = await toImages(await file.arrayBuffer(), options);
+      const { data, mime } = await toImages(await file.arrayBuffer(), options, progress);
       const name = pages.length > 1 ? `${base}-images.zip` : (names[0] as string);
       return { name, data, mime, count: pages.length };
     });
@@ -76,6 +77,7 @@ export default function PdfToImage() {
   const { state } = job;
   return (
     <ToolLayout
+      dropping={input.dropping}
       panel={
         <>
           <Choice label="Format" value={format} options={FORMATS} onChange={edit(setFormat)} />
@@ -103,36 +105,38 @@ export default function PdfToImage() {
                 : `${sizes.length} page${sizes.length === 1 ? '' : 's'}.`}
           </p>
           {error && <Status tone="error">{error}</Status>}
-          <Button
-            variant="primary"
-            disabled={!plan?.ok || state.status === 'running'}
-            onClick={run}
-          >
-            Convert to images
-          </Button>
-          {input.info.status === 'error' && (
-            <Status tone="error">{input.info.error.message}</Status>
-          )}
-          {state.status === 'running' && <Status tone="working">Rendering pages…</Status>}
-          {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
-          {state.status === 'done' && (
-            <ResultCard
-              name={state.result.name}
-              data={state.result.data}
-              mime={state.result.mime}
-              details={state.result.count > 1 ? `${state.result.count} images` : undefined}
-              ms={state.ms}
-            />
-          )}
+          <ActionBar>
+            {input.info.status === 'error' && (
+              <Status tone="error">{input.info.error.message}</Status>
+            )}
+            {state.status === 'running' && (
+              <Status tone="working" progress={state.progress}>
+                Rendering pages…
+              </Status>
+            )}
+            {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
+            {state.status === 'done' ? (
+              <ResultCard
+                name={state.result.name}
+                data={state.result.data}
+                mime={state.result.mime}
+                details={state.result.count > 1 ? `${state.result.count} images` : undefined}
+                ms={state.ms}
+              />
+            ) : (
+              <Button
+                variant="primary"
+                disabled={!plan?.ok || state.status === 'running'}
+                onClick={run}
+              >
+                Convert to images
+              </Button>
+            )}
+          </ActionBar>
         </>
       }
     >
-      <FilePicker
-        accept=".pdf,application/pdf"
-        label="Choose a PDF"
-        hint="or drop it here"
-        onFiles={input.choose}
-      />
+      <FilePicker accept=".pdf,application/pdf" label="Choose a PDF" onFiles={input.choose} />
       {input.rejected && <Status tone="info">That file isn't a PDF.</Status>}
       <FileList items={input.items} onChange={input.clear} />
     </ToolLayout>

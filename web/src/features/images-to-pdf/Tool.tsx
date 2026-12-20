@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Choice } from '@/components/Choice';
 import { FileList } from '@/components/FileList';
@@ -9,6 +10,7 @@ import { ToolLayout } from '@/components/ToolLayout';
 import { imagesToPdf, type PageLayout } from '@/engines/pdf/client';
 import { useHandoff } from '@/hooks/useHandoff';
 import { useJob } from '@/hooks/useJob';
+import { useWindowDrop } from '@/hooks/useWindowDrop';
 import { type FileItem, isImage, stripExtension, toFileItems } from '@/platform/files';
 
 const PAPERS = {
@@ -48,13 +50,14 @@ export default function ImagesToPdf() {
     edit(setItems)([...items, ...toFileItems(images)]);
   };
   useHandoff(add);
+  const dropping = useWindowDrop(add);
 
   const run = () => {
     const layout: PageLayout = { margin: MARGINS[margin] };
     const size = PAPERS[paper];
     if (size) layout.paper = size;
-    job.run(async () =>
-      imagesToPdf(await Promise.all(items.map((i) => i.file.arrayBuffer())), layout),
+    job.run(async (progress) =>
+      imagesToPdf(await Promise.all(items.map((i) => i.file.arrayBuffer())), layout, progress),
     );
   };
   const first = items[0]?.file;
@@ -63,6 +66,7 @@ export default function ImagesToPdf() {
   const { state } = job;
   return (
     <ToolLayout
+      dropping={dropping}
       panel={
         <>
           <Choice
@@ -82,18 +86,25 @@ export default function ImagesToPdf() {
               ? 'Add one or more images. Drag or use the arrows to set the order.'
               : `${items.length} image${items.length === 1 ? '' : 's'}, one per page, in the order shown.`}
           </p>
-          <Button
-            variant="primary"
-            disabled={items.length === 0 || state.status === 'running'}
-            onClick={run}
-          >
-            Create PDF
-          </Button>
-          {state.status === 'running' && <Status tone="working">Creating PDF…</Status>}
-          {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
-          {state.status === 'done' && (
-            <ResultCard name={name} data={state.result} mime="application/pdf" ms={state.ms} />
-          )}
+          <ActionBar>
+            {state.status === 'running' && (
+              <Status tone="working" progress={state.progress}>
+                Creating PDF…
+              </Status>
+            )}
+            {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
+            {state.status === 'done' ? (
+              <ResultCard name={name} data={state.result} mime="application/pdf" ms={state.ms} />
+            ) : (
+              <Button
+                variant="primary"
+                disabled={items.length === 0 || state.status === 'running'}
+                onClick={run}
+              >
+                Create PDF
+              </Button>
+            )}
+          </ActionBar>
         </>
       }
     >

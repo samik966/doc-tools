@@ -5,7 +5,7 @@
  */
 import { EngineError } from '@/platform/errors';
 import { canvas2d, encodeCanvas, IMAGE_MIME, type ImageFormat } from '@/platform/image-encode';
-import { exposeWorker } from '@/platform/worker-rpc';
+import { exposeWorker, type Progress } from '@/platform/worker-rpc';
 import { zipBlobs } from '@/platform/zip';
 
 export type { ImageFormat };
@@ -79,7 +79,11 @@ let latestJob = 0;
 
 const api = {
   /** Re-encode images one at a time. Files arrive by reference, not copied. */
-  async convert(files: File[], options: ConvertOptions): Promise<ConvertResult> {
+  async convert(
+    files: File[],
+    options: ConvertOptions,
+    progress?: Progress,
+  ): Promise<ConvertResult> {
     const { format, names, quality } = options;
     if (files.length === 0 || names.length !== files.length) {
       throw new EngineError('bad_request', 'Something went wrong. Reload the page and try again.');
@@ -90,6 +94,7 @@ const api = {
       if (job !== latestJob)
         throw new EngineError('cancelled', 'A newer conversion replaced this one.');
       entries.push({ name: names[i] as string, data: await convertOne(file, format, quality) });
+      progress?.(i + 1, files.length);
     }
     const [only] = entries;
     return only && entries.length === 1

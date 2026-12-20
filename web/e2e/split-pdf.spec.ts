@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
-import { expect, fixture, test } from './fixtures';
+import { expect, fixture, opened, test } from './fixtures';
 
 test('splits by ranges into a ZIP of PDFs', async ({ page }) => {
   await page.goto('./#/split-pdf');
+  await opened(page, 'Split PDF');
   await page.locator('input[type=file]').setInputFiles(fixture('inherited-3p.pdf'));
   await expect(page.getByText('3 pages', { exact: false })).toBeVisible();
 
@@ -25,6 +26,7 @@ test('splits by ranges into a ZIP of PDFs', async ({ page }) => {
 
 test('a single range downloads as a PDF', async ({ page }) => {
   await page.goto('./#/split-pdf');
+  await opened(page, 'Split PDF');
   await page.locator('input[type=file]').setInputFiles(fixture('text-2p.pdf'));
   await page.getByLabel('Pages per file').fill('2');
   await page.getByRole('button', { name: 'Split PDF' }).click();
@@ -38,6 +40,7 @@ test('a single range downloads as a PDF', async ({ page }) => {
 
 test('flags pages that do not exist', async ({ page }) => {
   await page.goto('./#/split-pdf');
+  await opened(page, 'Split PDF');
   await page.locator('input[type=file]').setInputFiles(fixture('text-2p.pdf'));
   await page.getByRole('radio', { name: 'Page ranges' }).check();
   await page.getByLabel('Ranges, one file each').fill('1-5');

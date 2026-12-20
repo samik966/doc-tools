@@ -1,0 +1,18 @@
+.bar {
+  display: grid;
+  gap: var(--space-3);
+}
+.bar > button {
+  width: 100%;
+}
+@media (max-width: 899px) {
+  .bar {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+    margin-inline: calc(-1 * var(--gutter));
+    padding: var(--space-3) var(--gutter) calc(var(--space-3) + env(safe-area-inset-bottom));
+    background: var(--desk);
+    border-top: 1px solid var(--rule);
+  }
+}

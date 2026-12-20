@@ -161,18 +161,3 @@
     gap: var(--space-10);
   }
 }
-
-/* Shown while files are dragged over the window. */
-.dropping {
-  position: fixed;
-  inset: var(--space-3);
-  display: grid;
-  place-items: center;
-  border: 2px dashed var(--pen);
-  border-radius: var(--radius-lg);
-  background: color-mix(in srgb, var(--pen-soft) 85%, transparent);
-  color: var(--pen);
-  font-size: var(--text-lg);
-  font-weight: 700;
-  pointer-events: none;
-}

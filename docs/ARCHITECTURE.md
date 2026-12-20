@@ -35,16 +35,17 @@ doc-tools/
 │  └─ wasm/<engine>/         pdf, render: one wasm module each, built separately
 ├─ web/                      Vite + React app
 │  └─ src/
-│     ├─ app/                shell: App, ErrorBoundary, routes.ts, hooks/ (useRoute, useWindowDrop),
+│     ├─ app/                shell: App, ErrorBoundary, routes.ts, hooks/ (useRoute),
 │     │                      pages/<Page>/ (Home, ToolPage), styles/ (tokens, global)
 │     ├─ features/<tool-id>/ manifest.ts, Tool.tsx; when needed Tool.module.css,
 │     │                      components/, hooks/ and lib/ (pure logic, with tests)
 │     ├─ engines/<engine>/   client.ts (public API) · worker.ts · pkg/ (WASM engines; generated, git-ignored)
-│     ├─ platform/           worker RPC, files, errors, the home-to-tool file handoff; small
-│     │                      format helpers used by several tools or engines (page ranges, ZIP)
+│     ├─ platform/           worker RPC (with progress), files, errors, the home-to-tool file
+│     │                      handoff, view transitions; small format helpers used by several
+│     │                      tools or engines (page ranges, ZIP)
 │     ├─ components/<Name>/  shared presentational components: Name.tsx, Name.module.css,
-│     │                      index.ts (Button, Field, FileList, ToolLayout, …)
-│     └─ hooks/              shared hooks: useJob, useSingleFile, useHandoff
+│     │                      index.ts (ActionBar, Button, FileList, Icon, ToolLayout, …)
+│     └─ hooks/              shared hooks: useJob, useSingleFile, useHandoff, useWindowDrop
 ├─ tests/fixtures/           sample files shared by Rust and web tests
 ├─ scripts/                  build-engine.sh, check-size.mjs
 └─ .github/workflows/        ci.yml (checks, then Pages deploy on main)
@@ -66,7 +67,7 @@ app ──► features ──► engines ──► platform
 | `engines/<x>/` | `platform`, its own files | `features`, `components`, `hooks`, `app`, other engines |
 | `components/` | `platform`, other `components` | `hooks`, `features`, `engines`, `app` |
 | `hooks/` | `platform`, other `hooks` | `components`, `features`, `engines`, `app` |
-| `platform/` | nothing in `src` | everything else |
+| `platform/` | nothing in `src`; from React only `react-dom`'s `flushSync`, for view transitions | everything else |
 
 Biome's `noRestrictedImports` enforces this per folder (`web/biome.json`), including `features/registry.ts` and `types.ts`, which import no other layer. Imports across layers use the `@/` alias. A relative `../` import out of a feature folder is an error; a feature has at most one level of subfolders.
 

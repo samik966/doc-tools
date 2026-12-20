@@ -5,7 +5,7 @@
  */
 
 import { EngineError } from '@/platform/errors';
-import { createWorkerClient } from '@/platform/worker-rpc';
+import { createWorkerClient, type Progress } from '@/platform/worker-rpc';
 import type { ImageFormat, ImageOptions, ImagesResult, RenderWorkerApi } from './worker';
 
 export type { ImageFormat, ImageOptions, ImagesResult };
@@ -145,6 +145,10 @@ export async function openDocument(file: Blob): Promise<RenderDocument> {
  * several give a ZIP. A newer call stops an unfinished one, which rejects
  * with code `cancelled`. The buffer is transferred.
  */
-export function toImages(file: ArrayBuffer, options: ImageOptions): Promise<ImagesResult> {
-  return client.call('toImages', [file, options], [file]);
+export function toImages(
+  file: ArrayBuffer,
+  options: ImageOptions,
+  onProgress?: Progress,
+): Promise<ImagesResult> {
+  return client.call('toImages', [file, options], [file], onProgress);
 }

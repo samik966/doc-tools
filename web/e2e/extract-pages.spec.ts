@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { expect, fixture, test } from './fixtures';
+import { expect, fixture, opened, test } from './fixtures';
 
 async function download(page: import('@playwright/test').Page): Promise<string> {
   const result = page.getByRole('region', { name: 'Result' });
@@ -11,6 +11,7 @@ async function download(page: import('@playwright/test').Page): Promise<string> 
 test('extracts pages in the order typed', async ({ page }) => {
   await page.goto('./');
   await page.getByRole('link', { name: /Extract or delete pages/ }).click();
+  await opened(page, 'Extract or delete pages');
   await page.locator('input[type=file]').setInputFiles(fixture('inherited-3p.pdf'));
   await page.getByLabel('Pages to keep').fill('3, 1');
   await expect(page.getByText('The new file has 2 of 3 pages.')).toBeVisible();
@@ -23,6 +24,7 @@ test('extracts pages in the order typed', async ({ page }) => {
 
 test('deletes pages', async ({ page }) => {
   await page.goto('./#/extract-pages');
+  await opened(page, 'Extract or delete pages');
   await page.locator('input[type=file]').setInputFiles(fixture('inherited-3p.pdf'));
   await page.getByRole('radio', { name: 'Delete pages' }).check();
   await page.getByLabel('Pages to delete').fill('2');
@@ -32,6 +34,7 @@ test('deletes pages', async ({ page }) => {
 
 test('switching mode does not reuse the other mode’s pages', async ({ page }) => {
   await page.goto('./#/extract-pages');
+  await opened(page, 'Extract or delete pages');
   await page.locator('input[type=file]').setInputFiles(fixture('inherited-3p.pdf'));
   await page.getByLabel('Pages to keep').fill('3, 1');
   await page.getByRole('radio', { name: 'Delete pages' }).check();
@@ -43,6 +46,7 @@ test('switching mode does not reuse the other mode’s pages', async ({ page }) 
 
 test('will not delete every page', async ({ page }) => {
   await page.goto('./#/extract-pages');
+  await opened(page, 'Extract or delete pages');
   await page.locator('input[type=file]').setInputFiles(fixture('text-2p.pdf'));
   await page.getByRole('radio', { name: 'Delete pages' }).check();
   await page.getByLabel('Pages to delete').fill('1-');

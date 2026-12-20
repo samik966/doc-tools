@@ -39,7 +39,7 @@ export function App() {
           <span className={styles.privacy}>Files stay on this device</span>
         </div>
       </header>
-      <div className="wrap">{tool ? <ToolPage tool={tool} /> : <Home />}</div>
+      <div className="wrap">{tool ? <ToolPage key={tool.id} tool={tool} /> : <Home />}</div>
       <footer className={styles.footer}>
         <div className="wrap">Open source. No accounts, no uploads, no tracking.</div>
       </footer>
