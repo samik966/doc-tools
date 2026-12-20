@@ -5,7 +5,6 @@ test('merges two PDFs in the chosen order', async ({ page }) => {
   await page.goto('./');
   await page.getByRole('link', { name: /Merge PDF/ }).click();
   await opened(page, 'Merge PDF');
-  await expect(page.getByRole('heading', { level: 1, name: 'Merge PDF' })).toBeVisible();
 
   await page
     .locator('input[type=file]')

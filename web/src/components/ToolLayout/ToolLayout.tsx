@@ -5,7 +5,10 @@ import styles from './ToolLayout.module.css';
 interface Props {
   /** Input area: file picker, file list. */
   children: ReactNode;
-  /** Options, then the ActionBar. */
+  /**
+   * Options, then the ActionBar. The bar stays at the bottom of a phone screen
+   * only as a direct child of the panel, or of a `<form>` directly inside it.
+   */
   panel: ReactNode;
   /** Files are being dragged over the window. */
   dropping?: boolean;

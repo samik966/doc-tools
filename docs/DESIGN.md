@@ -42,7 +42,7 @@ One family, Atkinson Hyperlegible Next, variable weight 200–800 (ADR 0008). It
 
 Mobile first: the base styles are the phone layout, and wider screens add to them.
 
-- **Phone.** One column: picker, files, options. The action bar (main button, status, then the result with Download and, where the device can share files, Share) stays at the bottom of the screen. Tap targets are at least 48 px (`--tap`). On touch screens the file picker is a large button; the drop zone appears only where a fine pointer can drag files (`(hover: hover) and (pointer: fine)`).
+- **Phone.** One column: picker, files, options. The action bar (status, then the main button, or the result once done, with Download and, where the device can share files, Share) stays at the bottom of the screen. Tap targets are at least 48 px (`--tap`). On touch screens the file picker is a large button; the drop zone appears only where a fine pointer can drag files (`(hover: hover) and (pointer: fine)`).
 - **Desktop, from 900 px.** Its own composition, not a stretched phone. Tool pages have two columns: the document on the left, a flat options panel on the right, set off by a rule and sticky while the page scrolls; the action bar ends the panel. The whole window takes dropped files, with an outline while files are over it. The tool list becomes two columns.
 - Content is at most 1120 px wide (`--content`). Spacing uses 4 px steps (`--space-*`).
 - Radii: 3 px for page sheets, 10 px for controls, 14 px for primary actions.

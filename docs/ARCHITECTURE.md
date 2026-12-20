@@ -67,7 +67,7 @@ app ──► features ──► engines ──► platform
 | `engines/<x>/` | `platform`, its own files | `features`, `components`, `hooks`, `app`, other engines |
 | `components/` | `platform`, other `components` | `hooks`, `features`, `engines`, `app` |
 | `hooks/` | `platform`, other `hooks` | `components`, `features`, `engines`, `app` |
-| `platform/` | nothing in `src` | everything else |
+| `platform/` | nothing in `src`; from React only `react-dom`'s `flushSync`, for view transitions | everything else |
 
 Biome's `noRestrictedImports` enforces this per folder (`web/biome.json`), including `features/registry.ts` and `types.ts`, which import no other layer. Imports across layers use the `@/` alias. A relative `../` import out of a feature folder is an error; a feature has at most one level of subfolders.
 

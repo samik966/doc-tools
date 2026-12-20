@@ -20,7 +20,6 @@ test('protects with a password, then unlocks', async ({ page }) => {
   expect(encrypted).toMatch(/\/V 5/);
 
   await page.goto('./#/unlock-pdf');
-
   await opened(page, 'Unlock PDF');
   await page.locator('input[type=file]').setInputFiles({
     name: 'secret.pdf',

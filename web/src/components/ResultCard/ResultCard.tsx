@@ -20,16 +20,19 @@ function formatDuration(ms: number): string {
 
 /** The finished file: download it, or hand it to another app where the device can share files. */
 export function ResultCard({ name, data, mime, ms, details }: Props) {
-  // One Blob for both actions; a File made from it references the same bytes.
-  const file = useMemo(
-    () =>
-      new File([data instanceof Blob ? data : (data as Uint8Array<ArrayBuffer>)], name, {
-        type: mime,
-      }),
-    [data, name, mime],
+  // canShare looks only at the name and type, so an empty file answers it without copying the result.
+  const canShare = useMemo(
+    () => navigator.canShare?.({ files: [new File([], name, { type: mime })] }) ?? false,
+    [name, mime],
   );
-  const canShare = useMemo(() => navigator.canShare?.({ files: [file] }) ?? false, [file]);
-  const meta = [formatBytes(file.size), details].filter(Boolean).join(', ');
+  // The bytes are wrapped only when the user asks for them.
+  const toFile = () =>
+    new File([data instanceof Blob ? data : (data as Uint8Array<ArrayBuffer>)], name, {
+      type: mime,
+    });
+  const meta = [formatBytes(data instanceof Blob ? data.size : data.byteLength), details]
+    .filter(Boolean)
+    .join(', ');
 
   return (
     <section className={styles.card} aria-label="Result">
@@ -42,12 +45,18 @@ export function ResultCard({ name, data, mime, ms, details }: Props) {
         {canShare && (
           <Button
             variant="secondary"
-            onClick={() => shareFile(file).catch(() => saveFile(file, name))}
+            onClick={() => {
+              const file = toFile();
+              shareFile(file).catch(() => saveFile(file, name));
+            }}
           >
             Share
           </Button>
         )}
-        <Button variant={canShare ? 'secondary' : 'primary'} onClick={() => saveFile(file, name)}>
+        <Button
+          variant={canShare ? 'secondary' : 'primary'}
+          onClick={() => saveFile(toFile(), name)}
+        >
           Download
         </Button>
       </div>

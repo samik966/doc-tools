@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createWorkerClient } from './worker-rpc';
+import { type CallArgs, createWorkerClient, type Progress } from './worker-rpc';
 
 /** A stand-in worker that answers each request with `reply(id)`. */
 class FakeWorker {
@@ -86,5 +86,15 @@ describe('createWorkerClient', () => {
       [1, 2],
       [2, 2],
     ]);
+  });
+});
+
+describe('CallArgs', () => {
+  it('leaves out the trailing Progress, which the caller passes as onProgress', () => {
+    const withProgress: CallArgs<(a: string, b: number, progress?: Progress) => void> = ['a', 1];
+    const without: CallArgs<(a: string) => void> = ['a'];
+    // @ts-expect-error Progress is not passed in the arguments.
+    const extra: CallArgs<(a: string, progress?: Progress) => void> = ['a', () => {}];
+    expect([withProgress, without, extra]).toHaveLength(3);
   });
 });

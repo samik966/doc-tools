@@ -72,10 +72,18 @@ function transferables(value: unknown): Transferable[] {
   return [...new Set(values.map(own).filter((t) => t !== undefined))];
 }
 
+/** A worker function's arguments without its trailing `Progress`: the caller passes `onProgress` instead. */
+export type CallArgs<F extends AnyFn> =
+  Required<Parameters<F>> extends [...infer Rest, infer Last]
+    ? [NonNullable<Last>] extends [Progress]
+      ? Rest
+      : Parameters<F>
+    : Parameters<F>;
+
 export interface WorkerClient<T extends WorkerApi> {
   call<K extends keyof T & string>(
     method: K,
-    args: Parameters<T[K]>,
+    args: CallArgs<T[K]>,
     transfer?: Transferable[],
     onProgress?: Progress,
   ): Promise<Awaited<ReturnType<T[K]>>>;
