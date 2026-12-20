@@ -111,11 +111,15 @@ impl Level {
 
 #[derive(Debug, Clone, Default)]
 struct Abstract {
-    levels: Vec<Level>,
+    /// Levels by `ilvl`; `None` where the abstract doesn't define one.
+    levels: Vec<Option<Level>>,
     /// Defined by a numbering style instead (`w:numStyleLink`).
     style_link: Option<String>,
     /// The numbering style this definition provides (`w:styleLink`).
     style: Option<String>,
+    /// The current number at each level; lists that share the definition
+    /// share these.
+    counters: [Option<u32>; LEVELS],
 }
 
 #[derive(Debug, Clone, Default)]
@@ -123,6 +127,8 @@ struct Num {
     abstract_id: String,
     /// Per level: a start override, and a replacement level.
     overrides: Vec<(u8, Option<u32>, Option<Level>)>,
+    /// Levels whose start override has been applied, one bit each.
+    started: u16,
 }
 
 impl Num {
@@ -146,16 +152,13 @@ pub struct Label {
 pub struct Numbering {
     abstracts: HashMap<String, Abstract>,
     nums: HashMap<String, Num>,
-    /// Numbering style id → the num it names (from styles.xml).
-    style_nums: HashMap<String, String>,
-    counters: HashMap<String, [Option<u32>; LEVELS]>,
-    /// Nums whose start overrides have been applied.
-    started: Vec<(String, u8)>,
+    /// Numbering style id and the num it names (from styles.xml).
+    style_nums: Vec<(String, String)>,
 }
 
 impl Numbering {
     /// `style_nums` maps numbering styles to the `numId` in their `w:numPr`.
-    pub fn parse(root: &Element, style_nums: HashMap<String, String>) -> Numbering {
+    pub fn parse(root: &Element, style_nums: Vec<(String, String)>) -> Numbering {
         let mut numbering = Numbering {
             style_nums,
             ..Numbering::default()
@@ -164,14 +167,15 @@ impl Numbering {
             let Some(id) = a.attr(Ns::W, "abstractNumId") else {
                 continue;
             };
-            let mut levels: Vec<Level> = (0..LEVELS).map(|_| Level::default()).collect();
+            let mut levels: Vec<Option<Level>> = (0..LEVELS).map(|_| None).collect();
             for lvl in a.children_named(Ns::W, "lvl") {
                 if let Some(slot) = lvl
                     .attr(Ns::W, "ilvl")
-                    .and_then(|i| i.trim().parse::<usize>().ok())
+                    .and_then(|i| i.trim().parse::<u32>().ok())
+                    .and_then(|i| usize::try_from(i).ok())
                     .and_then(|i| levels.get_mut(i))
                 {
-                    *slot = Level::parse(lvl);
+                    *slot = Some(Level::parse(lvl));
                 }
             }
             let link = |name: &str| {
@@ -185,6 +189,7 @@ impl Numbering {
                     levels,
                     style_link: link("numStyleLink"),
                     style: link("styleLink"),
+                    counters: [None; LEVELS],
                 },
             );
         }
@@ -199,7 +204,8 @@ impl Numbering {
             for o in n.children_named(Ns::W, "lvlOverride") {
                 let Some(level) = o
                     .attr(Ns::W, "ilvl")
-                    .and_then(|i| i.trim().parse::<u8>().ok())
+                    .and_then(|i| i.trim().parse::<u32>().ok())
+                    .and_then(|i| u8::try_from(i).ok())
                     .filter(|&i| usize::from(i) < LEVELS)
                 else {
                     continue;
@@ -217,6 +223,7 @@ impl Numbering {
                 Num {
                     abstract_id: abstract_id.to_string(),
                     overrides,
+                    started: 0,
                 },
             );
         }
@@ -234,8 +241,9 @@ impl Numbering {
             // The style names a num whose abstract carries the levels.
             let linked = self
                 .style_nums
-                .get(style)
-                .and_then(|n| self.nums.get(n))
+                .iter()
+                .find(|(s, _)| s == style)
+                .and_then(|(_, n)| self.nums.get(n))
                 .map(|n| n.abstract_id.as_str())
                 .or_else(|| {
                     self.abstracts
@@ -258,7 +266,7 @@ impl Numbering {
             return Some(replaced);
         }
         let (_, a) = self.abstract_of(num)?;
-        a.levels.get(usize::from(level))
+        a.levels.get(usize::from(level))?.as_ref()
     }
 
     /// Count a paragraph in list `num_id` at `level` and return its label.
@@ -272,18 +280,19 @@ impl Numbering {
             }
         }
         let this = self.level(num_id, level)?;
-        let (pattern, suffix, legal, own_format) =
-            (this.text.clone(), this.suffix, this.legal, this.format);
+        let (pattern, suffix, legal) = (this.text.clone(), this.suffix, this.legal);
         let num = self.nums.get(num_id)?;
         let start_override = num.override_of(level).and_then(|(s, _)| s);
         let abstract_id = self.abstract_of(num)?.0.to_string();
 
-        let counters = self.counters.entry(abstract_id).or_insert([None; LEVELS]);
-        let restart = start_override.is_some()
-            && !self.started.iter().any(|(n, l)| n == num_id && *l == level);
-        if restart {
-            self.started.push((num_id.to_string(), level));
-        }
+        let restart = match self.nums.get_mut(num_id) {
+            Some(num) if start_override.is_some() && num.started & (1 << level) == 0 => {
+                num.started |= 1 << level;
+                true
+            }
+            _ => false,
+        };
+        let counters = &mut self.abstracts.get_mut(&abstract_id)?.counters;
         let own_start = defs.get(usize::from(level)).map_or(1, |d| d.0);
         let slot = counters.get_mut(usize::from(level))?;
         *slot = Some(match (*slot, restart) {
@@ -318,18 +327,17 @@ impl Numbering {
                         .copied()
                         .flatten()
                         .unwrap_or_else(|| def.map_or(1, |d| d.0));
+                    // Legal numbering shows every level in Arabic numerals.
                     let format = match def.map(|d| d.1) {
-                        Some(Format::Bullet | Format::None) | None => Format::Decimal,
-                        _ if legal && i != usize::from(level) => Format::Decimal,
+                        Some(Format::None) => continue,
+                        Some(Format::Bullet) | None => Format::Decimal,
+                        _ if legal => Format::Decimal,
                         Some(f) => f,
                     };
                     text.push_str(&format_number(n, format));
                 }
                 _ => text.push(ch),
             }
-        }
-        if own_format == Format::None && !pattern.contains('%') {
-            text = pattern;
         }
         Some(Label { text, suffix })
     }
@@ -338,7 +346,8 @@ impl Numbering {
 /// A list number in the given format.
 pub fn format_number(n: u32, format: Format) -> String {
     match format {
-        Format::Decimal | Format::Bullet | Format::None => n.to_string(),
+        Format::None => String::new(),
+        Format::Decimal | Format::Bullet => n.to_string(),
         Format::DecimalZero if n < 10 => format!("0{n}"),
         Format::DecimalZero => n.to_string(),
         Format::LowerLetter => letters(n).to_ascii_lowercase(),
@@ -403,7 +412,7 @@ mod tests {
             "numbering",
         )
         .unwrap();
-        Numbering::parse(&root, HashMap::new())
+        Numbering::parse(&root, Vec::new())
     }
 
     const OUTLINE: &str = r#"<w:abstractNum w:abstractNumId="0">

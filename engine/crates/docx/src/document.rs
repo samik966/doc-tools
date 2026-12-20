@@ -164,7 +164,7 @@ impl<'a> Walker<'a> {
                 let mut props = self
                     .styles
                     .run(&direct, None, &mark_direct.overlay(&level.run));
-                let font = font_name(level.run.font.as_ref(), self.theme).to_string();
+                let font = font_name(props.font.as_ref(), self.theme).to_string();
                 let text = if is_symbol_font(&font) {
                     // Symbol-font bullets are drawn as their Unicode
                     // equivalents in the paragraph's font.
@@ -173,14 +173,15 @@ impl<'a> Walker<'a> {
                 } else {
                     label.text
                 };
-                let style = self.run_style(&props);
-                if !text.is_empty() {
-                    inlines.push(Inline::Text(text, style.clone()));
-                }
-                match label.suffix {
-                    Suffix::Tab => inlines.push(Inline::Tab(style)),
-                    Suffix::Space => inlines.push(Inline::Text(" ".into(), style)),
-                    Suffix::Nothing => {}
+                // A hidden label still counts, but takes no room.
+                if props.vanish != Some(true) {
+                    let style = self.run_style(&props);
+                    self.text(&text, &props, &style, &mut inlines);
+                    match label.suffix {
+                        Suffix::Tab => inlines.push(Inline::Tab(style)),
+                        Suffix::Space => self.text(" ", &props, &style, &mut inlines),
+                        Suffix::Nothing => {}
+                    }
                 }
             }
         }
@@ -286,6 +287,7 @@ impl<'a> Walker<'a> {
                 "sym" => {
                     if let Some(ch) = e
                         .attr(Ns::W, "char")
+                        .and_then(|c| u32::from_str_radix(c, 16).ok())
                         .and_then(|c| symbol(e.attr(Ns::W, "font"), c))
                     {
                         self.text(&ch.to_string(), &props, &style, out);
@@ -411,17 +413,21 @@ fn is_symbol_font(name: &str) -> bool {
     )
 }
 
-/// Text in a symbol font as Unicode; characters without an equivalent
-/// the bundled fonts draw become bullets.
+/// Text in a symbol font as Unicode. Symbol characters (the private use
+/// area and the upper half of the code page) without an equivalent become
+/// bullets; others, such as the digits of a number, stay as they are.
 fn symbol_text(font: &str, text: &str) -> String {
     text.chars()
-        .map(|ch| symbol(Some(font), &format!("{:X}", u32::from(ch))).unwrap_or('•'))
+        .map(|ch| match u32::from(ch) {
+            0x80..=0xFF | 0xF000..=0xF0FF => symbol(Some(font), u32::from(ch)).unwrap_or('•'),
+            _ => ch,
+        })
         .collect()
 }
 
 /// A `w:sym` character from a symbol font, where Unicode has it.
-fn symbol(font: Option<&str>, code: &str) -> Option<char> {
-    let code = u32::from_str_radix(code, 16).ok()? & 0xFF;
+fn symbol(font: Option<&str>, code: u32) -> Option<char> {
+    let code = code & 0xFF;
     match (font?.to_ascii_lowercase().as_str(), code) {
         ("symbol", 0xB7) | ("wingdings", 0x9F | 0x6C) => Some('•'),
         ("wingdings", 0xA7 | 0x6E) => Some('▪'),

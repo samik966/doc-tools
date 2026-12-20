@@ -502,3 +502,51 @@ fn lays_out_lists_and_tab_leaders() {
         );
     }
 }
+
+#[test]
+fn list_labels_follow_word_rules() {
+    let numbering = r#"<w:abstractNum w:abstractNumId="1">
+      <w:lvl w:ilvl="0"><w:numFmt w:val="none"/><w:lvlText w:val=""/></w:lvl>
+      <w:lvl w:ilvl="1"><w:numFmt w:val="lowerRoman"/><w:lvlText w:val="%1.%2"/><w:isLgl/></w:lvl>
+    </w:abstractNum>
+    <w:abstractNum w:abstractNumId="2">
+      <w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr></w:lvl>
+      <w:lvl w:ilvl="1"><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%2)"/><w:rPr><w:caps/></w:rPr></w:lvl>
+      <w:lvl w:ilvl="2"><w:numFmt w:val="decimal"/><w:lvlText w:val="%3."/><w:rPr><w:vanish/></w:rPr></w:lvl>
+    </w:abstractNum>
+    <w:abstractNum w:abstractNumId="3">
+      <w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="&#61623;"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl>
+    </w:abstractNum>
+    <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+    <w:num w:numId="2"><w:abstractNumId w:val="2"/></w:num>
+    <w:num w:numId="3"><w:abstractNumId w:val="3"/></w:num>"#;
+    let styles = r#"<w:style w:type="paragraph" w:styleId="ListBullet"><w:basedOn w:val="Normal"/>
+      <w:pPr><w:numPr><w:numId w:val="3"/></w:numPr><w:ind w:left="360" w:hanging="360"/></w:pPr>
+      <w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr></w:style>"#;
+    let body = [
+        item(1, 1, "Legal"),
+        item(1, 4, "Undefined level"),
+        item(2, 0, "Digits"),
+        item(2, 1, "Caps"),
+        item(2, 2, "Hidden"),
+        r#"<w:p><w:pPr><w:pStyle w:val="ListBullet"/></w:pPr><w:r><w:t>Styled</w:t></w:r></w:p>"#
+            .to_string(),
+    ]
+    .concat();
+    let (doc, _) = read(&docx_with(&body, styles, Some(numbering))).unwrap();
+    let ps = paragraphs(&doc);
+    let texts: Vec<String> = ps.iter().map(|p| text(p)).collect();
+    assert_eq!(
+        texts[..5],
+        [
+            ".1\tLegal",
+            "Undefined level",
+            "1.\tDigits",
+            "A)\tCaps",
+            "Hidden"
+        ]
+    );
+    // The style's indent wins over the level's when the style names the list.
+    assert_eq!(texts[5], "\u{2022}\tStyled");
+    assert_eq!(ps[5].style.indent_left, 18.0);
+}

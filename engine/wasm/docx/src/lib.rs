@@ -67,7 +67,7 @@ impl Conversion {
 
     /// What the conversion changed or left out, after `render`, as
     /// tab-separated lines (read by `web/src/engines/docx/worker.ts`): `pages`,
-    /// `missing`, `pictures`, `tables`, `equations`, `footnotes`, `formats`
+    /// `missing`, `pictures`, `tables`, `equations`, `footnotes`, `numberFormats`
     /// (list labels written as decimal) and `headers` with a count, and `font` with the original name and its replacement.
     pub fn report(&self) -> String {
         let report = &self.report;
@@ -79,7 +79,7 @@ impl Conversion {
             ("tables", report.tables),
             ("equations", report.equations),
             ("footnotes", report.footnotes),
-            ("formats", report.number_formats),
+            ("numberFormats", report.number_formats),
             ("headers", report.headers_footers),
         ] {
             let _ = writeln!(text, "{key}\t{count}");

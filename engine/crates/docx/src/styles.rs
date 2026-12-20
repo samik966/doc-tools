@@ -340,7 +340,11 @@ impl ParaProps {
                         p.num_id = Some(id.to_string());
                     }
                     if let Some(level) = e.child(Ns::W, "ilvl").and_then(Element::val) {
-                        p.level = level.trim().parse::<u8>().ok().map(|l| l.min(8));
+                        p.level = level
+                            .trim()
+                            .parse::<u32>()
+                            .ok()
+                            .and_then(|l| u8::try_from(l.min(8)).ok());
                     }
                 }
                 "tabs" => {
@@ -357,6 +361,7 @@ impl ParaProps {
                         let leader = match tab.attr(Ns::W, "leader") {
                             Some("dot") => Some('.'),
                             Some("hyphen") => Some('-'),
+                            // A heavy rule is drawn as the plain one.
                             Some("underscore" | "heavy") => Some('_'),
                             Some("middleDot") => Some('·'),
                             _ => None,
@@ -502,7 +507,7 @@ impl Styles {
     }
 
     /// Numbering styles and the list each names, for `w:numStyleLink`.
-    pub fn numbering_styles(&self) -> HashMap<String, String> {
+    pub fn numbering_styles(&self) -> Vec<(String, String)> {
         self.styles
             .iter()
             .filter(|(_, s)| s.kind == Kind::Numbering)
@@ -524,14 +529,17 @@ impl Styles {
         self.paragraph_in_list(direct, &ParaProps::default())
     }
 
-    /// As [`Styles::paragraph`], with a list level's properties between the
-    /// style and direct formatting (§17.9.23).
+    /// As [`Styles::paragraph`], with a list level's properties: between
+    /// the style and direct formatting when the paragraph itself names the
+    /// list, below the style when the style does (§17.7.2).
     pub fn paragraph_in_list(&self, direct: &ParaProps, level: &ParaProps) -> ParaProps {
         let (style, _) = self.chain(self.paragraph_style(direct), Kind::Paragraph);
-        self.para_defaults
-            .overlay(&style)
-            .overlay(level)
-            .overlay(direct)
+        if direct.num_id.is_some() {
+            self.para_defaults.overlay(&style).overlay(level)
+        } else {
+            self.para_defaults.overlay(level).overlay(&style)
+        }
+        .overlay(direct)
     }
 
     /// Run properties of a run in a paragraph with these direct properties.

@@ -7,10 +7,10 @@
 
 use crate::font::{FaceId, Font};
 use crate::model::{
-    Align, Baseline, Block, Document, Inline, LineSpacing, PageSetup, Paragraph, RunStyle,
-    TabAlign, TabStop,
+    Align, Baseline, Block, Document, Inline, LineSpacing, PageSetup, Paragraph, ParagraphStyle,
+    RunStyle, TabAlign, TabStop,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use unicode_linebreak::{linebreaks, BreakOpportunity};
 
 /// Superscript and subscript: Word's size and shift, as fractions of the size.
@@ -274,17 +274,12 @@ impl Frame<'_> {
             align: TabAlign::Left,
             leader: None,
         });
-        match (custom, hanging) {
-            (Some(c), Some(h)) => {
-                if c.pos <= h.pos {
-                    *c
-                } else {
-                    h
-                }
-            }
-            (Some(c), None) => *c,
-            (None, Some(h)) => h,
-            (None, None) => {
+        custom
+            .copied()
+            .into_iter()
+            .chain(hanging)
+            .min_by(|a, b| a.pos.total_cmp(&b.pos))
+            .unwrap_or_else(|| {
                 let interval = self.tab_stop.max(1.0);
                 let from = self.tabs.iter().map(|t| t.pos).fold(pos, f32::max);
                 TabStop {
@@ -292,8 +287,7 @@ impl Frame<'_> {
                     align: TabAlign::Left,
                     leader: None,
                 }
-            }
-        }
+            })
     }
 }
 
@@ -387,25 +381,27 @@ fn break_lines(items: &[Item], frame: &Frame) -> Vec<Line> {
         {
             content_end -= 1;
         }
-        let hyphen = end < items.len()
-            && content_end == end
-            && content_end > start
-            && items
-                .get(content_end - 1)
-                .is_some_and(|it| it.kind == Kind::SoftHyphen && it.hyphen > 0.0);
-        let width_used = if content_end > start {
+        let content_width = if content_end > start {
             let last = content_end - 1 - start;
-            let hyphen_width = if hyphen {
-                items.get(content_end - 1).map_or(0.0, |it| it.hyphen)
-            } else {
-                0.0
-            };
-            xs.get(last).copied().unwrap_or(0.0)
-                + ws.get(last).copied().unwrap_or(0.0)
-                + hyphen_width
+            xs.get(last).copied().unwrap_or(0.0) + ws.get(last).copied().unwrap_or(0.0)
         } else {
             0.0
         };
+        // Ending at a soft hyphen shows a hyphen, if it fits: a word broken
+        // there only because nothing else fit goes without.
+        let hyphen_width = items
+            .get(content_end.wrapping_sub(1))
+            .filter(|it| {
+                end < items.len()
+                    && content_end == end
+                    && content_end > start
+                    && it.kind == Kind::SoftHyphen
+                    && it.hyphen > 0.0
+                    && content_width + it.hyphen <= width + 0.01
+            })
+            .map(|it| it.hyphen);
+        let hyphen = hyphen_width.is_some();
+        let width_used = content_width + hyphen_width.unwrap_or(0.0);
         lines.push(Line {
             start,
             content_end,
@@ -522,6 +518,12 @@ struct Measured<'a> {
     after: f32,
 }
 
+impl Measured<'_> {
+    fn height(&self) -> f32 {
+        self.before + self.heights.iter().map(|&(h, _)| h).sum::<f32>() + self.after
+    }
+}
+
 fn measure<'a>(
     fonts: &Fonts,
     layout: &mut Layout,
@@ -565,29 +567,43 @@ fn measure<'a>(
     }
 }
 
-/// Height that must fit on the page for paragraph `first` to start there,
-/// when keep rules apply: the whole paragraph for "keep lines together";
-/// for "keep with next", each kept paragraph and the start of the one after.
-fn kept_height(measured: &[Measured], first: usize) -> Option<f32> {
-    let style = &measured.get(first)?.paragraph.style;
+/// Lines at the start or end of a paragraph that can't be parted: with
+/// widow control, two, or all of a paragraph too short to split.
+fn unsplit_lines(style: &ParagraphStyle, lines: usize) -> usize {
+    match (style.widow_control, lines) {
+        (true, 0..=3) => lines,
+        (true, _) => 2,
+        (false, _) => lines.min(1),
+    }
+}
+
+/// Height that must fit on the page for the first paragraph of `chain` to
+/// start there, when keep rules apply: a paragraph kept together whole;
+/// paragraphs kept with the next, through the start of the one after.
+/// `None` when nothing needs to move: no rule, or a first paragraph that
+/// may split (keep with next only binds its last lines).
+fn kept_height(chain: &[Measured]) -> Option<f32> {
+    let style = &chain.first()?.paragraph.style;
     if !style.keep_next && !style.keep_lines {
         return None;
     }
     let mut height = 0.0;
-    for m in measured.get(first..).unwrap_or(&[]) {
+    for (n, m) in chain.iter().enumerate() {
         let style = &m.paragraph.style;
+        // A page break before ends the chain: the break moves it anyway.
+        if n > 0 && style.page_break_before {
+            break;
+        }
         let all = m.lines.len();
-        let mut count = if style.keep_lines || style.keep_next {
-            all
-        } else if style.widow_control {
-            // Fewer than four lines can't split without a lone line.
-            if all <= 3 {
-                all
-            } else {
-                2
-            }
+        let head = unsplit_lines(style, all);
+        let whole = style.keep_lines || head == all;
+        if n == 0 && !whole {
+            return None;
+        }
+        let (mut count, more) = if whole {
+            (all, style.keep_next)
         } else {
-            1
+            (head, false)
         };
         // A hard page break ends what has to stay together.
         let broken = m
@@ -598,12 +614,36 @@ fn kept_height(measured: &[Measured], first: usize) -> Option<f32> {
             .map(|p| count = p + 1)
             .is_some();
         height += m.before + m.heights.iter().take(count).map(|&(h, _)| h).sum::<f32>();
-        if !style.keep_next || broken {
+        if !more || broken {
             break;
         }
         height += m.after;
     }
     Some(height)
+}
+
+/// Space before and after paragraph `i`, less what contextual spacing drops.
+fn spacing(paragraphs: &[&Paragraph], i: usize) -> (f32, f32) {
+    let Some(style) = paragraphs.get(i).map(|p| &p.style) else {
+        return (0.0, 0.0);
+    };
+    let same = |other: Option<&&Paragraph>| {
+        style.contextual_spacing
+            && other
+                .is_some_and(|o| o.style.style_id.is_some() && o.style.style_id == style.style_id)
+    };
+    (
+        if same(i.checked_sub(1).and_then(|p| paragraphs.get(p))) {
+            0.0
+        } else {
+            style.space_before
+        },
+        if same(paragraphs.get(i + 1)) {
+            0.0
+        } else {
+            style.space_after
+        },
+    )
 }
 
 /// Lay out a document with the given fonts.
@@ -638,52 +678,50 @@ pub fn layout(document: &Document, fonts: &Fonts) -> Layout {
         }
         let paragraphs: Vec<&Paragraph> =
             section.blocks.iter().map(|Block::Paragraph(p)| p).collect();
-        let mut measured = Vec::with_capacity(paragraphs.len());
-        for (i, paragraph) in paragraphs.iter().enumerate() {
-            let style = &paragraph.style;
-            let same = |other: Option<&&Paragraph>| {
-                style.contextual_spacing
-                    && other.is_some_and(|o| {
-                        o.style.style_id.is_some() && o.style.style_id == style.style_id
-                    })
-            };
-            let before = if same(i.checked_sub(1).and_then(|p| paragraphs.get(p))) {
-                0.0
-            } else {
-                style.space_before
-            };
-            let after = if same(paragraphs.get(i + 1)) {
-                0.0
-            } else {
-                style.space_after
-            };
-            measured.push(measure(
-                fonts,
-                &mut layout,
-                section.page,
-                paragraph,
-                before,
-                after,
-            ));
-        }
-        for (i, m) in measured.iter().enumerate() {
+        // Paragraphs are measured just ahead of placement, as far as a keep
+        // chain reaches, so only that stretch is held in memory.
+        let mut window: VecDeque<Measured> = VecDeque::new();
+        let mut measured = 0;
+        let mut in_chain = false;
+        for i in 0..paragraphs.len() {
+            // A chain taller than a page isn't kept, so looking past that is moot.
+            let page = section.page.height - section.page.top - section.page.bottom;
+            while measured <= i
+                || (measured < paragraphs.len()
+                    && window.back().is_some_and(|m| m.paragraph.style.keep_next)
+                    && window.iter().map(Measured::height).sum::<f32>() <= page)
+            {
+                let (before, after) = spacing(&paragraphs, measured);
+                if let Some(paragraph) = paragraphs.get(measured) {
+                    window.push_back(measure(
+                        fonts,
+                        &mut layout,
+                        section.page,
+                        paragraph,
+                        before,
+                        after,
+                    ));
+                }
+                measured += 1;
+            }
+            let chain = window.make_contiguous();
+            let Some(m) = chain.first() else { break };
             if m.paragraph.style.page_break_before && !pager.empty {
                 pager.new_page(pager.setup, false);
             }
             // Start a new page when what must stay together doesn't fit
             // here but does on a fresh page (where space before is dropped).
             // Only where a chain starts: an unkeepable chain fills pages as usual.
-            let in_chain = i
-                .checked_sub(1)
-                .and_then(|p| measured.get(p))
-                .is_some_and(|p| p.paragraph.style.keep_next);
-            if let Some(kept) = kept_height(&measured, i).filter(|_| !pager.empty && !in_chain) {
+            let kept = (!pager.empty && !in_chain).then(|| kept_height(chain));
+            if let Some(kept) = kept.flatten() {
                 let page = pager.limit() - pager.setup.top;
                 if pager.y + kept > pager.limit() + 0.01 && kept - m.before <= page + 0.01 {
                     pager.new_page(pager.setup, true);
                 }
             }
             place_paragraph(&mut pager, fonts, &mut layout.text, m);
+            in_chain = m.paragraph.style.keep_next;
+            window.pop_front();
         }
     }
     layout.pages = pager.pages;
@@ -950,7 +988,7 @@ mod tests {
         clippy::indexing_slicing
     )]
     use super::*;
-    use crate::model::{ParagraphStyle, TabAlign, TabStop};
+    use crate::model::{TabAlign, TabStop};
     use crate::test_util::{body, document, font, paragraph};
 
     const LOREM: &str = "Typesetting fills each line with as many words as fit, then starts the next line with the word that did not fit. ";
@@ -1418,5 +1456,43 @@ mod tests {
             per_page([filler(44), vec![lines_paragraph(5)]].concat()),
             [47, 2]
         );
+    }
+
+    #[test]
+    fn keep_with_next_ends_at_a_page_break_and_lets_long_paragraphs_split() {
+        let mut heading = paragraph("Heading", ParagraphStyle::default());
+        heading.style.keep_next = true;
+        let mut broken = lines_paragraph(4);
+        broken.style.page_break_before = true;
+        // The next paragraph starts a page anyway: the heading stays.
+        assert_eq!(
+            per_page([filler(47), vec![heading.clone(), broken]].concat()),
+            [48, 4]
+        );
+        // A long paragraph kept with the next may still split.
+        let mut long = lines_paragraph(6);
+        long.style.keep_next = true;
+        assert_eq!(
+            per_page([filler(44), vec![long, lines_paragraph(2)]].concat()),
+            [48, 4]
+        );
+    }
+
+    #[test]
+    fn a_forced_break_at_a_soft_hyphen_draws_no_hyphen_past_the_margin() {
+        let fonts = fonts();
+        let a_width = {
+            let f = fonts.get(body().face).unwrap();
+            f.advance_pt(f.glyph('a').unwrap(), 11.0)
+        };
+        // Exactly as many letters as fill the line, then a soft hyphen.
+        let fill = (468.0 / a_width).floor() as usize;
+        let word = format!("{}\u{AD}{}", "a".repeat(fill), "b".repeat(5));
+        let laid = layout(
+            &document(vec![paragraph(&word, ParagraphStyle::default())]),
+            &fonts,
+        );
+        let first = &laid.pages[0].runs[0];
+        assert!(first.x + run_text(&fonts, first) <= 540.01);
     }
 }
