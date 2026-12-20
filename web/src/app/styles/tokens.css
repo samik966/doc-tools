@@ -1,0 +1,61 @@
+/* Design tokens (docs/DESIGN.md). Components use these through CSS Modules: no hard-coded colours there. */
+:root {
+  color-scheme: light dark;
+
+  /* Colour: the desk, the paper on it, ink, and one pen for actions. */
+  --desk: light-dark(#eceeea, #141619);
+  --paper: light-dark(#ffffff, #1e2125);
+  --ink: light-dark(#191b1f, #e9ebee);
+  --muted: light-dark(#5d636b, #9aa1aa);
+  --rule: light-dark(#d6d9d3, #2e3238);
+  --rule-strong: light-dark(#b9bdb6, #454a52);
+  --pen: light-dark(#2741c9, #93a4ff);
+  --pen-hover: light-dark(#1f35a8, #aab8ff);
+  --on-pen: light-dark(#ffffff, #0f1530);
+  --pen-soft: light-dark(#e3e7fa, #1d2547);
+  --ok: light-dark(#1f7a4d, #6fd39c);
+  --danger: light-dark(#b42318, #ff8a80);
+  --danger-soft: light-dark(#fbe4e1, #3a1a18);
+
+  /* Paper lifts off the desk; nothing else casts a shadow. */
+  --shadow-paper:
+    0 1px 0 light-dark(rgb(0 0 0 / 0.06), rgb(0 0 0 / 0.3)),
+    0 6px 18px -8px light-dark(rgb(27 31 42 / 0.2), rgb(0 0 0 / 0.5));
+
+  /* Type: one family; sizes step by about 1.2. */
+  --font: "Atkinson Hyperlegible Next", "Atkinson Fallback", system-ui, sans-serif;
+  --text-xs: 0.8125rem; /* 13 */
+  --text-sm: 0.875rem; /* 14 */
+  --text-base: 1rem; /* 16 */
+  --text-md: 1.0625rem; /* 17 */
+  --text-lg: 1.25rem; /* 20 */
+  --text-xl: 1.625rem; /* 26 */
+  --text-2xl: clamp(1.875rem, 1.2rem + 2.4vw, 2.75rem); /* 30 → 44 */
+
+  /* Space: 4 px steps. */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+
+  /* Shape. */
+  --radius-sheet: 3px;
+  --radius: 10px;
+  --radius-lg: 14px;
+  --tap: 48px;
+
+  /* Motion: strong ease-out, short. Never ease-in for UI. */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --duration-press: 140ms;
+  --duration-fast: 180ms;
+  --duration-base: 240ms;
+
+  /* Layout. */
+  --content: 1120px;
+  --gutter: var(--space-5);
+}

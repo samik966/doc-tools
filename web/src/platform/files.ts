@@ -44,3 +44,14 @@ const IMAGE_EXTENSIONS = /\.(jpe?g|png|gif|webp|avif|bmp|tiff?|heic|heif)$/i;
 export function isImage(file: File): boolean {
   return file.type.startsWith('image/') || IMAGE_EXTENSIONS.test(file.name);
 }
+
+/** A picked file with a stable id, for list keys and reordering. */
+export interface FileItem {
+  id: string;
+  file: File;
+}
+
+/** Wrap picked files with stable ids for keys and reordering. */
+export function toFileItems(files: File[]): FileItem[] {
+  return files.map((file) => ({ id: crypto.randomUUID(), file }));
+}

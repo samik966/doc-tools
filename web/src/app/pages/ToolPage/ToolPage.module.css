@@ -1,0 +1,26 @@
+.page {
+  padding-block: var(--space-4) var(--space-10);
+}
+.back {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--tap);
+  color: var(--pen);
+  text-decoration: none;
+  font-weight: 650;
+}
+@media (hover: hover) {
+  .back:hover {
+    text-decoration: underline;
+  }
+}
+.title {
+  font-size: var(--text-2xl);
+  line-height: 1.1;
+  margin: var(--space-1) 0 var(--space-2);
+}
+.summary {
+  color: var(--muted);
+  margin: 0 0 var(--space-6);
+  max-width: 40em;
+}

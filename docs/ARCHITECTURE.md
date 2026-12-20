@@ -4,7 +4,7 @@ Everything runs in the browser. Files never leave the device.
 
 ```
 ┌──────────── web/ (React + TypeScript, main thread) ────────────┐
-│  app/  shell, router, home         ui/  generic components     │
+│  app/  shell, routes, pages        components/, hooks/  shared  │
 │  features/<tool>/  one folder per tool, discovered automatically│
 │        │ calls                                                  │
 │  engines/<engine>/  typed client → Web Worker (→ WASM module)   │
@@ -26,6 +26,7 @@ doc-tools/
 ├─ docs/
 │  ├─ ARCHITECTURE.md        this file
 │  ├─ DEPENDENCIES.md        ledger: every dependency, alternatives, measured cost
+│  ├─ DESIGN.md              interface: tokens, type, layout, motion
 │  ├─ ROADMAP.md             milestones and targets
 │  └─ adr/NNNN-*.md          architecture decision records
 ├─ engine/                   Rust cargo workspace
@@ -34,12 +35,16 @@ doc-tools/
 │  └─ wasm/<engine>/         pdf, render: one wasm module each, built separately
 ├─ web/                      Vite + React app
 │  └─ src/
-│     ├─ app/                shell: App, router, Home, ToolPage, global styles
-│     ├─ features/<tool-id>/ manifest.ts · Tool.tsx · (optional) run.ts, *.test.ts
+│     ├─ app/                shell: App, ErrorBoundary, routes.ts, hooks/ (useRoute),
+│     │                      pages/<Page>/ (Home, ToolPage), styles/ (tokens, global)
+│     ├─ features/<tool-id>/ manifest.ts, Tool.tsx; when needed Tool.module.css,
+│     │                      components/, hooks/ and lib/ (pure logic, with tests)
 │     ├─ engines/<engine>/   client.ts (public API) · worker.ts · pkg/ (WASM engines; generated, git-ignored)
 │     ├─ platform/           worker RPC, files, errors; small format helpers used by
 │     │                      several tools or engines (page ranges, ZIP)
-│     └─ ui/                 ToolLayout, FilePicker, FileList, Thumbnail, Choice, Field, ResultCard, useJob, …
+│     ├─ components/<Name>/  shared presentational components: Name.tsx, Name.module.css,
+│     │                      index.ts (Button, Field, FileList, ToolLayout, …)
+│     └─ hooks/              shared hooks: useJob, useSingleFile
 ├─ tests/fixtures/           sample files shared by Rust and web tests
 ├─ scripts/                  build-engine.sh, check-size.mjs
 └─ .github/workflows/        ci.yml (checks, then Pages deploy on main)
@@ -49,19 +54,22 @@ doc-tools/
 
 ```
 app ──► features ──► engines ──► platform
-  │         │                       ▲
-  └────────►└──► ui ────────────────┘   (ui may use platform helpers only)
+ │         │                       ▲
+ └────────►└──► components, hooks ─┘   (shared layers use platform only)
 ```
 
 | Layer | May import | Must not import |
 |---|---|---|
-| `app/` | `features/registry`, `ui`, `platform` | a specific feature's internals |
-| `features/<x>/` | `ui`, `engines/*/client`, `platform`, its own files | other features, `app` |
-| `engines/<x>/` | `platform`, its own files | `features`, `ui`, `app`, other engines |
-| `ui/` | `platform`, other `ui` | `features`, `engines`, `app` |
+| `app/` | `features/registry`, `components`, `hooks`, `platform` | a specific feature's internals, `engines` |
+| `features/<x>/` | `components`, `hooks`, `engines/*/client`, `platform`, its own files | other features, `app` |
+| `engines/<x>/` | `platform`, its own files | `features`, `components`, `hooks`, `app`, other engines |
+| `components/` | `platform`, other `components` | `hooks`, `features`, `engines`, `app` |
+| `hooks/` | `platform`, other `hooks` | `components`, `features`, `engines`, `app` |
 | `platform/` | nothing in `src` | everything else |
 
-Biome's `noRestrictedImports` enforces this per folder (`web/biome.json`). Imports across layers use the `@/` alias. A relative `../` import out of a feature folder is an error.
+Biome's `noRestrictedImports` enforces this per folder (`web/biome.json`), including `features/registry.ts` and `types.ts`, which import no other layer. Imports across layers use the `@/` alias. A relative `../` import out of a feature folder is an error; a feature has at most one level of subfolders.
+
+Folders follow the usual React split: components render, hooks hold state and effects, `lib/` holds pure functions. Shared code is imported from its own module (`@/components/Button`, `@/hooks/useJob`), not through a folder-wide barrel file or a deep path into its folder.
 
 On the Rust side the same rule holds: `crates/*` never depend on `wasm/*` or on `wasm-bindgen`. A `wasm/*` crate holds no logic, only argument conversion.
 
@@ -76,7 +84,6 @@ export const manifest: ToolManifest = {
   title: 'Merge PDF',
   summary: 'Combine several PDFs into one, in the order you choose.',
   category: 'organize',
-  from: 'PDF', to: 'PDF',
   load: () => import('./Tool'),    // own chunk, loaded on demand
 };
 ```
@@ -114,4 +121,4 @@ Errors cross the boundary as `{ code, message }`. Rust returns `Result<_, JsErro
 
 ## Styling
 
-Plain CSS with design tokens as custom properties (`app/tokens.css`), plus CSS Modules per component (built into Vite, no library). Light and dark themes come from `prefers-color-scheme`.
+Plain CSS with design tokens as custom properties (`app/styles/tokens.css`), plus CSS Modules per component (built into Vite, no library). Light and dark themes come from `prefers-color-scheme`.

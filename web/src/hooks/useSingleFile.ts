@@ -1,0 +1,39 @@
+import { useState } from 'react';
+import { type JobState, useJob } from '@/hooks/useJob';
+import { type FileItem, toFileItems } from '@/platform/files';
+
+interface Options<T> {
+  /** Whether a picked file is the right kind. */
+  accept: (file: File) => boolean;
+  /** Read what the tool needs to know about the file, e.g. its page count. */
+  inspect?: (data: ArrayBuffer) => Promise<T>;
+  /** Called whenever the file changes, e.g. to clear a stale result. */
+  onChange?: () => void;
+}
+
+/** One input file for a tool: picking, rejecting, removing, and inspecting it. */
+export function useSingleFile<T>({ accept, inspect, onChange }: Options<T>) {
+  const [items, setItems] = useState<FileItem[]>([]);
+  const [rejected, setRejected] = useState(false);
+  const info = useJob<T>();
+
+  const choose = (files: File[]) => {
+    const picked = files[0];
+    if (!picked) return;
+    const ok = accept(picked);
+    setRejected(!ok);
+    if (!ok) return;
+    setItems(toFileItems([picked]));
+    onChange?.();
+    if (inspect) info.run(async () => inspect(await picked.arrayBuffer()));
+    else info.reset();
+  };
+  const clear = (next: FileItem[]) => {
+    setItems(next);
+    info.reset();
+    onChange?.();
+  };
+
+  const state: JobState<T> = info.state;
+  return { items, file: items[0]?.file, rejected, info: state, choose, clear };
+}

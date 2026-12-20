@@ -1,19 +1,17 @@
 import { useState } from 'react';
+import { Button } from '@/components/Button';
+import { Choice } from '@/components/Choice';
+import { Field } from '@/components/Field';
+import { FileList } from '@/components/FileList';
+import { FilePicker } from '@/components/FilePicker';
+import { ResultCard } from '@/components/ResultCard';
+import { Status } from '@/components/Status';
+import { ToolLayout } from '@/components/ToolLayout';
 import { type ImageFormat, pageSizes, toImages } from '@/engines/render/client';
+import { useJob } from '@/hooks/useJob';
+import { useSingleFile } from '@/hooks/useSingleFile';
 import { isPdf, stripExtension } from '@/platform/files';
-import {
-  Button,
-  Choice,
-  Field,
-  FileList,
-  FilePicker,
-  ResultCard,
-  Status,
-  ToolLayout,
-  useJob,
-  useSingleFile,
-} from '@/ui';
-import { planImages, type Selection } from './plan';
+import { planImages, type Selection } from './lib/plan';
 
 const FORMATS = [
   { value: 'png', label: 'PNG' },
@@ -22,9 +20,9 @@ const FORMATS = [
 ] as const;
 const EXTENSIONS = { png: 'png', jpeg: 'jpg', webp: 'webp' } as const;
 const RESOLUTIONS = [
-  { value: '72', label: 'Screen · 72 dpi' },
-  { value: '150', label: 'Standard · 150 dpi' },
-  { value: '300', label: 'Print · 300 dpi' },
+  { value: '72', label: 'Screen, 72 dpi' },
+  { value: '150', label: 'Standard, 150 dpi' },
+  { value: '300', label: 'Print, 300 dpi' },
 ] as const;
 const SELECTIONS = [
   { value: 'all', label: 'All pages' },
@@ -132,7 +130,7 @@ export default function PdfToImage() {
       <FilePicker
         accept=".pdf,application/pdf"
         label="Choose a PDF"
-        hint="or drop it here · it stays on this device"
+        hint="or drop it here"
         onFiles={input.choose}
       />
       {input.rejected && <Status tone="info">That file isn't a PDF.</Status>}

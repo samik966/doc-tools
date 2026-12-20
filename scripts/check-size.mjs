@@ -1,6 +1,6 @@
-// Fails when a built file exceeds its gzip budget (web/size-budget.json).
-// Initial = what the home page downloads; lazy = tool chunks; plus workers and wasm.
-import { readFileSync, readdirSync } from 'node:fs';
+// Fails when a built file exceeds its budget (web/size-budget.json): gzip bytes, or served bytes for woff2.
+// Initial = what the home page downloads; lazy = tool chunks; plus workers, wasm and fonts.
+import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
@@ -22,17 +22,22 @@ const visit = (key) => {
 for (const [key, chunk] of Object.entries(manifest)) if (chunk.isEntry) visit(key);
 
 const rows = [];
+// woff2 is already Brotli-compressed: count its bytes as served.
+const size = (file) => (file.endsWith('.woff2') ? statSync(join(dist, file)).size : gz(file));
 const check = (label, files, limit) => {
-  const size = files.reduce((sum, f) => sum + gz(f), 0);
-  rows.push({ label, size, limit, ok: size <= limit });
+  const total = files.reduce((sum, f) => sum + size(f), 0);
+  rows.push({ label, size: total, limit, ok: total <= limit });
 };
 
 const assets = readdirSync(join(dist, 'assets')).map((f) => `assets/${f}`);
 const initialFiles = [...initial];
 check('initial JS', initialFiles.filter((f) => f.endsWith('.js')), budget.initialJs);
 check('initial CSS', initialFiles.filter((f) => f.endsWith('.css')), budget.initialCss);
+// The latin subset is fetched by every page; other subsets only when their characters appear.
+const initialFont = assets.filter((f) => /-latin-wght-[^/]+\.woff2$/.test(f));
+check('initial font', initialFont, budget.font);
 for (const f of assets) {
-  if (initial.has(f)) continue;
+  if (initial.has(f) || initialFont.includes(f)) continue;
   if (f.endsWith('.wasm')) {
     // One budget per engine: assets/<engine>_bg-<hash>.wasm
     const engine = /\/([\w-]+?)_bg-[^/]+\.wasm$/.exec(f)?.[1] ?? '';
@@ -44,6 +49,7 @@ for (const f of assets) {
     check(f, [f], limit);
   }
   else if (/\/worker-[^/]+\.js$/.test(f)) check(f, [f], budget.worker);
+  else if (f.endsWith('.woff2')) check(f, [f], budget.font);
   else if (f.endsWith('.js') || f.endsWith('.css')) check(f, [f], budget.lazyChunk);
 }
 

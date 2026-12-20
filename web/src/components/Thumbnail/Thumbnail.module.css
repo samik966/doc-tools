@@ -1,0 +1,19 @@
+.frame {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  background: transparent;
+}
+.picture {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: block;
+  background: #fff; /* page colour, the same in both themes */
+  border-radius: var(--radius-sheet);
+  box-shadow: var(--shadow-paper);
+  transition: transform var(--duration-base) var(--ease-out);
+}
+.frame:not([data-status="done"]) .picture {
+  visibility: hidden;
+}

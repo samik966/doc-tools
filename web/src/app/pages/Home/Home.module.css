@@ -1,0 +1,68 @@
+.home {
+  padding-block: var(--space-6) var(--space-10);
+}
+.intro {
+  margin-bottom: var(--space-8);
+}
+.headline {
+  font-size: var(--text-2xl);
+  line-height: 1.1;
+  margin: 0;
+}
+.lead {
+  color: var(--muted);
+  margin: var(--space-2) 0 0;
+  max-width: 36em;
+}
+.group + .group {
+  margin-top: var(--space-8);
+}
+.heading {
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: var(--muted);
+  margin: 0 0 var(--space-2);
+}
+/* A plain list of rows: the tools are choices, not content to browse. */
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  border-top: 1px solid var(--rule);
+}
+.item {
+  border-bottom: 1px solid var(--rule);
+}
+.row {
+  display: grid;
+  gap: 2px;
+  padding: var(--space-3) 0;
+  min-height: 64px;
+  align-content: center;
+  color: var(--ink);
+  text-decoration: none;
+  transition: transform var(--duration-press) var(--ease-out);
+}
+.row:active {
+  transform: scale(0.99);
+}
+.title {
+  font-size: var(--text-md);
+  font-weight: 700;
+}
+.summary {
+  font-size: var(--text-sm);
+  color: var(--muted);
+}
+@media (hover: hover) {
+  .row:hover .title {
+    color: var(--pen);
+  }
+}
+@media (min-width: 900px) {
+  .list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--space-10);
+  }
+}

@@ -1,0 +1,30 @@
+/* Phone: one column, input first, options and the action under it.
+   Desktop: the document on the left, a flat options panel on the right that stays in view. */
+.layout {
+  display: grid;
+  gap: var(--space-6);
+  align-items: start;
+}
+.panel {
+  display: grid;
+  gap: var(--space-4);
+}
+.panel > p {
+  margin: 0;
+}
+/* A form groups fields for Enter-to-submit without changing the layout. */
+.panel > form {
+  display: contents;
+}
+@media (min-width: 900px) {
+  .layout {
+    grid-template-columns: minmax(0, 1fr) 340px;
+    gap: var(--space-10);
+  }
+  .panel {
+    position: sticky;
+    top: var(--space-6);
+    padding-left: var(--space-8);
+    border-left: 1px solid var(--rule);
+  }
+}

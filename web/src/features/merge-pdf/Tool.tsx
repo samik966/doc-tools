@@ -1,17 +1,13 @@
 import { useState } from 'react';
+import { Button } from '@/components/Button';
+import { FileList } from '@/components/FileList';
+import { FilePicker } from '@/components/FilePicker';
+import { ResultCard } from '@/components/ResultCard';
+import { Status } from '@/components/Status';
+import { ToolLayout } from '@/components/ToolLayout';
 import { merge } from '@/engines/pdf/client';
-import { isPdf } from '@/platform/files';
-import {
-  Button,
-  type FileItem,
-  FileList,
-  FilePicker,
-  ResultCard,
-  Status,
-  ToolLayout,
-  toFileItems,
-  useJob,
-} from '@/ui';
+import { useJob } from '@/hooks/useJob';
+import { type FileItem, isPdf, toFileItems } from '@/platform/files';
 import styles from './Tool.module.css';
 
 export default function MergePdf() {
@@ -66,7 +62,7 @@ export default function MergePdf() {
         accept=".pdf,application/pdf"
         multiple
         label="Choose PDF files"
-        hint="or drop them here · they stay on this device"
+        hint="or drop them here"
         onFiles={add}
       />
       {skipped > 0 && (

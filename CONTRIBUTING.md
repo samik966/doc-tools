@@ -26,7 +26,7 @@ cd web && npm run check && npm run build && npm run size && npm run e2e
 
 **Layers.** See `docs/ARCHITECTURE.md`.
 - A tool lives in `web/src/features/<id>/` and must not import other features.
-- `ui/` and `platform/` stay generic.
+- `components/`, `hooks/` and `platform/` stay generic.
 - Rust domain crates have no WebAssembly dependencies.
 - Biome enforces the web side.
 

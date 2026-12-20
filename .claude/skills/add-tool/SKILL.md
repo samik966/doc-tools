@@ -22,10 +22,10 @@ A tool is self-contained. Follow the steps in order and verify each one.
 
 ## 3. Feature folder
 Create `web/src/features/<tool-id>/`:
-- `manifest.ts`: `export const manifest: ToolManifest = { id, title, summary, category, from, to, load: () => import('./Tool') }`. `id` is kebab-case and becomes the URL `#/<id>`.
-- `Tool.tsx`: default export. Compose from `@/ui` (FilePicker, Button, Progress, ResultCard…) and call `@/engines/<engine>/client`. Use the `useJob` hook from `@/ui` for running/progress/error state.
-- Optional `run.ts` for pure TS logic (validation, ordering), with `run.test.ts` next to it.
-- Never import from another feature or from `@/app`. If two tools need the same thing, move it to `ui/` (UI) or `platform/` (browser helpers), or into the engine.
+- `manifest.ts`: `export const manifest: ToolManifest = { id, title, summary, category, load: () => import('./Tool') }`. `id` is kebab-case and becomes the URL `#/<id>`.
+- `Tool.tsx`: default export. Compose from `@/components/*` and call `@/engines/<engine>/client`. Use `useJob` from `@/hooks/useJob` for running, progress and error state.
+- Optional `lib/` for pure TS logic (validation, ordering), with tests next to it; `components/` and `hooks/` for the tool's own pieces.
+- Never import from another feature or from `@/app`. If two tools need the same thing, move it to `components/` or `hooks/` (UI) or `platform/` (browser helpers), or into the engine.
 → verify: `cd web && npm run check`
 
 ## 4. End-to-end test

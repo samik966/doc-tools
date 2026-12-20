@@ -1,12 +1,17 @@
 ---
 name: react-feature
-description: Coding standards for the React + TypeScript web app (features, ui, engines, platform) — composition, state, accessibility, performance, styling. Use whenever writing or reviewing code in web/.
+description: Coding standards for the React + TypeScript web app (app, features, components, hooks, engines, platform) — composition, state, accessibility, performance, styling. Use whenever writing or reviewing code in web/.
 ---
 
 # React + TypeScript standards
 
+## Structure
+- Shared presentational components live in `components/<Name>/` (`Name.tsx`, `Name.module.css`, and an `index.ts` that re-exports only that component); shared hooks in `hooks/`. Shared components don't import shared hooks, and hooks never render.
+- Inside a feature: `Tool.tsx` at the root, then `components/`, `hooks/` and `lib/` (pure functions) only when needed.
+- Import shared code from its module (`@/components/Button`), never through a folder-wide barrel.
+- A component that knows about PDFs belongs in a feature, not in `components/`.
+
 ## Composition
-- Features compose generic pieces from `@/ui`. A component that knows about PDFs belongs in a feature, not in `ui/`.
 - Shared state is local to the feature. No global store; no context except the app shell's.
 - Props in, events out. No prop drilling more than 2 levels: compose with `children` instead.
 
@@ -17,7 +22,7 @@ description: Coding standards for the React + TypeScript web app (features, ui, 
 
 ## TypeScript
 - `strict` on. No `any`. No non-null `!` assertions on data from files or the engine; check instead.
-- Public types for each layer live next to it (`ui/types.ts`, `features/types.ts`).
+- Types live next to the code that owns them (`features/types.ts`, a component's props in its file).
 
 ## Accessibility
 - Every control is a real `<button>`/`<input>`/`<label>`; 44 px minimum touch target; visible focus ring.
@@ -32,9 +37,9 @@ description: Coding standards for the React + TypeScript web app (features, ui, 
 - Images and thumbnails use `loading="lazy"` / `IntersectionObserver`.
 
 ## Styling
-- Design tokens in `app/tokens.css`; components use CSS Modules (`*.module.css`). No inline style objects except for dynamic values.
+- Design tokens in `app/styles/tokens.css` (see `docs/DESIGN.md`); components use CSS Modules (`*.module.css`). No inline style objects except for dynamic values.
 - Respect `prefers-reduced-motion` and `prefers-color-scheme`.
 
 ## Testing
-- Pure logic (`run.ts`, `platform/*`) has Vitest unit tests.
+- Pure logic (a feature's `lib/`, `platform/*`) has Vitest unit tests.
 - Each tool has one Playwright e2e test of the happy path.

@@ -1,0 +1,76 @@
+import { useState } from 'react';
+import { Button } from '@/components/Button';
+import { type FileItem, formatBytes } from '@/platform/files';
+import styles from './FileList.module.css';
+
+interface Props {
+  items: FileItem[];
+  onChange: (items: FileItem[]) => void;
+  /** Allow changing the order (drag, or the arrow buttons for keyboard/touch). */
+  reorderable?: boolean;
+}
+
+function move<T>(list: T[], from: number, to: number): T[] {
+  const next = [...list];
+  const [item] = next.splice(from, 1);
+  if (item !== undefined) next.splice(to, 0, item);
+  return next;
+}
+
+export function FileList({ items, onChange, reorderable = false }: Props) {
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  if (items.length === 0) return null;
+
+  return (
+    <ol className={styles.list} aria-label="Selected files">
+      {items.map((item, index) => (
+        <li
+          key={item.id}
+          className={`${styles.row} ${dragIndex === index ? styles.dragging : ''}`}
+          draggable={reorderable}
+          onDragStart={() => setDragIndex(index)}
+          onDragEnd={() => setDragIndex(null)}
+          onDragOver={(e) => {
+            if (!reorderable || dragIndex === null || dragIndex === index) return;
+            e.preventDefault();
+            onChange(move(items, dragIndex, index));
+            setDragIndex(index);
+          }}
+        >
+          <span className={styles.index}>{index + 1}</span>
+          <span className={styles.name} title={item.file.name}>
+            {item.file.name}
+          </span>
+          <span className={styles.size}>{formatBytes(item.file.size)}</span>
+          {reorderable && (
+            <>
+              <Button
+                variant="quiet"
+                aria-label={`Move ${item.file.name} up`}
+                disabled={index === 0}
+                onClick={() => onChange(move(items, index, index - 1))}
+              >
+                ↑
+              </Button>
+              <Button
+                variant="quiet"
+                aria-label={`Move ${item.file.name} down`}
+                disabled={index === items.length - 1}
+                onClick={() => onChange(move(items, index, index + 1))}
+              >
+                ↓
+              </Button>
+            </>
+          )}
+          <Button
+            variant="quiet"
+            aria-label={`Remove ${item.file.name}`}
+            onClick={() => onChange(items.filter((i) => i.id !== item.id))}
+          >
+            ✕
+          </Button>
+        </li>
+      ))}
+    </ol>
+  );
+}

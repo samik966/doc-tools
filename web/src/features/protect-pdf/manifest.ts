@@ -5,7 +5,5 @@ export const manifest: ToolManifest = {
   title: 'Protect PDF',
   summary: 'Encrypt a PDF with a password (AES-256) and limit printing, copying or editing.',
   category: 'security',
-  from: 'PDF',
-  to: 'PDF',
   load: () => import('./Tool'),
 };
