@@ -9,7 +9,7 @@ import { type ConvertReport, convert } from '@/engines/docx/client';
 import { compress } from '@/engines/pdf/client';
 import { useJob } from '@/hooks/useJob';
 import { useSingleFile } from '@/hooks/useSingleFile';
-import { isDocx, stripExtension } from '@/platform/files';
+import { DOCX_ACCEPT, isDocx, stripExtension } from '@/platform/files';
 import { describeDifferences, describePages } from './lib/report';
 
 interface Result {
@@ -74,11 +74,7 @@ export default function WordToPdf() {
         </>
       }
     >
-      <FilePicker
-        accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        label="Choose a Word document"
-        onFiles={input.choose}
-      />
+      <FilePicker accept={DOCX_ACCEPT} label="Choose a Word document" onFiles={input.choose} />
       {input.rejected && <Status tone="info">That file isn't a Word document (.docx).</Status>}
       <FileList items={input.items} onChange={input.clear} />
     </ToolLayout>

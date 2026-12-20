@@ -3,6 +3,7 @@
  * PDF engine worker: loads the WASM module on first use and runs operations
  * off the main thread. Exposed methods receive transferred ArrayBuffers.
  */
+import { concat } from '@/platform/concat';
 import { deflate } from '@/platform/deflate';
 import { EngineError } from '@/platform/errors';
 import { imageSamples } from '@/platform/image-samples';
@@ -14,18 +15,6 @@ import init, * as wasm from './pkg/pdf.js';
 
 let ready: Promise<unknown> | undefined;
 const load = () => (ready ??= init());
-
-/** Join buffers into one (one copy, inside the worker) for a single hand-off to WASM. */
-function concat(parts: (ArrayBuffer | Uint8Array)[]): { data: Uint8Array; lengths: Uint32Array } {
-  const lengths = Uint32Array.from(parts, (p) => p.byteLength);
-  const data = new Uint8Array(lengths.reduce((sum, n) => sum + n, 0));
-  let offset = 0;
-  for (const part of parts) {
-    data.set(part instanceof Uint8Array ? part : new Uint8Array(part), offset);
-    offset += part.byteLength;
-  }
-  return { data, lengths };
-}
 
 /** Image kinds, as `pdf_ops::image_kind`. */
 const ENCODED = 0;
