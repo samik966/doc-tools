@@ -1,0 +1,15 @@
+[package]
+name = "docx"
+version = "0.1.0"
+description = "Reads Word (.docx) documents: package, styles, theme fonts and body text, resolved into the typeset model. Pure Rust: no wasm, no I/O."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+typeset.workspace = true
+quick-xml.workspace = true
+miniz_oxide.workspace = true
+
+[lints]
+workspace = true

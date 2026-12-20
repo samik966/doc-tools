@@ -12,5 +12,6 @@ Regenerate them all with `./generate.sh` (needs python3, qpdf, LibreOffice).
 | `encrypted-owner.pdf` | AES-256, owner password only (opens without a password) |
 | `encrypted-user.pdf` | AES-256, user password `user-secret` (must be rejected with a clear error) |
 | `encrypted-legacy.pdf` | AES-128 (revision 4), user password `5µm`, stored in PDFDocEncoding |
+| `report.docx` | Word document written by LibreOffice: headings, Calibri/Cambria, justified text, a page break, A4; 4 pages |
 
 Keep new fixtures under 200 KB and add them to `generate.sh`.
