@@ -1,0 +1,19 @@
+[package]
+name = "docx-wasm"
+version = "0.1.0"
+description = "wasm-bindgen surface for docx. Argument and error conversion only, no logic."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+docx.workspace = true
+typeset.workspace = true
+wasm-bindgen.workspace = true
+
+[lints]
+workspace = true

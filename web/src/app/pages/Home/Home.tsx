@@ -3,6 +3,7 @@ import { DropOverlay } from '@/components/DropOverlay';
 import { FilePicker } from '@/components/FilePicker';
 import { categories, tools } from '@/features/registry';
 import { useWindowDrop } from '@/hooks/useWindowDrop';
+import { DOCX_ACCEPT } from '@/platform/files';
 import { takeHandoff } from '@/platform/handoff';
 import styles from './Home.module.css';
 import { Matches } from './Matches';
@@ -32,7 +33,7 @@ export function Home() {
       <section className={styles.hero} aria-labelledby="home-title">
         <div className={styles.start}>
           <h1 id="home-title" className={styles.headline}>
-            PDF and image tools that never upload your files
+            PDF, Word and image tools that never upload your files
           </h1>
           <p className={styles.lead}>
             Merge, split, convert, compress, unlock and protect, all inside this browser.
@@ -41,10 +42,10 @@ export function Home() {
             <Matches key={pickId} files={picked} onClear={() => setPicked([])} />
           ) : (
             <FilePicker
-              accept=".pdf,application/pdf,image/*"
+              accept={`.pdf,application/pdf,image/*,${DOCX_ACCEPT}`}
               multiple
               label="Choose files"
-              hint="PDFs or images"
+              hint="PDFs, images or Word documents"
               onFiles={pick}
             />
           )}

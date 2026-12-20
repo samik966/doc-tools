@@ -42,5 +42,7 @@ test('explains a file type it cannot open', async ({ page }) => {
     mimeType: 'text/plain',
     buffer: Buffer.from('hello'),
   });
-  await expect(page.getByRole('alert')).toHaveText('Only PDFs and images can be opened here.');
+  await expect(page.getByRole('alert')).toHaveText(
+    'Only PDFs, images and Word documents can be opened here.',
+  );
 });

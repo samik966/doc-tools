@@ -57,6 +57,16 @@ export function isImage(file: File): boolean {
   return file.type.startsWith('image/') || IMAGE_EXTENSIONS.test(file.name);
 }
 
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+/** File picker `accept` value for Word documents. */
+export const DOCX_ACCEPT = `.docx,${DOCX_MIME}`;
+
+/** Whether a File looks like a Word document (.docx, by type or extension). */
+export function isDocx(file: File): boolean {
+  return file.type === DOCX_MIME || file.name.toLowerCase().endsWith('.docx');
+}
+
 /** A picked file with a stable id, for list keys and reordering. */
 export interface FileItem {
   id: string;

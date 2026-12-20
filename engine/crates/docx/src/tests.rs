@@ -1,0 +1,371 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use super::*;
+use crate::zip::tests::zip;
+use std::path::PathBuf;
+use typeset::model::{Align, Block, Inline, LineSpacing, Paragraph};
+
+const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006""#;
+
+const STYLES: &str = r#"<w:docDefaults>
+  <w:rPrDefault><w:rPr><w:rFonts w:asciiTheme="minorHAnsi" w:hAnsiTheme="minorHAnsi"/><w:sz w:val="22"/></w:rPr></w:rPrDefault>
+  <w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault>
+</w:docDefaults>
+<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+<w:style w:type="paragraph" w:styleId="Heading1"><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:before="240" w:after="0"/></w:pPr>
+  <w:rPr><w:rFonts w:asciiTheme="majorHAnsi" w:hAnsiTheme="majorHAnsi"/><w:sz w:val="32"/><w:color w:val="2F5496"/></w:rPr></w:style>"#;
+
+const THEME: &str = r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:fontScheme name="Office">
+<a:majorFont><a:latin typeface="Cambria"/></a:majorFont><a:minorFont><a:latin typeface="Calibri"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>"#;
+
+const A4: &str = r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr>"#;
+
+/// A .docx whose body is `body`, with Word's default styles and theme.
+fn docx(body: &str) -> Vec<u8> {
+    let document = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {W}><w:body>{body}</w:body></w:document>"#
+    );
+    let styles = format!("<w:styles {W}>{STYLES}</w:styles>");
+    let settings = format!(r#"<w:settings {W}><w:defaultTabStop w:val="720"/></w:settings>"#);
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+      <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>"#;
+    let doc_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+      <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+      <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>
+      <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="/word/settings.xml"/>
+      <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com" TargetMode="External"/></Relationships>"#;
+    let core = r#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Annual report</dc:title></cp:coreProperties>"#;
+    zip(&[
+        ("[Content_Types].xml", b"<Types/>"),
+        ("_rels/.rels", rels.as_bytes()),
+        ("word/document.xml", document.as_bytes()),
+        ("word/_rels/document.xml.rels", doc_rels.as_bytes()),
+        ("word/styles.xml", styles.as_bytes()),
+        ("word/theme/theme1.xml", THEME.as_bytes()),
+        ("word/settings.xml", settings.as_bytes()),
+        ("docProps/core.xml", core.as_bytes()),
+    ])
+}
+
+fn paragraphs(document: &Document) -> Vec<&Paragraph> {
+    document
+        .sections
+        .iter()
+        .flat_map(|s| &s.blocks)
+        .map(|Block::Paragraph(p)| p)
+        .collect()
+}
+
+/// Text of a paragraph's runs, with `\t` and `\n` for tabs and breaks.
+fn text(p: &Paragraph) -> String {
+    p.inlines
+        .iter()
+        .map(|i| match i {
+            Inline::Text(t, _) => t.as_str(),
+            Inline::Tab(_) => "\t",
+            Inline::LineBreak | Inline::PageBreak => "\n",
+        })
+        .collect()
+}
+
+#[test]
+fn resolves_paragraphs_styles_and_page_setup() {
+    let (doc, report) = read(&docx(&format!(
+        r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Summary</w:t></w:r></w:p>
+        <w:p><w:pPr><w:jc w:val="both"/></w:pPr><w:r><w:t xml:space="preserve">Plain </w:t></w:r><w:r><w:rPr><w:b/><w:i/></w:rPr><w:t>bold italic</w:t></w:r></w:p>{A4}"#
+    )))
+    .unwrap();
+    assert_eq!(doc.title.as_deref(), Some("Annual report"));
+    assert_eq!(doc.sections.len(), 1);
+    let page = doc.sections[0].page;
+    assert_eq!(
+        (page.width, page.height, page.left, page.tab_stop),
+        (595.3, 841.9, 72.0, 36.0)
+    );
+    let ps = paragraphs(&doc);
+    assert_eq!(ps[0].style.space_before, 12.0);
+    let Inline::Text(_, heading) = &ps[0].inlines[0] else {
+        panic!()
+    };
+    assert_eq!(
+        (heading.face.family, heading.size, heading.color),
+        (Family::Caladea, 16.0, [0x2F, 0x54, 0x96])
+    );
+    assert_eq!(ps[1].style.align, Align::Justify);
+    assert_eq!(ps[1].style.line, LineSpacing::Multiple(259.0 / 240.0));
+    let Inline::Text(_, bold) = &ps[1].inlines[1] else {
+        panic!()
+    };
+    assert_eq!(
+        (
+            bold.face.family,
+            bold.face.bold,
+            bold.face.italic,
+            bold.size
+        ),
+        (Family::Carlito, true, true, 11.0)
+    );
+    assert_eq!(text(ps[1]), "Plain bold italic");
+    assert!(report.substitutions.is_empty());
+}
+
+#[test]
+fn shows_field_results_and_accepted_revisions_only() {
+    let (doc, _) = read(&docx(
+        r#"<w:p><w:r><w:t xml:space="preserve">Page </w:t></w:r>
+        <w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>
+        <w:r><w:t>3</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>
+        <w:ins w:id="1"><w:r><w:t xml:space="preserve"> added</w:t></w:r></w:ins><w:del w:id="2"><w:r><w:delText> removed</w:delText></w:r></w:del>
+        <w:r><w:rPr><w:vanish/></w:rPr><w:t>hidden</w:t></w:r><w:fldSimple w:instr="NUMPAGES"><w:r><w:t xml:space="preserve"> of 9</w:t></w:r></w:fldSimple></w:p>"#,
+    ))
+    .unwrap();
+    assert_eq!(text(paragraphs(&doc)[0]), "Page 3 added of 9");
+}
+
+#[test]
+fn keeps_a_field_result_that_spans_paragraphs() {
+    let (doc, _) = read(&docx(
+        r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>TOC \o "1-3"</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>Intro</w:t></w:r><w:r><w:tab/><w:t>1</w:t></w:r></w:p>
+        <w:p><w:r><w:t>Method</w:t></w:r><w:r><w:tab/><w:t>2</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
+        <w:p><w:r><w:t>After</w:t></w:r></w:p>"#,
+    ))
+    .unwrap();
+    let texts: Vec<String> = paragraphs(&doc).into_iter().map(text).collect();
+    assert_eq!(texts, ["Intro\t1", "Method\t2", "After"]);
+}
+
+#[test]
+fn reads_rows_and_cells_inside_content_controls() {
+    let (doc, _) = read(&docx(
+        r#"<w:tbl><w:sdt><w:sdtContent><w:tr><w:tc><w:p><w:r><w:t>Row</w:t></w:r></w:p></w:tc>
+        <w:sdt><w:sdtContent><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:sdtContent></w:sdt></w:tr></w:sdtContent></w:sdt>
+        <w:customXml><w:tr><w:tc><w:p><w:r><w:t>Custom</w:t></w:r></w:p></w:tc></w:tr></w:customXml></w:tbl>"#,
+    ))
+    .unwrap();
+    let texts: Vec<String> = paragraphs(&doc).into_iter().map(text).collect();
+    assert_eq!(texts, ["Row", "Cell", "Custom"]);
+}
+
+#[test]
+fn closes_a_field_that_ends_in_deleted_text() {
+    let (doc, _) = read(&docx(
+        r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>REF a</w:instrText></w:r>
+        <w:del w:id="1"><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:delText>old</w:delText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:del></w:p>
+        <w:p><w:r><w:t>After</w:t></w:r></w:p>"#,
+    ))
+    .unwrap();
+    let texts: Vec<String> = paragraphs(&doc).into_iter().map(text).collect();
+    assert_eq!(texts, ["", "After"]);
+}
+
+#[test]
+fn adds_no_empty_section_after_a_final_section_break() {
+    let (doc, _) = read(&docx(&format!(
+        r#"<w:p><w:r><w:t>Only</w:t></w:r></w:p><w:p><w:pPr>{A4}</w:pPr></w:p>{A4}"#
+    )))
+    .unwrap();
+    assert_eq!(doc.sections.len(), 1);
+}
+
+#[test]
+fn applies_caps_breaks_and_symbols() {
+    let (doc, _) = read(&docx(
+        r#"<w:p><w:r><w:rPr><w:caps/></w:rPr><w:t>loud</w:t></w:r><w:r><w:br/><w:t>x</w:t><w:br w:type="page"/><w:noBreakHyphen/><w:sym w:font="Symbol" w:char="F0B7"/></w:r>
+        <w:r><w:rPr><w:smallCaps/></w:rPr><w:t>Small Caps</w:t></w:r></w:p>"#,
+    ))
+    .unwrap();
+    let p = paragraphs(&doc)[0];
+    assert_eq!(text(p), "LOUD\nx\n\u{2011}•SMALL CAPS");
+    assert!(p.inlines.iter().any(|i| matches!(i, Inline::PageBreak)));
+    // Small capitals: lowercase letters become smaller capitals.
+    let small: Vec<(&str, f32)> = p
+        .inlines
+        .iter()
+        .filter_map(|i| {
+            if let Inline::Text(t, s) = i {
+                Some((t.as_str(), s.size))
+            } else {
+                None
+            }
+        })
+        .skip(4)
+        .collect();
+    assert_eq!(
+        small,
+        [("S", 11.0), ("MALL", 8.8), (" C", 11.0), ("APS", 8.8)]
+    );
+}
+
+#[test]
+fn splits_sections_and_reads_their_page_setup() {
+    let landscape = r#"<w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/><w:pgMar w:top="-720" w:right="720" w:bottom="720" w:left="720" w:gutter="360"/></w:sectPr>"#;
+    let (doc, _) = read(&docx(&format!(
+        r#"<w:p><w:pPr>{A4}</w:pPr><w:r><w:t>Portrait</w:t></w:r></w:p><w:p><w:r><w:t>Landscape</w:t></w:r></w:p>{landscape}"#
+    )))
+    .unwrap();
+    assert_eq!(doc.sections.len(), 2);
+    let wide = doc.sections[1].page;
+    assert_eq!(
+        (wide.width, wide.height, wide.top, wide.left),
+        (792.0, 612.0, 36.0, 54.0)
+    );
+    assert!(doc.sections[1].new_page);
+}
+
+#[test]
+fn reports_what_it_leaves_out_or_substitutes() {
+    let (doc, report) = read(&docx(
+        r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Aptos" w:hAnsi="Aptos"/></w:rPr><w:t>New default font</w:t></w:r>
+        <w:r><w:drawing/></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>
+        <w:tbl><w:tr><w:tc><w:p><w:r><w:t>A1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>B1</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+        <w:p><mc:AlternateContent><mc:Choice Requires="wps"><w:r><w:drawing/></w:r></mc:Choice><mc:Fallback><w:r><w:pict/></w:r></mc:Fallback></mc:AlternateContent></w:p>
+        <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr></w:pPr><w:r><w:t>Item</w:t></w:r></w:p>
+        <w:p><w:pPr><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr><w:r><w:t>Not an item</w:t></w:r></w:p>
+        <w:sectPr><w:headerReference w:type="default" r:id="rId8"/><w:footerReference w:type="default" r:id="rId9"/></w:sectPr>"#,
+    ))
+    .unwrap();
+    let texts: Vec<String> = paragraphs(&doc).into_iter().map(text).collect();
+    assert_eq!(texts[1..3], ["A1", "B1"]);
+    assert_eq!(
+        report.substitutions,
+        [("Aptos".to_string(), Family::LiberationSans)]
+    );
+    assert_eq!(
+        (report.pictures, report.tables, report.footnotes),
+        (2, 1, 1)
+    );
+    assert_eq!((report.lists, report.headers_footers), (1, 2));
+}
+
+#[test]
+fn rejects_what_is_not_a_docx() {
+    assert_eq!(read(b"plain text").unwrap_err(), Error::NotDocx);
+    assert_eq!(
+        read(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0, 0, 0, 0]).unwrap_err(),
+        Error::Legacy
+    );
+    let empty = zip(&[("[Content_Types].xml", b"<Types/>")]);
+    assert_eq!(
+        read(&empty).unwrap_err(),
+        Error::MissingPart("word/document.xml".into())
+    );
+    let broken = zip(&[("word/document.xml", b"<w:document")]);
+    assert_eq!(read(&broken).unwrap_err().code(), "bad_docx");
+}
+
+#[test]
+fn resolves_relationship_targets() {
+    assert_eq!(
+        resolve("word/document.xml", "styles.xml"),
+        "word/styles.xml"
+    );
+    assert_eq!(
+        resolve("word/document.xml", "../customXml/item1.xml"),
+        "customXml/item1.xml"
+    );
+    assert_eq!(
+        resolve("word/document.xml", "/word/theme/theme1.xml"),
+        "word/theme/theme1.xml"
+    );
+    assert_eq!(resolve("", "word/document.xml"), "word/document.xml");
+}
+
+fn font_file(name: &str) -> Vec<u8> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../web/src/engines/docx/fonts")
+        .join(format!("{name}.woff"));
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+}
+
+/// Run a tool on a PDF; `None` locally when it's missing, a failure in CI.
+fn tool(name: &str, args: &[&str], pdf: &[u8]) -> Option<String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // Unique per call: parallel tests must never share a file.
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!("docx-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{}.pdf", COUNTER.fetch_add(1, Ordering::Relaxed)));
+    std::fs::write(&file, pdf).unwrap();
+    let mut command = std::process::Command::new(name);
+    command.args(args).arg(&file);
+    if name == "pdftotext" {
+        command.arg("-");
+    }
+    match command.output() {
+        Ok(out) => {
+            assert!(
+                out.status.success(),
+                "{name}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            Some(String::from_utf8_lossy(&out.stdout).into_owned())
+        }
+        Err(_) if std::env::var_os("CI").is_none() => None,
+        Err(e) => panic!("{name} is required in CI: {e}"),
+    }
+}
+
+/// The font files a document needs, and the document rendered with them.
+fn convert(data: &[u8]) -> (Vec<String>, typeset::Rendered, Report) {
+    let (document, report) = read(data).unwrap();
+    let names: Vec<String> = typeset::fonts_needed(&document)
+        .into_iter()
+        .map(|(f, e)| f.file_name(e))
+        .collect();
+    let files: Vec<Vec<u8>> = names.iter().map(|n| font_file(n)).collect();
+    let refs: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    let rendered = typeset::render(&document, &refs).unwrap();
+    (names, rendered, report)
+}
+
+#[test]
+fn converts_to_a_pdf_with_real_text() {
+    let data = docx(&format!(
+        r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Résumé</w:t></w:r></w:p>
+        <w:p><w:r><w:t xml:space="preserve">Born in Zürich; speaks Ελληνικά. </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>Bold</w:t></w:r></w:p>{A4}"#
+    ));
+    let (names, out, report) = convert(&data);
+    assert_eq!(
+        names,
+        ["carlito-regular-ext", "carlito-bold", "caladea-regular"]
+    );
+    assert_eq!((out.pages, out.missing_glyphs), (1, 0));
+    assert_eq!(report, Report::default());
+    tool("qpdf", &["--check"], &out.pdf);
+    if let Some(text) = tool("pdftotext", &[], &out.pdf) {
+        assert!(
+            text.contains("Résumé") && text.contains("Born in Zürich; speaks Ελληνικά. Bold"),
+            "{text}"
+        );
+    }
+}
+
+/// A document as LibreOffice writes it. LibreOffice renders it in 4 pages
+/// too, though it breaks elsewhere: for its own files it keeps its native
+/// spacing rules (the larger of space after and before, and the extra of
+/// multiple line spacing below the line), where Word adds both spacings and
+/// puts the extra above.
+#[test]
+fn lays_out_a_libreoffice_document() {
+    let data = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../tests/fixtures/report.docx"
+    ))
+    .unwrap();
+    let (_, out, report) = convert(&data);
+    assert_eq!((out.pages, out.missing_glyphs), (4, 0));
+    assert_eq!(report, Report::default());
+    tool("qpdf", &["--check"], &out.pdf);
+    if let Some(text) = tool("pdftotext", &[], &out.pdf) {
+        assert!(
+            text.contains("Quarterly fixture report") && text.contains("naïve, Ærø"),
+            "{text}"
+        );
+    }
+}

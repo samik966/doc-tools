@@ -83,3 +83,28 @@ srgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
 gradient("RGB", 20, 10).save("icc.jpg", quality=80, icc_profile=srgb)
 gradient("RGB", 20, 10).save("icc-exif6.png", icc_profile=srgb, exif=exif.tobytes())
 PY
+
+# 8. report.docx: a Word document as LibreOffice writes it, for Word → PDF:
+#    headings, Calibri and Cambria body text, bold/italic/underline, centred
+#    and justified paragraphs, a forced page break, A4 margins, about 3 pages.
+python3 - "$tmp/report.html" <<'PY'
+import sys
+words = ("Every paragraph in this fixture is synthetic text that wraps across "
+         "several lines so line breaking, justification and pagination are exercised. ")
+body = [
+  '<h1 style="font-family:Cambria;text-align:center">Quarterly fixture report</h1>',
+  '<p style="font-family:Calibri;font-size:11pt">An opening paragraph with <b>bold</b>, '
+  '<i>italic</i> and <u>underlined</u> words, and accented letters: café, naïve, Ærø.</p>',
+]
+for n in range(1, 13):
+  body.append(f'<h2 style="font-family:Cambria">Section {n}</h2>')
+  body.append(f'<p style="font-family:Calibri;font-size:11pt;text-align:justify">{words * 4}</p>')
+  if n == 6:
+    body.append('<p style="page-break-before:always;font-family:Calibri">After a page break.</p>')
+open(sys.argv[1], "w").write(
+  '<html><head><style>@page { size: 21cm 29.7cm; margin: 2.5cm }</style></head><body>'
+  + "".join(body) + "</body></html>")
+PY
+# Import as a Writer document, not Writer/Web (which collapses paragraph spacing like HTML).
+soffice --headless --infilter='HTML (StarWriter)' --convert-to 'docx:MS Word 2007 XML' --outdir "$tmp" "$tmp/report.html" >/dev/null
+cp "$tmp/report.docx" report.docx

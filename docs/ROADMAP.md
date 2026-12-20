@@ -7,7 +7,7 @@
 | M2 | Page rendering (thumbnails, PDF → image, visual page organizer), image conversion | Done |
 | M3 | Unlock (password removal), protect (AES-256, permissions) | Done |
 | UI | Design pass: visual system, motion, optimistic feedback, progress for long jobs | Planned |
-| M4 | DOCX → PDF with real text: style resolution, line breaking, pagination, font subsetting | Planned |
+| M4 | DOCX → PDF with real text: style resolution, line breaking, pagination, font subsetting | In progress |
 | M5 | PDF → DOCX: reading order, paragraphs, headings, lists, tables | Planned |
 | M6 | Offline support (service worker), lossy image recompression, performance pass | Planned |
 
@@ -16,7 +16,7 @@
 - No file data leaves the device. Enforced by CSP and by an e2e check on every test.
 - Home page JS ≤ 80 KB gzip. Engines and tools load on demand. Budgets live in `web/size-budget.json`.
 - No long tasks on the main thread during processing. All parsing and encoding runs in workers.
-- Every generated PDF passes `qpdf --check`. Every generated DOCX opens in LibreOffice (from M4).
+- Every generated PDF passes `qpdf --check`. Every generated DOCX opens in LibreOffice (from M5).
 
 ## Technical approach for later milestones
 
@@ -24,12 +24,13 @@
 
 **Encryption (M3).** Decryption is provided by `hayro-syntax`. Writing uses AES-256 (revision 6, ISO 32000-2 §7.6.4) with RustCrypto: see ADR 0007.
 
-**DOCX → PDF (M4).**
-- Style resolution follows ECMA-376 order: document defaults → table → numbering → paragraph chain → character → direct formatting.
-- Line breaking uses Knuth–Plass for justified text and greedy breaking otherwise.
-- Shaping uses `rustybuzz`.
-- Fonts are subset with `subsetter` and embedded as CIDFontType2 with a ToUnicode map, so text stays selectable.
-- Metric-compatible open fonts (Carlito, Caladea, Liberation) keep line and page breaks close to Word.
+**DOCX → PDF (M4).** Own layout engine: see ADR 0009.
+- Style resolution follows ECMA-376 order: document defaults → paragraph style chain → character style chain → direct formatting.
+- Greedy line breaking (UAX #14 opportunities), as Word does; Knuth–Plass would move breaks away from Word's.
+- No shaping: advance widths only, matching Word's defaults (no kerning, no ligatures).
+- Own TrueType reader and subsetter; fonts embedded as CIDFontType2 with a ToUnicode map, so text stays selectable.
+- Metric-compatible open fonts (Carlito, Caladea, Liberation), cut at build time and fetched per document, keep line and page breaks close to Word.
+- Delivered in steps: text, styles and page setup first; then lists, tabs, keep rules, headers and footers, links and outline; then tables; then pictures and footnotes.
 
 **PDF → DOCX (M5).**
 - Text runs are grouped into lines by baseline clustering.
@@ -43,3 +44,4 @@
 - Merge and split don't carry bookmarks or form fields across documents yet. Single-document operations keep them; links to pages left out become null.
 - Text stamps (page numbers, watermark) use the standard Helvetica font, so characters outside Latin-1 aren't supported until M4 adds font embedding.
 - Legacy `.doc` (pre-2007 binary) isn't supported.
+- Word to PDF doesn't yet lay out lists, custom tab stops, headers and footers, tables (shown as text), pictures or footnotes; the tool reports what it left out. Odd- and even-page section starts begin on the next page.

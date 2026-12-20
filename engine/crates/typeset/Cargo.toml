@@ -1,0 +1,18 @@
+[package]
+name = "typeset"
+version = "0.1.0"
+description = "Lays out styled text into pages and writes them as PDF with embedded, subset TrueType fonts. Pure Rust: no wasm, no I/O."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pdf-writer.workspace = true
+miniz_oxide.workspace = true
+unicode-linebreak.workspace = true
+
+[dev-dependencies]
+hayro-syntax.workspace = true
+
+[lints]
+workspace = true

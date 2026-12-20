@@ -1,5 +1,5 @@
 import type { ToolManifest } from '@/features/registry';
-import { isImage, isPdf } from '@/platform/files';
+import { isDocx, isImage, isPdf } from '@/platform/files';
 
 export type Kind = ToolManifest['accepts']['kind'];
 
@@ -8,12 +8,13 @@ export function kindOf(files: readonly File[]): Kind | undefined {
   if (files.length === 0) return undefined;
   if (files.every(isPdf)) return 'pdf';
   if (files.every(isImage)) return 'image';
+  if (files.every(isDocx)) return 'docx';
   return undefined;
 }
 
-/** Whether any file is neither a PDF nor an image. */
+/** Whether any file is not a PDF, an image or a Word document. */
 export const hasUnsupported = (files: readonly File[]) =>
-  files.some((f) => !isPdf(f) && !isImage(f));
+  files.some((f) => !isPdf(f) && !isImage(f) && !isDocx(f));
 
 /**
  * Tools that take these files, in list order. A password-protected PDF gets

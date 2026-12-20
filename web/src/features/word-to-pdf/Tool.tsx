@@ -1,0 +1,82 @@
+import { ActionBar } from '@/components/ActionBar';
+import { Button } from '@/components/Button';
+import { FileList } from '@/components/FileList';
+import { FilePicker } from '@/components/FilePicker';
+import { ResultCard } from '@/components/ResultCard';
+import { Status } from '@/components/Status';
+import { ToolLayout } from '@/components/ToolLayout';
+import { type ConvertReport, convert } from '@/engines/docx/client';
+import { compress } from '@/engines/pdf/client';
+import { useJob } from '@/hooks/useJob';
+import { useSingleFile } from '@/hooks/useSingleFile';
+import { DOCX_ACCEPT, isDocx, stripExtension } from '@/platform/files';
+import { describeDifferences, describePages } from './lib/report';
+
+interface Result {
+  data: Uint8Array;
+  report: ConvertReport;
+}
+
+/** Lay the document out, then pack the PDF's streams with the PDF engine. */
+async function toPdf(file: File): Promise<Result> {
+  const { data, report } = await convert(await file.arrayBuffer());
+  const packed = await compress(data.buffer as ArrayBuffer);
+  return { data: packed.data, report };
+}
+
+export default function WordToPdf() {
+  const job = useJob<Result>();
+  const input = useSingleFile({ accept: isDocx, onChange: job.reset });
+  const { file } = input;
+
+  const run = () => {
+    if (file) job.run(() => toPdf(file));
+  };
+
+  const { state } = job;
+  return (
+    <ToolLayout
+      dropping={input.dropping}
+      panel={
+        <>
+          <p>
+            Lays out the text, styles and page setup of a .docx file and writes a PDF whose text can
+            be selected and searched. Fonts are embedded.
+          </p>
+          <ActionBar>
+            {state.status === 'running' && <Status tone="working">Converting…</Status>}
+            {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
+            {state.status === 'done' ? (
+              <>
+                {describeDifferences(state.result.report).map((note) => (
+                  <Status key={note} tone="info">
+                    {note}
+                  </Status>
+                ))}
+                <ResultCard
+                  name={`${file ? stripExtension(file.name) : 'document'}.pdf`}
+                  data={state.result.data}
+                  mime="application/pdf"
+                  ms={state.ms}
+                  details={describePages(state.result.report)}
+                />
+              </>
+            ) : (
+              <Button
+                variant="primary"
+                disabled={!file || state.status === 'running'}
+                onClick={run}
+              >
+                Convert to PDF
+              </Button>
+            )}
+          </ActionBar>
+        </>
+      }
+    >
+      <FilePicker accept={DOCX_ACCEPT} label="Choose a Word document" onFiles={input.choose} />
+      {input.rejected && <Status tone="info">That file isn't a Word document (.docx).</Status>}
+      <FileList items={input.items} onChange={input.clear} />
+    </ToolLayout>
+  );
+}

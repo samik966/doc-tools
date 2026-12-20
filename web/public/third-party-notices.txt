@@ -32,7 +32,11 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
-The interface uses Atkinson Hyperlegible Next, distributed under the SIL Open Font License 1.1:
+The Word to PDF tool embeds subsets of Carlito, Caladea and Liberation in the PDFs it writes; Carlito and Liberation are renamed (DT Sans; DT Grotesk, DT Roman, DT Mono) as their Reserved Font Names require. The interface uses Atkinson Hyperlegible Next. All are distributed under the SIL Open Font License 1.1:
+
+Carlito: Copyright (c) 2010-2013 by tyPoland Lukasz Dziedzic with Reserved Font Name "Carlito".
+Caladea: Copyright 2012 The Caladea Project Authors (https://github.com/huertatipografica/Caladea).
+Liberation: Digitized data copyright (c) 2010 Google Corporation. Copyright (c) 2012 Red Hat, Inc. with Reserved Font Name Liberation.
 
 Copyright 2020-2024 The Atkinson Hyperlegible Next Project Authors (https://github.com/googlefonts/atkinson-hyperlegible-next) AtkinsonHyperlegibleNext-Italic[wght].ttf: Copyright 2020-2024 The Atkinson Hyperlegible Next Project Authors (https://github.com/googlefonts/atkinson-hyperlegible-next)
 

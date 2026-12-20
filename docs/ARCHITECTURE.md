@@ -31,15 +31,17 @@ doc-tools/
 │  └─ adr/NNNN-*.md          architecture decision records
 ├─ engine/                   Rust cargo workspace
 │  ├─ crates/<domain>/       pdf-ops: merge.rs, split.rs, … (one module per operation);
-│  │                         pdf-render: page rendering
-│  └─ wasm/<engine>/         pdf, render: one wasm module each, built separately
+│  │                         pdf-render: page rendering; typeset: fonts, line breaking,
+│  │                         pagination, PDF output; docx: reads Word documents into typeset
+│  └─ wasm/<engine>/         pdf, render, docx: one wasm module each, built separately
 ├─ web/                      Vite + React app
 │  └─ src/
 │     ├─ app/                shell: App, ErrorBoundary, routes.ts, hooks/ (useRoute),
 │     │                      pages/<Page>/ (Home, ToolPage), styles/ (tokens, global)
 │     ├─ features/<tool-id>/ manifest.ts, Tool.tsx; when needed Tool.module.css,
 │     │                      components/, hooks/ and lib/ (pure logic, with tests)
-│     ├─ engines/<engine>/   client.ts (public API) · worker.ts · pkg/ (WASM engines; generated, git-ignored)
+│     ├─ engines/<engine>/   client.ts (public API) · worker.ts · pkg/ (WASM engines; generated, git-ignored);
+│     │                      docx also holds fonts/ (cut by scripts/cut-fonts.py)
 │     ├─ platform/           worker RPC (with progress), files, errors, the home-to-tool file
 │     │                      handoff, view transitions; small format helpers used by several
 │     │                      tools or engines (page ranges, ZIP)
@@ -47,7 +49,7 @@ doc-tools/
 │     │                      index.ts (ActionBar, Button, FileList, Icon, ToolLayout, …)
 │     └─ hooks/              shared hooks: useJob, useSingleFile, useHandoff, useWindowDrop
 ├─ tests/fixtures/           sample files shared by Rust and web tests
-├─ scripts/                  build-engine.sh, check-size.mjs
+├─ scripts/                  build-engine.sh, check-size.mjs, cut-fonts.py
 └─ .github/workflows/        ci.yml (checks, then Pages deploy on main)
 ```
 
@@ -95,6 +97,7 @@ The home page takes files first. It offers the tools whose `accepts` matches the
 
 - **Add a tool:** create `features/<id>/` with a manifest and a component. If it needs new engine work, add a module in `engine/crates/<domain>/` and one export in `engine/wasm/<engine>/`.
 - **Remove a tool:** delete its feature folder, plus its engine module and export if nothing else uses them. Nothing else changes.
+- **A new kind of input file** (as `docx` in M4) is shared, not owned by one tool: its `Accepts` kind in `features/types.ts`, its check in `platform/files.ts`, `app/pages/Home/match.ts` and the home picker's `accept`.
 - **Add an engine** (as `render` in M2, `docx` in M4):
   1. An ADR for the choice and its cost.
   2. A crate in `engine/crates/`, a binding crate in `engine/wasm/<name>/` and `web/src/engines/<name>/` (worker, client).
@@ -104,7 +107,7 @@ The home page takes files first. It offers the tools whose `accepts` matches the
 
   An engine built only on browser APIs (`image`, ADR 0006) is just a worker and a client: no crate, no WASM budget.
 
-  Engines never import each other or share state.
+  Engines never import each other or share state. A feature that needs two chains them: Word to PDF passes the docx engine's output through the PDF engine's `compress`.
 
 ## Engine call path
 

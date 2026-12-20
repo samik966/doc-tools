@@ -20,9 +20,14 @@ hayro = { version = "=0.10.0", default-features = false, features = ["embed-font
 aes = { version = "=0.9.4", default-features = false }
 cbc = { version = "=0.2.1", default-features = false, features = ["alloc", "block-padding"] }
 sha2 = { version = "=0.11.3", default-features = false }
+# Word to PDF (ADR 0009): OOXML parts, and Unicode line break opportunities (UAX #14).
+quick-xml = { version = "=0.42.0", default-features = false }
+unicode-linebreak = { version = "=0.1.5", default-features = false }
 wasm-bindgen = { version = "=0.2.130", default-features = false, features = ["std"] }
 pdf-ops = { path = "crates/pdf-ops" }
 pdf-render = { path = "crates/pdf-render" }
+typeset = { path = "crates/typeset" }
+docx = { path = "crates/docx" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
