@@ -7,8 +7,8 @@
 
 use crate::font::{FaceId, Font};
 use crate::model::{
-    Align, Baseline, Block, Document, Inline, LineSpacing, PageSetup, Paragraph, ParagraphStyle,
-    RunStyle, TabAlign, TabStop,
+    Align, Baseline, Block, Document, Field, FieldKind, Inline, LineSpacing, NumberFormat,
+    PageSetup, Paragraph, ParagraphStyle, RunStyle, Section, SectionStart, TabAlign, TabStop,
 };
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use unicode_linebreak::{linebreaks, BreakOpportunity};
@@ -61,13 +61,35 @@ fn stand_in(ch: char) -> Option<char> {
 }
 
 /// A laid-out page.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Page {
     pub width: f32,
     pub height: f32,
     /// Filled rectangles, drawn before the text.
     pub rects: Vec<Rect>,
     pub runs: Vec<TextRun>,
+    pub links: Vec<LinkArea>,
+}
+
+/// A clickable area; `y` is its top, from the top of the page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LinkArea {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// Index into the document's links.
+    pub link: usize,
+}
+
+/// A heading in the document outline.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutlineItem {
+    pub level: u8,
+    pub title: String,
+    pub page: usize,
+    /// Top of the heading's first line, from the top of the page.
+    pub y: f32,
 }
 
 /// Glyphs of one face, size and colour on one baseline.
@@ -101,6 +123,9 @@ pub struct Layout {
     pub text: BTreeMap<FaceId, BTreeMap<u16, char>>,
     /// Characters no loaded font has (drawn as `.notdef`).
     pub missing: usize,
+    pub outline: Vec<OutlineItem>,
+    /// Where each anchor's paragraph starts: page index and top.
+    pub anchors: Vec<(String, usize, f32)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +140,50 @@ enum Kind {
     Invisible,
     /// Invisible, except as a hyphen at the end of a line broken after it.
     SoftHyphen,
+    /// Measured with an estimate, drawn with the value where it lands.
+    Field(Field),
+}
+
+/// What fields show on a page.
+#[derive(Debug, Clone, Copy)]
+struct FieldValues {
+    page: u32,
+    format: NumberFormat,
+    pages: u32,
+    section_pages: u32,
+}
+
+impl FieldValues {
+    fn text(&self, field: Field) -> String {
+        let (n, default) = match field.kind {
+            FieldKind::Page => (self.page, self.format),
+            FieldKind::Pages => (self.pages, NumberFormat::Decimal),
+            FieldKind::SectionPages => (self.section_pages, NumberFormat::Decimal),
+        };
+        field.format.unwrap_or(default).format(n)
+    }
+}
+
+/// Glyphs drawing `text`: face, glyph and width each.
+/// Glyphs drawing `text`: face, glyph, width, and whether a font has it.
+fn glyphs(
+    fonts: &Fonts,
+    style: &RunStyle,
+    size: f32,
+    text: &str,
+    glyph_text: &mut GlyphText,
+) -> Vec<(FaceId, u16, f32, bool)> {
+    text.chars()
+        .map(|ch| {
+            let (face, glyph, found) = fonts.resolve(style.face, ch);
+            record(glyph_text, face, glyph, ch);
+            let width = fonts
+                .get(face)
+                .map_or(size * 0.5, |f| f.advance_pt(glyph, size))
+                + style.char_spacing;
+            (face, glyph, width, found)
+        })
+        .collect()
 }
 
 /// One character of a paragraph, measured.
@@ -171,7 +240,12 @@ fn metrics(fonts: &Fonts, style: &RunStyle) -> (f32, f32) {
 }
 
 /// Measure a paragraph's characters and find its break opportunities.
-fn items<'a>(fonts: &Fonts, paragraph: &'a Paragraph, layout: &mut Layout) -> Vec<Item<'a>> {
+fn items<'a>(
+    fonts: &Fonts,
+    paragraph: &'a Paragraph,
+    layout: &mut Layout,
+    values: FieldValues,
+) -> Vec<Item<'a>> {
     let mut items = Vec::new();
     let mut text = String::new();
     for inline in &paragraph.inlines {
@@ -180,6 +254,8 @@ fn items<'a>(fonts: &Fonts, paragraph: &'a Paragraph, layout: &mut Layout) -> Ve
             Inline::Tab(s) => ("\t", s),
             Inline::LineBreak => ("\n", &paragraph.mark),
             Inline::PageBreak => ("\n", &paragraph.mark),
+            // One item, breaking like a digit.
+            Inline::Field(_, s) => ("0", s),
         };
         let (size, rise) = match style.baseline {
             Baseline::Normal => (style.size, 0.0),
@@ -191,6 +267,7 @@ fn items<'a>(fonts: &Fonts, paragraph: &'a Paragraph, layout: &mut Layout) -> Ve
                 (Inline::Tab(_), _) => Kind::Tab,
                 (Inline::LineBreak, _) => Kind::LineBreak,
                 (Inline::PageBreak, _) => Kind::PageBreak,
+                (Inline::Field(field, _), _) => Kind::Field(*field),
                 (_, '\u{AD}') => Kind::SoftHyphen,
                 (_, '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FEFF}') => Kind::Invisible,
                 (_, ' ') => Kind::Space,
@@ -216,6 +293,12 @@ fn items<'a>(fonts: &Fonts, paragraph: &'a Paragraph, layout: &mut Layout) -> Ve
                     (face, glyph, true) => (face, glyph, 0.0, advance(face, glyph)),
                     _ => (style.face, 0, 0.0, 0.0),
                 },
+                Kind::Field(field) => {
+                    let text = values.text(field);
+                    let drawn = glyphs(fonts, style, size, &text, &mut layout.text);
+                    layout.missing += drawn.iter().filter(|g| !g.3).count();
+                    (style.face, 0, drawn.iter().map(|g| g.2).sum(), 0.0)
+                }
                 _ => (style.face, 0, 0.0, 0.0),
             };
             text.push(ch);
@@ -474,36 +557,188 @@ fn line_height(
     (height, height - descent)
 }
 
+/// A page's place in the document.
+#[derive(Debug, Clone, Copy)]
+struct PageInfo {
+    section: usize,
+    number: u32,
+    /// The section's first page.
+    first: bool,
+}
+
+/// Heights of a section's headers or footers.
+#[derive(Debug, Clone, Copy, Default)]
+struct Heights {
+    default: f32,
+    first: Option<f32>,
+    even: Option<f32>,
+}
+
+impl Heights {
+    /// As [`Margins::for_page`](crate::model::Margins::for_page).
+    fn for_page(&self, first: bool, number: u32) -> f32 {
+        match (self.first, self.even) {
+            (Some(h), _) if first => h,
+            (_, Some(h)) if number % 2 == 0 => h,
+            _ => self.default,
+        }
+    }
+}
+
+/// Page counts from an earlier pass, for fields in the body.
+#[derive(Debug, Clone, Default)]
+struct Totals {
+    pages: u32,
+    section_pages: Vec<u32>,
+}
+
 struct Pager {
     pages: Vec<Page>,
+    info: Vec<PageInfo>,
     setup: PageSetup,
+    /// The current page's body area, top to bottom.
+    top: f32,
+    bottom: f32,
     y: f32,
     /// Nothing placed on the current page yet.
     empty: bool,
     /// The current page started because the previous one was full.
     natural: bool,
+    section: usize,
+    format: NumberFormat,
+    headers: Heights,
+    footers: Heights,
+    /// The next page's number, where a section restarts numbering.
+    restart: Option<u32>,
+    /// The next page is its section's first.
+    section_first: bool,
+    totals: Option<Totals>,
+    /// Record headings and anchors (not in headers and footers).
+    marks: bool,
+    outline: Vec<OutlineItem>,
+    anchors: Vec<(String, usize, f32)>,
 }
 
 impl Pager {
-    fn new_page(&mut self, setup: PageSetup, natural: bool) {
-        self.setup = setup;
+    fn new(setup: PageSetup, totals: Option<Totals>) -> Pager {
+        Pager {
+            pages: Vec::new(),
+            info: Vec::new(),
+            setup,
+            top: setup.top,
+            bottom: setup.height - setup.bottom,
+            y: setup.top,
+            empty: true,
+            natural: false,
+            section: 0,
+            format: NumberFormat::Decimal,
+            headers: Heights::default(),
+            footers: Heights::default(),
+            restart: None,
+            section_first: true,
+            totals,
+            marks: true,
+            outline: Vec::new(),
+            anchors: Vec::new(),
+        }
+    }
+
+    /// Pages from here on belong to section `index`.
+    fn begin_section(&mut self, index: usize, section: &Section, heights: [Heights; 2]) {
+        self.section = index;
+        self.setup = section.page;
+        self.format = section.numbering.format;
+        [self.headers, self.footers] = heights;
+        self.restart = section.numbering.start;
+        self.section_first = true;
+    }
+
+    fn number(&self) -> u32 {
+        self.info.last().map_or(0, |i| i.number)
+    }
+
+    fn next_number(&self) -> u32 {
+        self.restart.unwrap_or(self.number() + 1)
+    }
+
+    fn new_page(&mut self, natural: bool) {
+        let setup = self.setup;
         self.pages.push(Page {
             width: setup.width,
             height: setup.height,
             rects: Vec::new(),
             runs: Vec::new(),
+            links: Vec::new(),
         });
-        self.y = setup.top;
+        self.info.push(PageInfo {
+            section: self.section,
+            number: self.next_number(),
+            first: std::mem::take(&mut self.section_first),
+        });
+        self.restart = None;
+        self.frame();
         self.empty = true;
         self.natural = natural;
     }
 
+    /// Give the current, still empty page to the section begun last.
+    fn adopt(&mut self) {
+        let number = self.restart.take().unwrap_or(self.number());
+        let first = std::mem::take(&mut self.section_first);
+        if let Some(info) = self.info.last_mut() {
+            *info = PageInfo {
+                section: self.section,
+                number,
+                first,
+            };
+        }
+        let setup = self.setup;
+        if let Some(page) = self.pages.last_mut() {
+            (page.width, page.height) = (setup.width, setup.height);
+        }
+        self.frame();
+    }
+
+    /// Set the body area of the current page: the margins, pushed in by a
+    /// header or footer that reaches past them.
+    fn frame(&mut self) {
+        let (first, number) = self.info.last().map_or((true, 1), |i| (i.first, i.number));
+        let s = self.setup;
+        self.top = s.top.max(s.header + self.headers.for_page(first, number));
+        self.bottom =
+            (s.height - s.bottom).min(s.height - s.footer - self.footers.for_page(first, number));
+        self.y = self.top;
+    }
+
     fn limit(&self) -> f32 {
-        self.setup.height - self.setup.bottom
+        self.bottom
     }
 
     fn page(&mut self) -> Option<&mut Page> {
         self.pages.last_mut()
+    }
+
+    /// Field values on the current page: totals from an earlier pass, or
+    /// the counts so far.
+    fn values(&self) -> FieldValues {
+        let section = self.section;
+        let so_far = || {
+            let pages = self.info.iter().filter(|i| i.section == section).count();
+            u32::try_from(pages).unwrap_or(u32::MAX)
+        };
+        FieldValues {
+            page: self.number(),
+            format: self.format,
+            pages: self.totals.as_ref().map_or_else(
+                || u32::try_from(self.pages.len()).unwrap_or(u32::MAX),
+                |t| t.pages,
+            ),
+            section_pages: self
+                .totals
+                .as_ref()
+                .and_then(|t| t.section_pages.get(section).copied())
+                .unwrap_or_else(so_far),
+        }
     }
 }
 
@@ -529,11 +764,11 @@ fn measure<'a>(
     layout: &mut Layout,
     setup: PageSetup,
     paragraph: &'a Paragraph,
-    before: f32,
-    after: f32,
+    (before, after): (f32, f32),
+    values: FieldValues,
 ) -> Measured<'a> {
     let style = &paragraph.style;
-    let items = items(fonts, paragraph, layout);
+    let items = items(fonts, paragraph, layout, values);
     let base = setup.width - setup.left - setup.right - style.indent_left - style.indent_right;
     let lines = break_lines(
         &items,
@@ -648,36 +883,112 @@ fn spacing(paragraphs: &[&Paragraph], i: usize) -> (f32, f32) {
 
 /// Lay out a document with the given fonts.
 pub fn layout(document: &Document, fonts: &Fonts) -> Layout {
+    let (laid, totals) = pass(document, fonts, None);
+    // Page counts in the body are known only once it is laid out: once more.
+    let counts = document
+        .sections
+        .iter()
+        .flat_map(|s| &s.blocks)
+        .any(|Block::Paragraph(p)| {
+            p.inlines
+                .iter()
+                .any(|i| matches!(i, Inline::Field(f, _) if f.kind != FieldKind::Page))
+        });
+    if counts {
+        pass(document, fonts, Some(totals)).0
+    } else {
+        laid
+    }
+}
+
+fn paragraphs(blocks: &[Block]) -> Vec<&Paragraph> {
+    blocks.iter().map(|Block::Paragraph(p)| p).collect()
+}
+
+/// Measure blocks laid out on their own, one after another.
+fn measure_all<'a>(
+    fonts: &Fonts,
+    layout: &mut Layout,
+    setup: PageSetup,
+    paragraphs: &[&'a Paragraph],
+    values: FieldValues,
+) -> Vec<Measured<'a>> {
+    (0..paragraphs.len())
+        .filter_map(|i| {
+            let paragraph = paragraphs.get(i)?;
+            Some(measure(
+                fonts,
+                layout,
+                setup,
+                paragraph,
+                spacing(paragraphs, i),
+                values,
+            ))
+        })
+        .collect()
+}
+
+/// Heights of a section's headers and footers, with fields estimated.
+fn margin_heights(fonts: &Fonts, layout: &mut Layout, section: &Section) -> [Heights; 2] {
+    let values = FieldValues {
+        page: 1,
+        format: section.numbering.format,
+        pages: 1,
+        section_pages: 1,
+    };
+    let mut height = |blocks: &[Block]| {
+        measure_all(fonts, layout, section.page, &paragraphs(blocks), values)
+            .iter()
+            .map(Measured::height)
+            .sum::<f32>()
+    };
+    [&section.headers, &section.footers].map(|m| Heights {
+        default: height(&m.default),
+        first: m.first.as_deref().map(&mut height),
+        even: m.even.as_deref().map(&mut height),
+    })
+}
+
+/// One layout of the document; field counts in the body come from `totals`.
+fn pass(document: &Document, fonts: &Fonts, totals: Option<Totals>) -> (Layout, Totals) {
     let mut layout = Layout::default();
     let first = document
         .sections
         .first()
         .map(|s| s.page)
         .unwrap_or_default();
-    let mut pager = Pager {
-        pages: Vec::new(),
-        setup: first,
-        y: 0.0,
-        empty: true,
-        natural: false,
-    };
-    pager.new_page(first, false);
+    let mut pager = Pager::new(first, totals);
     for (index, section) in document.sections.iter().enumerate() {
+        let heights = margin_heights(fonts, &mut layout, section);
         let same_size =
             section.page.width == pager.setup.width && section.page.height == pager.setup.height;
-        if index > 0 && (section.new_page || !same_size) && !pager.empty {
-            pager.new_page(section.page, false);
+        let continuous = section.start == SectionStart::Continuous && same_size;
+        if pager.pages.is_empty() {
+            pager.begin_section(index, section, heights);
+            pager.new_page(false);
+        } else if pager.empty {
+            pager.begin_section(index, section, heights);
+            pager.adopt();
+        } else if continuous {
+            // The page keeps its header and footer; numbering goes on.
+            pager.begin_section(index, section, heights);
+            pager.restart = None;
+            pager.section_first = false;
         } else {
-            pager.setup = section.page;
-            if pager.empty {
-                pager.y = section.page.top;
-                if let Some(page) = pager.page() {
-                    (page.width, page.height) = (section.page.width, section.page.height);
-                }
+            // An odd- or even-page start leaves the previous section a blank page.
+            let next = section.numbering.start.unwrap_or(pager.number() + 1);
+            let blank = match section.start {
+                SectionStart::OddPage => next % 2 == 0,
+                SectionStart::EvenPage => next % 2 == 1,
+                _ => false,
+            };
+            if blank {
+                pager.new_page(false);
             }
+            pager.begin_section(index, section, heights);
+            pager.new_page(false);
         }
-        let paragraphs: Vec<&Paragraph> =
-            section.blocks.iter().map(|Block::Paragraph(p)| p).collect();
+        let paragraphs = paragraphs(&section.blocks);
         // Paragraphs are measured just ahead of placement, as far as a keep
         // chain reaches, so only that stretch is held in memory.
         let mut window: VecDeque<Measured> = VecDeque::new();
@@ -685,21 +996,20 @@ pub fn layout(document: &Document, fonts: &Fonts) -> Layout {
         let mut in_chain = false;
         for i in 0..paragraphs.len() {
             // A chain taller than a page isn't kept, so looking past that is moot.
-            let page = section.page.height - section.page.top - section.page.bottom;
+            let page = pager.limit() - pager.top;
             while measured <= i
                 || (measured < paragraphs.len()
                     && window.back().is_some_and(|m| m.paragraph.style.keep_next)
                     && window.iter().map(Measured::height).sum::<f32>() <= page)
             {
-                let (before, after) = spacing(&paragraphs, measured);
                 if let Some(paragraph) = paragraphs.get(measured) {
                     window.push_back(measure(
                         fonts,
                         &mut layout,
                         section.page,
                         paragraph,
-                        before,
-                        after,
+                        spacing(&paragraphs, measured),
+                        pager.values(),
                     ));
                 }
                 measured += 1;
@@ -707,16 +1017,16 @@ pub fn layout(document: &Document, fonts: &Fonts) -> Layout {
             let chain = window.make_contiguous();
             let Some(m) = chain.first() else { break };
             if m.paragraph.style.page_break_before && !pager.empty {
-                pager.new_page(pager.setup, false);
+                pager.new_page(false);
             }
             // Start a new page when what must stay together doesn't fit
             // here but does on a fresh page (where space before is dropped).
             // Only where a chain starts: an unkeepable chain fills pages as usual.
             let kept = (!pager.empty && !in_chain).then(|| kept_height(chain));
             if let Some(kept) = kept.flatten() {
-                let page = pager.limit() - pager.setup.top;
+                let page = pager.limit() - pager.top;
                 if pager.y + kept > pager.limit() + 0.01 && kept - m.before <= page + 0.01 {
-                    pager.new_page(pager.setup, true);
+                    pager.new_page(true);
                 }
             }
             place_paragraph(&mut pager, fonts, &mut layout.text, m);
@@ -724,8 +1034,73 @@ pub fn layout(document: &Document, fonts: &Fonts) -> Layout {
             window.pop_front();
         }
     }
+    let mut section_pages = vec![0u32; document.sections.len()];
+    for info in &pager.info {
+        if let Some(n) = section_pages.get_mut(info.section) {
+            *n += 1;
+        }
+    }
+    let totals = Totals {
+        pages: u32::try_from(pager.pages.len()).unwrap_or(u32::MAX),
+        section_pages,
+    };
+    layout.outline = std::mem::take(&mut pager.outline);
+    layout.anchors = std::mem::take(&mut pager.anchors);
     layout.pages = pager.pages;
-    layout
+    for (index, info) in pager.info.iter().enumerate() {
+        draw_margins(document, fonts, &mut layout, index, *info, &totals);
+    }
+    (layout, totals)
+}
+
+/// Draw a page's header and footer: the header from its distance below
+/// the top edge, the footer ending its distance above the bottom edge.
+fn draw_margins(
+    document: &Document,
+    fonts: &Fonts,
+    layout: &mut Layout,
+    index: usize,
+    info: PageInfo,
+    totals: &Totals,
+) {
+    let Some(section) = document.sections.get(info.section) else {
+        return;
+    };
+    let Some(page) = layout.pages.get_mut(index).map(std::mem::take) else {
+        return;
+    };
+    let setup = PageSetup {
+        width: page.width,
+        height: page.height,
+        ..section.page
+    };
+    let mut pager = Pager::new(setup, Some(totals.clone()));
+    pager.pages.push(page);
+    pager.info.push(info);
+    pager.section = info.section;
+    pager.format = section.numbering.format;
+    pager.marks = false;
+    pager.bottom = f32::INFINITY;
+    for (margins, header) in [(&section.headers, true), (&section.footers, false)] {
+        let paragraphs = paragraphs(margins.for_page(info.first, info.number));
+        let values = pager.values();
+        let measured = measure_all(fonts, layout, setup, &paragraphs, values);
+        let height: f32 = measured.iter().map(Measured::height).sum();
+        pager.y = if header {
+            setup.header
+        } else {
+            setup.height - setup.footer - height
+        };
+        pager.empty = false;
+        for m in &measured {
+            place_paragraph(&mut pager, fonts, &mut layout.text, m);
+        }
+    }
+    // A page break in a header would add pages: only the first is the page.
+    if let (Some(slot), Some(page)) = (layout.pages.get_mut(index), pager.pages.into_iter().next())
+    {
+        *slot = page;
+    }
 }
 
 type GlyphText = BTreeMap<FaceId, BTreeMap<u16, char>>;
@@ -786,21 +1161,52 @@ fn place_paragraph(pager: &mut Pager, fonts: &Fonts, text: &mut GlyphText, m: &M
                 break;
             };
             let top = pager.y;
+            if line_index == 0 && pager.marks {
+                mark(pager, m.paragraph, top);
+            }
             emit_line(pager, fonts, text, m, line, top + baseline);
             pager.y += height;
             pager.empty = false;
             if line.page_break {
-                pager.new_page(pager.setup, false);
+                pager.new_page(false);
             }
         }
         index += count;
         // A hard break already started the page; fit is measured afresh there.
         let broke = index > 0 && lines.get(index - 1).is_some_and(|l| l.page_break);
         if index < lines.len() && !broke {
-            pager.new_page(pager.setup, true);
+            pager.new_page(true);
         }
     }
     pager.y += m.after;
+}
+
+/// Record where a heading or an anchored paragraph starts.
+fn mark(pager: &mut Pager, paragraph: &Paragraph, top: f32) {
+    let page = pager.pages.len().saturating_sub(1);
+    if let Some(level) = paragraph.outline {
+        let mut title = String::new();
+        for inline in &paragraph.inlines {
+            match inline {
+                Inline::Text(t, _) => title.push_str(t),
+                Inline::Tab(_) | Inline::LineBreak => title.push(' '),
+                _ => {}
+            }
+        }
+        let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !title.is_empty() {
+            pager.outline.push(OutlineItem {
+                level,
+                title,
+                page,
+                y: top,
+            });
+        }
+    }
+    // Bookmark names are unique in a document; a link goes to the first.
+    for anchor in &paragraph.anchors {
+        pager.anchors.push((anchor.clone(), page, top));
+    }
 }
 
 /// Leader characters filling `width`, ending at its right edge.
@@ -873,6 +1279,7 @@ fn emit_line(
         _ => (0.0, 0.0),
     };
     let x0 = setup.left + indent + offset;
+    let values = pager.values();
     let Some(page) = pager.page() else { return };
     let mut extra = 0.0;
     let mut current: Option<TextRun> = None;
@@ -885,6 +1292,8 @@ fn emit_line(
         }
         if item.kind == Kind::Tab {
             page.runs.extend(current.take());
+            // A tab inside a link, as before a contents entry's page number, is part of it.
+            push_link(&mut page.links, item, x, width, baseline);
             if let Some(&(_, ch)) = line.leaders.iter().find(|&&(i, _)| i == n) {
                 let y = baseline - item.rise;
                 page.runs
@@ -917,34 +1326,37 @@ fn emit_line(
                 },
             );
         }
-        let same_run = current.as_ref().is_some_and(|r| {
-            r.face == item.face
-                && r.size == item.size
-                && r.color == s.color
-                && r.char_spacing == s.char_spacing
-                && (r.y - (baseline - item.rise)).abs() < 0.001
-        });
-        if !same_run {
-            page.runs.extend(current.take());
-            current = Some(TextRun {
-                face: item.face,
-                size: item.size,
-                color: s.color,
-                x,
-                y: baseline - item.rise,
-                char_spacing: s.char_spacing,
-                glyphs: Vec::new(),
-            });
-        }
         let gap = if item.kind == Kind::Space && n >= after_tab {
             stretch
         } else {
             0.0
         };
-        if let Some(run) = current.as_mut() {
-            run.glyphs.push((item.glyph, gap));
+        let at = |face, x| TextRun {
+            face,
+            size: item.size,
+            color: s.color,
+            x,
+            y: baseline - item.rise,
+            char_spacing: s.char_spacing,
+            glyphs: Vec::new(),
+        };
+        if let Kind::Field(field) = item.kind {
+            let mut gx = x;
+            for (face, glyph, advance, _) in glyphs(fonts, s, item.size, &values.text(field), text)
+            {
+                push_glyph(&mut page.runs, &mut current, at(face, gx), (glyph, 0.0));
+                gx += advance;
+            }
+        } else {
+            push_glyph(
+                &mut page.runs,
+                &mut current,
+                at(item.face, x),
+                (item.glyph, gap),
+            );
         }
         extra += gap;
+        push_link(&mut page.links, item, x, width + gap, baseline);
         let decorations = [(s.underline, -0.12f32), (s.strike, 0.28)];
         for (on, at) in decorations {
             if on {
@@ -962,6 +1374,53 @@ fn emit_line(
         }
     }
     page.runs.extend(current.take());
+}
+
+/// Add a glyph to the current run, or start a run like `at` with it.
+fn push_glyph(
+    runs: &mut Vec<TextRun>,
+    current: &mut Option<TextRun>,
+    at: TextRun,
+    glyph: (u16, f32),
+) {
+    let same = current.as_ref().is_some_and(|r| {
+        r.face == at.face
+            && r.size == at.size
+            && r.color == at.color
+            && r.char_spacing == at.char_spacing
+            && (r.y - at.y).abs() < 0.001
+    });
+    if !same {
+        runs.extend(current.take());
+        *current = Some(at);
+    }
+    if let Some(run) = current.as_mut() {
+        run.glyphs.push(glyph);
+    }
+}
+
+/// Add the area of `item` if it is in a link, extending the last area when
+/// it continues it.
+fn push_link(links: &mut Vec<LinkArea>, item: &Item, x: f32, width: f32, baseline: f32) {
+    let Some(link) = item.style.link else { return };
+    let area = LinkArea {
+        x,
+        y: baseline - item.rise - item.size * 0.9,
+        width,
+        height: item.size * 1.15,
+        link,
+    };
+    if let Some(last) = links.last_mut() {
+        if last.link == area.link
+            && (last.y - area.y).abs() < 0.001
+            && (last.height - area.height).abs() < 0.001
+            && (last.x + last.width - area.x).abs() < 0.01
+        {
+            last.width += area.width;
+            return;
+        }
+    }
+    links.push(area);
 }
 
 /// Add a rect, extending the last one when it continues it in the same colour.
@@ -988,7 +1447,9 @@ mod tests {
         clippy::indexing_slicing
     )]
     use super::*;
-    use crate::model::{TabAlign, TabStop};
+    use crate::model::{
+        Field, FieldKind, NumberFormat, PageSetup, Section, SectionStart, TabAlign, TabStop,
+    };
     use crate::test_util::{body, document, font, paragraph};
 
     const LOREM: &str = "Typesetting fills each line with as many words as fit, then starts the next line with the word that did not fit. ";
@@ -1089,6 +1550,8 @@ mod tests {
                 Inline::Text("c".into(), body()),
             ],
             mark: body(),
+            outline: None,
+            anchors: Vec::new(),
         };
         let laid = layout(&document(vec![p]), &fonts);
         let runs = &laid.pages[0].runs;
@@ -1121,6 +1584,8 @@ mod tests {
                 Inline::Text("three".into(), body()),
             ],
             mark: body(),
+            outline: None,
+            anchors: Vec::new(),
         };
         let laid = layout(&document(vec![p]), &fonts);
         assert_eq!(laid.pages.len(), 2);
@@ -1142,6 +1607,8 @@ mod tests {
             style: ParagraphStyle::default(),
             inlines,
             mark: body(),
+            outline: None,
+            anchors: Vec::new(),
         }
     }
 
@@ -1322,6 +1789,8 @@ mod tests {
                 Inline::Text(right.into(), body()),
             ],
             mark: body(),
+            outline: None,
+            anchors: Vec::new(),
         }
     }
 
@@ -1494,5 +1963,148 @@ mod tests {
         );
         let first = &laid.pages[0].runs[0];
         assert!(first.x + run_text(&fonts, first) <= 540.01);
+    }
+
+    fn field(kind: FieldKind, format: Option<NumberFormat>) -> Inline {
+        Inline::Field(Field { kind, format }, body())
+    }
+
+    /// Text of a page's runs, with glyph ids mapped back through `layout.text`.
+    fn page_text(laid: &Layout, page: usize) -> String {
+        let mut out = String::new();
+        let mut last_y = None;
+        for run in &laid.pages[page].runs {
+            if last_y.is_some_and(|y: f32| (y - run.y).abs() > 0.01) {
+                out.push('|');
+            }
+            last_y = Some(run.y);
+            let map = &laid.text[&run.face];
+            out.extend(
+                run.glyphs
+                    .iter()
+                    .map(|(g, _)| map.get(g).copied().unwrap_or('?')),
+            );
+        }
+        out
+    }
+
+    #[test]
+    fn a_tall_header_pushes_the_body_down_and_footers_sit_above_their_distance() {
+        let fonts = fonts();
+        let plain = layout(&document(vec![lines_paragraph(1)]), &fonts);
+        let mut doc = document(vec![lines_paragraph(1)]);
+        doc.sections[0].headers.default = vec![Block::Paragraph(lines_paragraph(5))];
+        doc.sections[0].footers.default = vec![Block::Paragraph(lines_paragraph(1))];
+        let laid = layout(&doc, &fonts);
+        let runs = &laid.pages[0].runs;
+        // Body first, then five header lines and the footer line.
+        assert_eq!(runs.len(), 7);
+        let header_bottom = 36.0 + 5.0 * 13.43;
+        assert!(runs[0].y > plain.pages[0].runs[0].y, "body moved down");
+        assert!(runs[0].y > header_bottom, "{} > {header_bottom}", runs[0].y);
+        assert!(
+            (runs[1].y - plain.pages[0].runs[0].y + 36.0).abs() < 0.01,
+            "header at 36 pt"
+        );
+        let footer = runs[6].y;
+        assert!(
+            footer < 792.0 - 36.0 && footer > 792.0 - 36.0 - 13.43,
+            "{footer}"
+        );
+    }
+
+    #[test]
+    fn fills_page_fields_per_page_with_section_numbering() {
+        let fonts = fonts();
+        let footer = |format| {
+            vec![Block::Paragraph(Paragraph {
+                inlines: vec![
+                    field(FieldKind::Page, format),
+                    Inline::Text("/".into(), body()),
+                    field(FieldKind::SectionPages, None),
+                    Inline::Text("/".into(), body()),
+                    field(FieldKind::Pages, None),
+                ],
+                ..lines_paragraph(1)
+            })]
+        };
+        let mut doc = document(vec![lines_paragraph(60)]);
+        doc.sections[0].footers.default = footer(Some(NumberFormat::LowerRoman));
+        doc.sections[0].footers.first = Some(Vec::new());
+        let mut second = Section::new(
+            PageSetup::default(),
+            vec![Block::Paragraph(lines_paragraph(1))],
+        );
+        second.start = SectionStart::OddPage;
+        second.numbering.start = Some(2);
+        second.footers.default = footer(None);
+        doc.sections.push(second);
+        let laid = layout(&doc, &fonts);
+        // Two body pages, then a blank one: the next section's first number,
+        // 2, is even, and it must start on an odd page.
+        assert_eq!(laid.pages.len(), 4);
+        let texts: Vec<String> = (0..4).map(|p| page_text(&laid, p)).collect();
+        assert!(!texts[0].contains('/'), "no footer on the first page");
+        assert!(texts[1].ends_with("ii/3/4"), "{}", texts[1]);
+        assert!(
+            texts[2].ends_with("iii/3/4"),
+            "blank page keeps the footer: {}",
+            texts[2]
+        );
+        assert!(texts[3].ends_with("2/1/4"), "{}", texts[3]);
+    }
+
+    #[test]
+    fn an_even_page_section_adds_no_page_when_it_already_falls_even() {
+        let mut doc = document(vec![lines_paragraph(1)]);
+        let mut next = Section::new(
+            PageSetup::default(),
+            vec![Block::Paragraph(lines_paragraph(1))],
+        );
+        next.start = SectionStart::EvenPage;
+        doc.sections.push(next);
+        assert_eq!(layout(&doc, &fonts()).pages.len(), 2);
+        let mut continuous = Section::new(
+            PageSetup::default(),
+            vec![Block::Paragraph(lines_paragraph(1))],
+        );
+        continuous.start = SectionStart::Continuous;
+        doc.sections.push(continuous);
+        assert_eq!(layout(&doc, &fonts()).pages.len(), 2);
+    }
+
+    #[test]
+    fn records_link_areas_headings_and_anchors() {
+        let fonts = fonts();
+        let mut linked = body();
+        linked.link = Some(0);
+        let mut heading = paragraph("Results", ParagraphStyle::default());
+        heading.outline = Some(1);
+        heading.anchors = vec!["results".into()];
+        let laid = layout(
+            &document(vec![
+                lines_paragraph(50),
+                Paragraph {
+                    inlines: vec![
+                        Inline::Text("see ".into(), body()),
+                        Inline::Text("the site".into(), linked.clone()),
+                        Inline::Text(" now".into(), body()),
+                    ],
+                    ..lines_paragraph(1)
+                },
+                heading,
+            ]),
+            &fonts,
+        );
+        let links = &laid.pages[1].links;
+        assert_eq!(links.len(), 1, "one area for the two linked words");
+        assert!(links[0].x > 72.0 && links[0].width > 20.0);
+        assert_eq!(laid.outline.len(), 1);
+        let item = &laid.outline[0];
+        assert_eq!(
+            (item.level, item.title.as_str(), item.page),
+            (1, "Results", 1)
+        );
+        assert_eq!(laid.anchors, [("results".to_string(), 1, item.y)]);
     }
 }

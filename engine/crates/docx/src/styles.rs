@@ -73,7 +73,7 @@ fn half_points(value: &str) -> Option<f32> {
 }
 
 /// An on/off property: present means on, unless `w:val` is false.
-fn on_off(element: &Element) -> bool {
+pub fn on_off(element: &Element) -> bool {
     !matches!(element.val(), Some("0" | "false" | "off"))
 }
 
@@ -235,6 +235,8 @@ pub struct ParaProps {
     pub widow_control: Option<bool>,
     pub keep_next: Option<bool>,
     pub keep_lines: Option<bool>,
+    /// Outline level, 0–8; 9 is body text.
+    pub outline: Option<u8>,
     /// The list (`w:numId`; `0` takes the paragraph out of one).
     pub num_id: Option<String>,
     /// The list level, 0–8.
@@ -335,6 +337,12 @@ impl ParaProps {
                 "widowControl" => p.widow_control = Some(on_off(e)),
                 "keepNext" => p.keep_next = Some(on_off(e)),
                 "keepLines" => p.keep_lines = Some(on_off(e)),
+                "outlineLvl" => {
+                    p.outline = e
+                        .val()
+                        .and_then(|v| v.trim().parse::<u32>().ok())
+                        .and_then(|l| u8::try_from(l.min(9)).ok());
+                }
                 "numPr" => {
                     if let Some(id) = e.child(Ns::W, "numId").and_then(Element::val) {
                         p.num_id = Some(id.to_string());
@@ -392,6 +400,7 @@ impl ParaProps {
             widow_control: over.widow_control.or(self.widow_control),
             keep_next: over.keep_next.or(self.keep_next),
             keep_lines: over.keep_lines.or(self.keep_lines),
+            outline: over.outline.or(self.outline),
             num_id: over.num_id.clone().or_else(|| self.num_id.clone()),
             level: over.level.or(self.level),
             tabs: merge_tabs(&self.tabs, &over.tabs),

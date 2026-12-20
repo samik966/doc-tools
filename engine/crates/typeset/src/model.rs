@@ -9,16 +9,170 @@ pub struct Document {
     pub sections: Vec<Section>,
     /// Written to the PDF's document information.
     pub title: Option<String>,
+    /// Link targets, referred to by [`RunStyle::link`].
+    pub links: Vec<Link>,
+}
+
+/// Where a link goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Link {
+    /// A web or mail address. Only `http`, `https` and `mailto` are written.
+    Uri(String),
+    /// A paragraph in the document, by one of its [`Paragraph::anchors`].
+    Anchor(String),
 }
 
 /// A run of pages with the same size and margins.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Section {
     pub page: PageSetup,
-    /// Start on a new page. Otherwise the section continues the previous
-    /// page when the page size matches.
-    pub new_page: bool,
+    pub start: SectionStart,
     pub blocks: Vec<Block>,
+    pub headers: Margins,
+    pub footers: Margins,
+    pub numbering: PageNumbering,
+}
+
+impl Section {
+    /// A section of `blocks` on pages set up as `page`, starting a new page,
+    /// with no headers or footers.
+    pub fn new(page: PageSetup, blocks: Vec<Block>) -> Section {
+        Section {
+            page,
+            start: SectionStart::NewPage,
+            blocks,
+            headers: Margins::default(),
+            footers: Margins::default(),
+            numbering: PageNumbering::default(),
+        }
+    }
+
+    /// The body's blocks, then the headers' and footers'.
+    pub fn all_blocks(&self) -> impl Iterator<Item = &Block> {
+        self.blocks
+            .iter()
+            .chain(self.headers.all())
+            .chain(self.footers.all())
+    }
+}
+
+/// Where a section starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SectionStart {
+    /// On the current page when the page size matches.
+    Continuous,
+    NewPage,
+    /// On the next page with an odd / even number, leaving a blank page if needed.
+    OddPage,
+    EvenPage,
+}
+
+/// The headers (or footers) of a section's pages.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Margins {
+    pub default: Vec<Block>,
+    /// For the section's first page, when it differs.
+    pub first: Option<Vec<Block>>,
+    /// For even-numbered pages, when they differ.
+    pub even: Option<Vec<Block>>,
+}
+
+impl Margins {
+    /// The blocks for a page: the section's first, or one numbered `number`.
+    pub fn for_page(&self, first: bool, number: u32) -> &[Block] {
+        match (&self.first, &self.even) {
+            (Some(blocks), _) if first => blocks,
+            (_, Some(blocks)) if number % 2 == 0 => blocks,
+            _ => &self.default,
+        }
+    }
+
+    fn all(&self) -> impl Iterator<Item = &Block> {
+        self.default
+            .iter()
+            .chain(self.first.iter().flatten())
+            .chain(self.even.iter().flatten())
+    }
+}
+
+/// How a section's pages are numbered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageNumbering {
+    /// The first page's number; continues the previous section when `None`.
+    pub start: Option<u32>,
+    pub format: NumberFormat,
+}
+
+impl Default for PageNumbering {
+    fn default() -> Self {
+        PageNumbering {
+            start: None,
+            format: NumberFormat::Decimal,
+        }
+    }
+}
+
+/// How a number is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NumberFormat {
+    Decimal,
+    LowerRoman,
+    UpperRoman,
+    /// a, b, … z, aa, bb, …
+    LowerLetter,
+    UpperLetter,
+}
+
+impl NumberFormat {
+    pub fn format(self, n: u32) -> String {
+        match self {
+            NumberFormat::Decimal => n.to_string(),
+            NumberFormat::LowerRoman => roman(n).to_ascii_lowercase(),
+            NumberFormat::UpperRoman => roman(n),
+            NumberFormat::LowerLetter => letters(n).to_ascii_lowercase(),
+            NumberFormat::UpperLetter => letters(n),
+        }
+    }
+}
+
+/// A, B, … Z, AA, BB, …: the letter repeats for each round of the alphabet.
+fn letters(n: u32) -> String {
+    if n == 0 {
+        return String::new();
+    }
+    let letter = char::from(b'A' + ((n - 1) % 26) as u8);
+    std::iter::repeat_n(letter, ((n - 1) / 26 + 1) as usize).collect()
+}
+
+/// Roman numerals; numbers past 3999 are written in decimal.
+fn roman(n: u32) -> String {
+    if n == 0 || n > 3999 {
+        return n.to_string();
+    }
+    const PARTS: [(u32, &str); 13] = [
+        (1000, "M"),
+        (900, "CM"),
+        (500, "D"),
+        (400, "CD"),
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ];
+    let mut out = String::new();
+    let mut rest = n;
+    for (value, digits) in PARTS {
+        while rest >= value {
+            out.push_str(digits);
+            rest -= value;
+        }
+    }
+    out
 }
 
 /// Page size and margins.
@@ -30,6 +184,9 @@ pub struct PageSetup {
     pub right: f32,
     pub bottom: f32,
     pub left: f32,
+    /// From the top edge to the header / from the bottom edge to the footer.
+    pub header: f32,
+    pub footer: f32,
     /// Distance between default tab stops.
     pub tab_stop: f32,
 }
@@ -44,6 +201,8 @@ impl Default for PageSetup {
             right: 72.0,
             bottom: 72.0,
             left: 72.0,
+            header: 36.0,
+            footer: 36.0,
             tab_stop: 36.0,
         }
     }
@@ -62,6 +221,10 @@ pub struct Paragraph {
     pub inlines: Vec<Inline>,
     /// Formatting of the paragraph mark: sets the height of an empty paragraph.
     pub mark: RunStyle,
+    /// Level in the document outline (0 is the top), for headings.
+    pub outline: Option<u8>,
+    /// Names links can point to.
+    pub anchors: Vec<String>,
 }
 
 /// Paragraph formatting.
@@ -160,6 +323,25 @@ pub enum Inline {
     LineBreak,
     /// Continue on a new page.
     PageBreak,
+    /// A number filled in where the page is known.
+    Field(Field, RunStyle),
+}
+
+/// A field whose value depends on where it lands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Field {
+    pub kind: FieldKind,
+    /// The page numbering's format for a page number when `None`; decimal for counts.
+    pub format: Option<NumberFormat>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldKind {
+    /// The page's number.
+    Page,
+    /// Pages in the document / in the section.
+    Pages,
+    SectionPages,
 }
 
 /// Character formatting.
@@ -176,6 +358,8 @@ pub struct RunStyle {
     pub background: Option<[u8; 3]>,
     /// Extra space after each character, in points (negative condenses).
     pub char_spacing: f32,
+    /// Index into [`Document::links`].
+    pub link: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

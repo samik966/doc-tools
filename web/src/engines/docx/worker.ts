@@ -61,8 +61,6 @@ export interface ConvertReport {
   footnotes: number;
   /** List labels in a number format the engine lacks, written as decimal. */
   numberFormats: number;
-  /** Headers and footers, not drawn. */
-  headers: number;
   /** Fonts drawn with a replacement that isn't metric-compatible. */
   substitutions: { font: string; replacement: string }[];
 }
@@ -82,7 +80,6 @@ function parseReport(text: string): ConvertReport {
     equations: 0,
     footnotes: 0,
     numberFormats: 0,
-    headers: 0,
     substitutions: [],
   };
   for (const line of text.split('\n')) {

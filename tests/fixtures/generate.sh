@@ -172,3 +172,72 @@ open(sys.argv[1], "w").write(f'''<?xml version="1.0" encoding="UTF-8"?>
 PY
 soffice --headless --convert-to 'docx:MS Word 2007 XML' --outdir "$tmp" "$tmp/lists.fodt" >/dev/null
 cp "$tmp/lists.docx" lists.docx
+
+# 10. headers.docx: headers and footers as LibreOffice writes them: a title
+#     page with its own header, even and odd headers, PAGE of NUMPAGES
+#     footers, contents entries linking to bookmarked headings, web and mail
+#     links, and an appendix that starts on an odd page numbered i, ii, ...
+python3 - "$tmp/headers.fodt" <<'PY'
+import sys
+words = ("This paragraph is synthetic filler, long enough to wrap over several lines "
+         "so that each chapter spans more than one page of the document. ")
+toc = "".join(
+  f'<text:p text:style-name="TOC"><text:a xlink:type="simple" xlink:href="#ch{n}">Chapter {n}<text:tab/>{n}</text:a></text:p>'
+  for n in range(1, 5))
+chapters = []
+for n in range(1, 5):
+  chapters.append(f'<text:h text:style-name="Head" text:outline-level="1"><text:bookmark text:name="ch{n}"/>Chapter {n}</text:h>')
+  chapters.append(f'<text:h text:style-name="Sub" text:outline-level="2">Section {n}.1</text:h>')
+  chapters.append(f'<text:p text:style-name="Body">{words * 28}</text:p>')
+links = ('<text:p text:style-name="Body">Links: <text:a xlink:type="simple" xlink:href="https://example.com/">example.com</text:a>'
+         ' and <text:a xlink:type="simple" xlink:href="mailto:someone@example.com">mail</text:a>.</text:p>')
+appendix = (f'<text:h text:style-name="AppendixHead" text:outline-level="1">Appendix</text:h>'
+            f'<text:p text:style-name="Body">{words * 12}</text:p>')
+footer = '<text:p text:style-name="Foot">Page <text:page-number text:select-page="current"/> of <text:page-count/></text:p>'
+open(sys.argv[1], "w").write(f'''<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+ xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+ xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+ xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
+ xmlns:xlink="http://www.w3.org/1999/xlink"
+ xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+ office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">
+<office:font-face-decls><style:font-face style:name="Calibri" svg:font-family="Calibri"/></office:font-face-decls>
+<office:styles>
+ <style:default-style style:family="paragraph"><style:text-properties style:font-name="Calibri" fo:font-size="11pt"/></style:default-style>
+ <style:style style:name="Body" style:family="paragraph"><style:paragraph-properties fo:margin-bottom="0.2cm" fo:text-align="justify"/></style:style>
+ <style:style style:name="Foot" style:family="paragraph"><style:paragraph-properties fo:text-align="center"/></style:style>
+ <style:style style:name="Head" style:family="paragraph" style:default-outline-level="1"><style:paragraph-properties fo:margin-top="0.6cm" fo:margin-bottom="0.2cm" fo:keep-with-next="always"/>
+  <style:text-properties fo:font-size="16pt" fo:font-weight="bold"/></style:style>
+ <style:style style:name="Sub" style:family="paragraph" style:default-outline-level="2"><style:paragraph-properties fo:margin-top="0.4cm" fo:margin-bottom="0.2cm" fo:keep-with-next="always"/>
+  <style:text-properties fo:font-size="13pt" fo:font-weight="bold"/></style:style>
+ <style:style style:name="TOC" style:family="paragraph"><style:paragraph-properties>
+  <style:tab-stops><style:tab-stop style:position="16cm" style:type="right" style:leader-style="dotted" style:leader-text="."/></style:tab-stops>
+ </style:paragraph-properties></style:style>
+</office:styles>
+<office:automatic-styles>
+ <style:style style:name="AppendixHead" style:family="paragraph" style:parent-style-name="Head" style:master-page-name="Appendix"><style:paragraph-properties style:page-number="1"/></style:style>
+ <style:style style:name="ChapterStart" style:family="paragraph" style:parent-style-name="Head" style:master-page-name="Standard"><style:paragraph-properties style:page-number="auto"/></style:style>
+ <style:page-layout style:name="A4"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm" fo:margin-top="2cm" fo:margin-bottom="2cm" fo:margin-left="2.5cm" fo:margin-right="2.5cm"/>
+  <style:header-style><style:header-footer-properties fo:min-height="0.6cm" fo:margin-bottom="0.5cm"/></style:header-style>
+  <style:footer-style><style:header-footer-properties fo:min-height="0.6cm" fo:margin-top="0.5cm"/></style:footer-style></style:page-layout>
+ <style:page-layout style:name="A4Right" style:page-usage="right"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm" fo:margin-top="2cm" fo:margin-bottom="2cm" fo:margin-left="2.5cm" fo:margin-right="2.5cm" style:num-format="i"/>
+  <style:footer-style><style:header-footer-properties fo:min-height="0.6cm" fo:margin-top="0.5cm"/></style:footer-style></style:page-layout>
+</office:automatic-styles>
+<office:master-styles>
+ <style:master-page style:name="Standard" style:page-layout-name="A4">
+  <style:header><text:p text:style-name="Foot">Synthetic report</text:p></style:header>
+  <style:header-left><text:p text:style-name="Foot">Synthetic report, even page</text:p></style:header-left>
+  <style:header-first><text:p text:style-name="Foot">Title page</text:p></style:header-first>
+  <style:footer>{footer}</style:footer>
+ </style:master-page>
+ <style:master-page style:name="Appendix" style:page-layout-name="A4Right">
+  <style:footer>{footer}</style:footer>
+ </style:master-page>
+</office:master-styles>
+<office:body><office:text>
+<text:h text:style-name="Head" text:outline-level="1">Contents</text:h>{toc}{links}{"".join(chapters)}{appendix}
+</office:text></office:body></office:document>''')
+PY
+soffice --headless --convert-to 'docx:MS Word 2007 XML' --outdir "$tmp" "$tmp/headers.fodt" >/dev/null
+cp "$tmp/headers.docx" headers.docx

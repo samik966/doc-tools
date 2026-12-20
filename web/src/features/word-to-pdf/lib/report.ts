@@ -18,7 +18,6 @@ export function describeDifferences(report: ConvertReport): string[] {
   if (report.pictures) left.push(count(report.pictures, 'picture', 'pictures'));
   if (report.equations) left.push(count(report.equations, 'equation', 'equations'));
   if (report.footnotes) left.push(count(report.footnotes, 'footnote', 'footnotes'));
-  if (report.headers) left.push(count(report.headers, 'header or footer', 'headers or footers'));
   if (left.length) notes.push(`Not included yet: ${joinList(left)}.`);
   if (report.tables) {
     notes.push(

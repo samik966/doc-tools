@@ -70,6 +70,7 @@ pub fn body() -> RunStyle {
         baseline: Baseline::Normal,
         background: None,
         char_spacing: 0.0,
+        link: None,
     }
 }
 
@@ -79,18 +80,20 @@ pub fn paragraph(text: &str, style: ParagraphStyle) -> Paragraph {
         style,
         inlines: vec![Inline::Text(text.into(), body())],
         mark: body(),
+        outline: None,
+        anchors: Vec::new(),
     }
 }
 
 /// One Letter-size section with these paragraphs.
 pub fn document(paragraphs: Vec<Paragraph>) -> Document {
     Document {
-        sections: vec![Section {
-            page: PageSetup::default(),
-            new_page: true,
-            blocks: paragraphs.into_iter().map(Block::Paragraph).collect(),
-        }],
+        sections: vec![Section::new(
+            PageSetup::default(),
+            paragraphs.into_iter().map(Block::Paragraph).collect(),
+        )],
         title: None,
+        links: Vec::new(),
     }
 }
 

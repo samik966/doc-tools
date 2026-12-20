@@ -9,9 +9,83 @@ use crate::Report;
 use std::collections::HashMap;
 use typeset::font::{FaceId, Family};
 use typeset::model::{
-    Align, Block, Inline, LineSpacing, PageSetup, Paragraph, ParagraphStyle, RunStyle, Section,
-    TabAlign, TabStop,
+    Align, Block, Field, FieldKind, Inline, LineSpacing, Link, Margins, NumberFormat,
+    PageNumbering, PageSetup, Paragraph, ParagraphStyle, RunStyle, Section, SectionStart, TabAlign,
+    TabStop,
 };
+
+/// Parts the body refers to by relationship id.
+#[derive(Debug, Default)]
+pub struct Parts {
+    /// Header and footer parts, by relationship id.
+    pub margins: Vec<(String, Element)>,
+    /// External hyperlink targets, by relationship id.
+    pub hyperlinks: Vec<(String, String)>,
+    /// Even pages have their own headers and footers (`w:evenAndOddHeaders`).
+    pub even_and_odd: bool,
+}
+
+/// A complex field being read.
+#[derive(Debug, Default)]
+struct OpenField {
+    instr: String,
+    /// Past `separate`: the result is showing.
+    showing: bool,
+    /// The result is replaced: by a live field, already written.
+    replaced: bool,
+    /// The link in effect before a `HYPERLINK` field.
+    outer_link: Option<Option<usize>>,
+}
+
+/// What a field instruction does here.
+enum Code {
+    Field(Field),
+    Link(Link),
+}
+
+/// Reads a field instruction such as `PAGE \* roman` or `HYPERLINK "url"`.
+fn field_code(instr: &str) -> Option<Code> {
+    let mut words = instr.split_whitespace();
+    let name = words.next()?.to_ascii_uppercase();
+    let kind = match name.as_str() {
+        "PAGE" => FieldKind::Page,
+        "NUMPAGES" => FieldKind::Pages,
+        "SECTIONPAGES" => FieldKind::SectionPages,
+        "HYPERLINK" => {
+            let mut target = None;
+            let mut anchor = None;
+            let mut rest = words.map(|w| w.trim_matches('"'));
+            while let Some(word) = rest.next() {
+                match word {
+                    "\\l" => anchor = rest.next(),
+                    w if w.starts_with('\\') => {}
+                    w if target.is_none() && !w.is_empty() => target = Some(w),
+                    _ => {}
+                }
+            }
+            return match (target, anchor) {
+                (Some(url), _) => Some(Code::Link(Link::Uri(url.to_string()))),
+                (None, Some(name)) => Some(Code::Link(Link::Anchor(name.to_string()))),
+                _ => None,
+            };
+        }
+        _ => return None,
+    };
+    let mut format = None;
+    while let Some(word) = words.next() {
+        if word == "\\*" {
+            format = match words.next() {
+                Some("roman") => Some(NumberFormat::LowerRoman),
+                Some("ROMAN") => Some(NumberFormat::UpperRoman),
+                Some("alphabetic") => Some(NumberFormat::LowerLetter),
+                Some("ALPHABETIC") => Some(NumberFormat::UpperLetter),
+                Some("Arabic" | "arabic") => Some(NumberFormat::Decimal),
+                _ => format,
+            };
+        }
+    }
+    Some(Code::Field(Field { kind, format }))
+}
 
 /// Word's small capitals: lowercase letters as capitals at this size.
 const SMALL_CAPS: f32 = 0.8;
@@ -23,11 +97,24 @@ pub struct Walker<'a> {
     pub tab_stop: f32,
     pub numbering: Numbering,
     pub report: Report,
-    /// Open complex fields: whether each shows its result yet (past `separate`).
-    fields: Vec<bool>,
+    parts: &'a Parts,
+    fields: Vec<OpenField>,
     sections: Vec<Section>,
     blocks: Vec<Block>,
     families: HashMap<String, Family>,
+    links: Vec<Link>,
+    /// The link the runs being read belong to.
+    link: Option<usize>,
+    /// Bookmarks waiting for the paragraph they mark.
+    anchors: Vec<String>,
+    /// Headers and footers in effect (default, first, even): a section
+    /// without its own reference of a kind inherits the previous section's.
+    headers: [Option<Vec<Block>>; 3],
+    footers: [Option<Vec<Block>>; 3],
+    /// Headers and footers read so far, by relationship id.
+    read_margins: Vec<(String, Vec<Block>)>,
+    /// Reading a header or footer: its relationships aren't loaded.
+    in_margin: bool,
 }
 
 impl<'a> Walker<'a> {
@@ -37,6 +124,7 @@ impl<'a> Walker<'a> {
         fonts: &'a FontTable,
         numbering: Numbering,
         tab_stop: f32,
+        parts: &'a Parts,
     ) -> Self {
         Walker {
             styles,
@@ -45,41 +133,122 @@ impl<'a> Walker<'a> {
             tab_stop,
             numbering,
             report: Report::default(),
+            parts,
             fields: Vec::new(),
             sections: Vec::new(),
             blocks: Vec::new(),
             families: HashMap::new(),
+            links: Vec::new(),
+            link: None,
+            anchors: Vec::new(),
+            headers: [None, None, None],
+            footers: [None, None, None],
+            read_margins: Vec::new(),
+            in_margin: false,
         }
     }
 
-    /// Walk the body; returns the sections.
-    pub fn body(mut self, body: &Element) -> (Vec<Section>, Report) {
+    /// Walk the body; returns the sections and the links they use.
+    pub fn body(mut self, body: &Element) -> (Vec<Section>, Vec<Link>, Report) {
         self.blocks_of(body);
         // The body's own sectPr describes the last section. A section break
         // in the last paragraph leaves it empty: nothing to lay out.
-        if self.blocks.is_empty() && !self.sections.is_empty() {
-            return (self.sections, self.report);
+        if !(self.blocks.is_empty() && !self.sections.is_empty()) {
+            let last = body.child(Ns::W, "sectPr");
+            self.end_section(last);
         }
-        let last = body.child(Ns::W, "sectPr");
-        self.end_section(last);
-        (self.sections, self.report)
+        (self.sections, self.links, self.report)
     }
 
     fn end_section(&mut self, sect: Option<&Element>) {
-        if let Some(sect) = sect {
-            let references = sect
-                .elements()
-                .filter(|e| e.is(Ns::W, "headerReference") || e.is(Ns::W, "footerReference"))
-                .count();
-            self.report.headers_footers += references;
-        }
-        let (page, new_page) = page_setup(sect, self.tab_stop);
         let blocks = std::mem::take(&mut self.blocks);
+        let (page, start, numbering, title_page) = page_setup(sect, self.tab_stop);
+        let headers = self.margins(sect, "headerReference", title_page, true);
+        let footers = self.margins(sect, "footerReference", title_page, false);
         self.sections.push(Section {
             page,
-            new_page,
+            start,
             blocks,
+            headers,
+            footers,
+            numbering,
         });
+    }
+
+    /// A section's headers or footers: its own references, else those in effect.
+    fn margins(
+        &mut self,
+        sect: Option<&Element>,
+        reference: &str,
+        title_page: bool,
+        headers: bool,
+    ) -> Margins {
+        let references: Vec<(usize, String)> = sect
+            .into_iter()
+            .flat_map(|s| s.children_named(Ns::W, reference))
+            .filter_map(|r| {
+                let slot = match r.attr(Ns::W, "type") {
+                    Some("first") => 1,
+                    Some("even") => 2,
+                    _ => 0,
+                };
+                Some((slot, r.attr(Ns::R, "id")?.to_string()))
+            })
+            .collect();
+        for (slot, id) in references {
+            let blocks = self.margin(&id);
+            let current = if headers {
+                &mut self.headers
+            } else {
+                &mut self.footers
+            };
+            if let Some(entry) = current.get_mut(slot) {
+                *entry = Some(blocks);
+            }
+        }
+        let [default, first, even] = if headers {
+            &self.headers
+        } else {
+            &self.footers
+        };
+        Margins {
+            default: default.clone().unwrap_or_default(),
+            first: title_page.then(|| first.clone().unwrap_or_default()),
+            even: self
+                .parts
+                .even_and_odd
+                .then(|| even.clone().unwrap_or_default()),
+        }
+    }
+
+    /// The blocks of the header or footer part with relationship `id`.
+    fn margin(&mut self, id: &str) -> Vec<Block> {
+        if let Some((_, blocks)) = self.read_margins.iter().find(|(i, _)| i == id) {
+            return blocks.clone();
+        }
+        let Some((_, root)) = self.parts.margins.iter().find(|(i, _)| i == id) else {
+            return Vec::new();
+        };
+        let body = std::mem::take(&mut self.blocks);
+        let anchors = std::mem::take(&mut self.anchors);
+        self.in_margin = true;
+        self.blocks_of(root);
+        self.in_margin = false;
+        self.anchors = anchors;
+        let blocks = std::mem::replace(&mut self.blocks, body);
+        self.read_margins.push((id.to_string(), blocks.clone()));
+        blocks
+    }
+
+    /// The index of `link` in the document's links, added if new.
+    fn link_index(&mut self, link: Link) -> usize {
+        match self.links.iter().position(|l| *l == link) {
+            Some(i) => i,
+            None => {
+                self.links.push(link);
+                self.links.len() - 1
+            }
+        }
     }
 
     fn blocks_of(&mut self, parent: &Element) {
@@ -111,8 +280,15 @@ impl<'a> Walker<'a> {
                     }
                 }
                 (Ns::M, "oMathPara") => self.report.equations += 1,
+                (Ns::W, "bookmarkStart") => self.bookmark(e),
                 _ => {}
             }
+        }
+    }
+
+    fn bookmark(&mut self, e: &Element) {
+        if let Some(name) = e.attr(Ns::W, "name").filter(|n| *n != "_GoBack") {
+            self.anchors.push(name.to_string());
         }
     }
 
@@ -224,6 +400,8 @@ impl<'a> Walker<'a> {
             },
             inlines,
             mark: self.run_style(&mark),
+            outline: resolved.outline.filter(|l| *l < 9 && !self.in_margin),
+            anchors: std::mem::take(&mut self.anchors),
         }
     }
 
@@ -231,11 +409,46 @@ impl<'a> Walker<'a> {
         for e in parent.elements() {
             match (e.ns, e.name.as_str()) {
                 (Ns::W, "r") => self.run(e, para, out),
-                (
-                    Ns::W,
-                    "hyperlink" | "ins" | "moveTo" | "smartTag" | "customXml" | "fldSimple" | "dir"
-                    | "bdo",
-                ) => self.inlines(e, para, out),
+                (Ns::W, "hyperlink") => {
+                    let target = match e.attr(Ns::R, "id") {
+                        // A header's relationships aren't loaded: its ids aren't the body's.
+                        Some(id) if !self.in_margin => {
+                            let target = self.parts.hyperlinks.iter().find(|(i, _)| i == id);
+                            target.map(|(_, uri)| Link::Uri(uri.clone()))
+                        }
+                        _ => e.attr(Ns::W, "anchor").map(|a| Link::Anchor(a.to_string())),
+                    };
+                    let outer = self.link;
+                    if let Some(target) = target {
+                        self.link = Some(self.link_index(target));
+                    }
+                    self.inlines(e, para, out);
+                    self.link = outer;
+                }
+                (Ns::W, "fldSimple") => match e.attr(Ns::W, "instr").and_then(field_code) {
+                    Some(Code::Field(field)) => {
+                        let rpr = e
+                            .child(Ns::W, "r")
+                            .and_then(|r| r.child(Ns::W, "rPr"))
+                            .map(RunProps::parse)
+                            .unwrap_or_default();
+                        let props = self.styles.run(para, None, &rpr);
+                        if props.vanish != Some(true) {
+                            out.push(Inline::Field(field, self.run_style(&props)));
+                        }
+                    }
+                    Some(Code::Link(target)) => {
+                        let outer = self.link;
+                        self.link = Some(self.link_index(target));
+                        self.inlines(e, para, out);
+                        self.link = outer;
+                    }
+                    None => self.inlines(e, para, out),
+                },
+                (Ns::W, "bookmarkStart") => self.bookmark(e),
+                (Ns::W, "ins" | "moveTo" | "smartTag" | "customXml" | "dir" | "bdo") => {
+                    self.inlines(e, para, out);
+                }
                 (Ns::W, "del" | "moveFrom") => self.deleted(e),
                 (Ns::W, "sdt") => {
                     if let Some(content) = e.child(Ns::W, "sdtContent") {
@@ -264,11 +477,17 @@ impl<'a> Walker<'a> {
         let style = self.run_style(&props);
         for e in r.elements().filter(|e| e.ns == Ns::W || e.ns == Ns::Mc) {
             if e.is(Ns::W, "fldChar") {
-                self.field_char(e);
+                self.field_char(e, Some((&props, &style, &mut *out)));
                 continue;
             }
-            if self.fields.iter().any(|showing| !showing) {
-                continue; // field instructions, not its result
+            if e.is(Ns::W, "instrText") {
+                if let Some(field) = self.fields.last_mut().filter(|f| !f.showing) {
+                    field.instr.push_str(&e.text());
+                }
+                continue;
+            }
+            if self.fields.iter().any(|f| !f.showing || f.replaced) {
+                continue; // field instructions, or a result shown live instead
             }
             match e.name.as_str() {
                 "drawing" | "pict" | "object" => self.report.pictures += 1,
@@ -298,17 +517,38 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// A complex field's begin, separate or end mark.
-    fn field_char(&mut self, e: &Element) {
+    /// A complex field's begin, separate or end mark. `run` is where a
+    /// live field is written; deleted content has none.
+    fn field_char(&mut self, e: &Element, run: Option<(&RunProps, &RunStyle, &mut Vec<Inline>)>) {
         match e.attr(Ns::W, "fldCharType") {
-            Some("begin") => self.fields.push(false),
-            Some("separate") => {
-                if let Some(top) = self.fields.last_mut() {
-                    *top = true;
+            Some("begin") => self.fields.push(OpenField::default()),
+            Some(kind @ ("separate" | "end")) => {
+                let Some(mut field) = self.fields.pop() else {
+                    return;
+                };
+                if !field.showing {
+                    field.showing = true;
+                    match field_code(&field.instr) {
+                        Some(Code::Field(live)) => {
+                            if let Some((props, style, out)) = run {
+                                if props.vanish != Some(true) {
+                                    out.push(Inline::Field(live, style.clone()));
+                                }
+                            }
+                            field.replaced = true;
+                        }
+                        Some(Code::Link(target)) => {
+                            field.outer_link = Some(self.link);
+                            self.link = Some(self.link_index(target));
+                        }
+                        None => {}
+                    }
                 }
-            }
-            Some("end") => {
-                self.fields.pop();
+                if kind == "separate" {
+                    self.fields.push(field);
+                } else if let Some(outer) = field.outer_link {
+                    self.link = outer;
+                }
             }
             _ => {}
         }
@@ -319,7 +559,7 @@ impl<'a> Walker<'a> {
     fn deleted(&mut self, parent: &Element) {
         for e in parent.elements() {
             if e.is(Ns::W, "fldChar") {
-                self.field_char(e);
+                self.field_char(e, None);
             } else {
                 self.deleted(e);
             }
@@ -394,6 +634,7 @@ impl<'a> Walker<'a> {
             baseline: props.baseline.unwrap_or(typeset::model::Baseline::Normal),
             background: props.highlight.flatten().or(props.shading.flatten()),
             char_spacing: props.spacing.unwrap_or(0.0),
+            link: self.link,
         }
     }
 }
@@ -441,13 +682,18 @@ fn symbol(font: Option<&str>, code: u32) -> Option<char> {
 }
 
 /// Page size, margins and how the section starts, from a `w:sectPr`.
-fn page_setup(sect: Option<&Element>, tab_stop: f32) -> (PageSetup, bool) {
+/// Page size, margins, how the section starts and numbers its pages, and
+/// whether its first page has its own header and footer, from a `w:sectPr`.
+fn page_setup(
+    sect: Option<&Element>,
+    tab_stop: f32,
+) -> (PageSetup, SectionStart, PageNumbering, bool) {
     let mut page = PageSetup {
         tab_stop,
         ..PageSetup::default()
     };
     let Some(sect) = sect else {
-        return (page, true);
+        return (page, SectionStart::NewPage, PageNumbering::default(), false);
     };
     let attr =
         |e: Option<&Element>, name: &str| e.and_then(|e| e.attr(Ns::W, name)).and_then(twips);
@@ -466,6 +712,8 @@ fn page_setup(sect: Option<&Element>, tab_stop: f32) -> (PageSetup, bool) {
     page.right = attr(margins, "right")
         .or(attr(margins, "end"))
         .unwrap_or(page.right);
+    page.header = attr(margins, "header").map_or(page.header, |h| h.clamp(0.0, page.height / 3.0));
+    page.footer = attr(margins, "footer").map_or(page.footer, |f| f.clamp(0.0, page.height / 3.0));
     // Margins that leave no room for text are ignored.
     if page.left + page.right > page.width - 36.0 {
         (page.left, page.right) = (72.0f32.min(page.width / 4.0), 72.0f32.min(page.width / 4.0));
@@ -476,6 +724,27 @@ fn page_setup(sect: Option<&Element>, tab_stop: f32) -> (PageSetup, bool) {
             72.0f32.min(page.height / 4.0),
         );
     }
-    let new_page = sect.child(Ns::W, "type").and_then(Element::val) != Some("continuous");
-    (page, new_page)
+    let start = match sect.child(Ns::W, "type").and_then(Element::val) {
+        Some("continuous") => SectionStart::Continuous,
+        Some("oddPage") => SectionStart::OddPage,
+        Some("evenPage") => SectionStart::EvenPage,
+        _ => SectionStart::NewPage,
+    };
+    let numbers = sect.child(Ns::W, "pgNumType");
+    let numbering = PageNumbering {
+        start: numbers
+            .and_then(|n| n.attr(Ns::W, "start"))
+            .and_then(|v| v.trim().parse::<u32>().ok()),
+        format: match numbers.and_then(|n| n.attr(Ns::W, "fmt")) {
+            Some("lowerRoman") => NumberFormat::LowerRoman,
+            Some("upperRoman") => NumberFormat::UpperRoman,
+            Some("lowerLetter") => NumberFormat::LowerLetter,
+            Some("upperLetter") => NumberFormat::UpperLetter,
+            _ => NumberFormat::Decimal,
+        },
+    };
+    let title_page = sect
+        .child(Ns::W, "titlePg")
+        .is_some_and(crate::styles::on_off);
+    (page, start, numbering, title_page)
 }

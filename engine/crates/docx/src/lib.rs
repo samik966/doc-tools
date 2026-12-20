@@ -33,8 +33,15 @@ pub struct Report {
     /// List labels in a number format other than decimal, letters or roman
     /// numerals, written as decimal.
     pub number_formats: usize,
-    /// Header and footer references, not drawn yet.
-    pub headers_footers: usize,
+}
+
+/// A relationship of a part.
+struct Relationship {
+    id: String,
+    kind: String,
+    /// Resolved to a part name, or as written when external.
+    target: String,
+    external: bool,
 }
 
 /// A package's parts, found through its relationships.
@@ -72,8 +79,8 @@ impl<'a> Package<'a> {
         }
     }
 
-    /// Targets of `part`'s relationships whose type ends with `/kind`.
-    fn related(&self, part: &str, kind: &str) -> Result<Option<String>, Error> {
+    /// The relationships of `part`.
+    fn relationships(&self, part: &str) -> Result<Vec<Relationship>, Error> {
         let (dir, file) = part.rsplit_once('/').unwrap_or(("", part));
         let rels = if dir.is_empty() {
             format!("_rels/{file}.rels")
@@ -81,19 +88,35 @@ impl<'a> Package<'a> {
             format!("{dir}/_rels/{file}.rels")
         };
         let Some(root) = self.xml(&rels)? else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
-        let suffix = format!("/{kind}");
-        let target = root
+        Ok(root
             .children_named(Ns::Rel, "Relationship")
-            .filter(|r| r.attr(Ns::None, "TargetMode") != Some("External"))
-            .find(|r| {
-                r.attr(Ns::None, "Type")
-                    .is_some_and(|t| t.ends_with(&suffix))
+            .filter_map(|r| {
+                let attr = |name| r.attr(Ns::None, name);
+                let external = attr("TargetMode") == Some("External");
+                let target = attr("Target")?;
+                Some(Relationship {
+                    id: attr("Id")?.to_string(),
+                    kind: attr("Type")?.rsplit('/').next()?.to_string(),
+                    target: if external {
+                        target.to_string()
+                    } else {
+                        resolve(part, target)
+                    },
+                    external,
+                })
             })
-            .and_then(|r| r.attr(Ns::None, "Target"))
-            .map(|target| resolve(part, target));
-        Ok(target)
+            .collect())
+    }
+
+    /// The target of `part`'s first internal relationship of type `kind`.
+    fn related(&self, part: &str, kind: &str) -> Result<Option<String>, Error> {
+        Ok(self
+            .relationships(part)?
+            .into_iter()
+            .find(|r| !r.external && r.kind == kind)
+            .map(|r| r.target))
     }
 
     /// A part related to `part`, parsed.
@@ -132,8 +155,9 @@ pub fn read(data: &[u8]) -> Result<(Document, Report), Error> {
         .related_xml(&main, "fontTable")?
         .map(|f| FontTable::parse(&f))
         .unwrap_or_default();
-    let tab_stop = package
-        .related_xml(&main, "settings")?
+    let settings = package.related_xml(&main, "settings")?;
+    let tab_stop = settings
+        .as_ref()
         .and_then(|s| {
             s.child(Ns::W, "defaultTabStop")
                 .and_then(Element::val)
@@ -141,6 +165,27 @@ pub fn read(data: &[u8]) -> Result<(Document, Report), Error> {
         })
         .filter(|t| *t >= 1.0)
         .unwrap_or(36.0);
+    let even_and_odd = settings
+        .as_ref()
+        .and_then(|s| s.child(Ns::W, "evenAndOddHeaders"))
+        .is_some_and(styles::on_off);
+
+    // Headers and footers by relationship id, and hyperlink targets.
+    let mut parts = document::Parts::default();
+    for rel in package.relationships(&main)? {
+        match (rel.kind.as_str(), rel.external) {
+            ("header" | "footer", false) => {
+                if let Some(root) = package.xml(&rel.target)? {
+                    parts.margins.push((rel.id, root));
+                }
+            }
+            ("hyperlink", true) => {
+                parts.hyperlinks.push((rel.id, rel.target));
+            }
+            _ => {}
+        }
+    }
+    parts.even_and_odd = even_and_odd;
     let title = package
         .related_xml("", "core-properties")?
         .and_then(|core| core.child(Ns::Dc, "title").map(Element::text))
@@ -150,9 +195,16 @@ pub fn read(data: &[u8]) -> Result<(Document, Report), Error> {
         .related_xml(&main, "numbering")?
         .map(|n| numbering::Numbering::parse(&n, styles.numbering_styles()))
         .unwrap_or_default();
-    let (sections, report) =
-        document::Walker::new(&styles, &theme, &font_table, numbering, tab_stop).body(body);
-    Ok((Document { sections, title }, report))
+    let (sections, links, report) =
+        document::Walker::new(&styles, &theme, &font_table, numbering, tab_stop, &parts).body(body);
+    Ok((
+        Document {
+            sections,
+            title,
+            links,
+        },
+        report,
+    ))
 }
 
 #[cfg(test)]

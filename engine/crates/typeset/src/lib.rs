@@ -27,7 +27,7 @@ pub fn fonts_needed(document: &Document) -> Vec<(FaceId, bool)> {
     let paragraphs = document
         .sections
         .iter()
-        .flat_map(|s| &s.blocks)
+        .flat_map(|s| s.all_blocks())
         .map(|Block::Paragraph(p)| p);
     for paragraph in paragraphs {
         basic.insert(paragraph.mark.face);
@@ -35,6 +35,8 @@ pub fn fonts_needed(document: &Document) -> Vec<(FaceId, bool)> {
             let (text, style) = match inline {
                 Inline::Text(text, style) => (text.as_str(), style),
                 Inline::Tab(style) => ("", style),
+                // Digits and Latin letters (roman numerals): the basic file.
+                Inline::Field(_, style) => ("", style),
                 Inline::LineBreak | Inline::PageBreak => continue,
             };
             basic.insert(style.face);
@@ -75,7 +77,7 @@ pub fn render(document: &Document, fonts: &[&[u8]]) -> Result<Rendered, Error> {
         loaded.insert(face, font::Font::parse(data).ok_or(Error::BadFont(name))?);
     }
     let laid = layout(document, &loaded);
-    let pdf = pdf::write(&laid, &loaded, document.title.as_deref())?;
+    let pdf = pdf::write(&laid, &loaded, document.title.as_deref(), &document.links)?;
     Ok(Rendered {
         pdf,
         pages: laid.pages.len(),
@@ -85,9 +87,14 @@ pub fn render(document: &Document, fonts: &[&[u8]]) -> Result<Rendered, Error> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )]
     use super::*;
-    use crate::model::{Paragraph, ParagraphStyle};
+    use crate::model::{Block, Paragraph, ParagraphStyle};
     use crate::test_util::{body, document, fonts_for, paragraph, run_on_pdf};
 
     #[test]
@@ -106,6 +113,8 @@ mod tests {
                     Inline::Text("Ελληνικά и кириллица".into(), body()),
                 ],
                 mark: body(),
+                outline: None,
+                anchors: Vec::new(),
             },
         ]);
         doc.title = Some("Report".into());
@@ -134,6 +143,8 @@ mod tests {
             style: ParagraphStyle::default(),
             inlines: vec![Inline::Text("Text ● and λ".into(), serif)],
             mark: body(),
+            outline: None,
+            anchors: Vec::new(),
         }]);
         let names: Vec<String> = fonts_needed(&doc)
             .iter()
@@ -161,5 +172,74 @@ mod tests {
             render(&doc, &[b"junk"]).unwrap_err(),
             Error::BadFont("carlito-regular".into())
         );
+    }
+
+    #[test]
+    fn writes_links_page_numbers_and_an_outline() {
+        use crate::model::{Field, FieldKind, Link};
+        let link = |i| {
+            let mut style = body();
+            style.link = Some(i);
+            style
+        };
+        let mut heading = paragraph("Chapter one", ParagraphStyle::default());
+        heading.outline = Some(0);
+        heading.anchors = vec!["one".into()];
+        let mut sub = paragraph("Part a", ParagraphStyle::default());
+        sub.outline = Some(1);
+        let mut doc = document(vec![
+            heading,
+            sub,
+            Paragraph {
+                inlines: vec![
+                    Inline::Text("web ".into(), link(0)),
+                    Inline::Text("mail ".into(), link(1)),
+                    Inline::Text("script ".into(), link(2)),
+                    Inline::Text("back".into(), link(3)),
+                ],
+                ..paragraph("", ParagraphStyle::default())
+            },
+        ]);
+        doc.links = vec![
+            Link::Uri("https://example.com/a".into()),
+            Link::Uri("mailto:a@example.com".into()),
+            Link::Uri("javascript:alert(1)".into()),
+            Link::Anchor("one".into()),
+        ];
+        doc.sections[0].footers.default = vec![Block::Paragraph(Paragraph {
+            inlines: vec![
+                Inline::Text("Page ".into(), body()),
+                Inline::Field(
+                    Field {
+                        kind: FieldKind::Page,
+                        format: None,
+                    },
+                    body(),
+                ),
+                Inline::Text(" of ".into(), body()),
+                Inline::Field(
+                    Field {
+                        kind: FieldKind::Pages,
+                        format: None,
+                    },
+                    body(),
+                ),
+            ],
+            ..paragraph("", ParagraphStyle::default())
+        })];
+        let fonts = fonts_for(&doc);
+        let refs: Vec<&[u8]> = fonts.iter().map(Vec::as_slice).collect();
+        let out = render(&doc, &refs).unwrap();
+        run_on_pdf("qpdf", &["--check"], &out.pdf);
+        let raw = String::from_utf8_lossy(&out.pdf);
+        assert!(raw.contains("(https://example.com/a)"), "web link");
+        assert!(raw.contains("(mailto:a@example.com)"), "mail link");
+        assert!(!raw.contains("javascript"), "other schemes are dropped");
+        assert_eq!(raw.matches("/Subtype /Link").count(), 3);
+        assert!(raw.contains("/UseOutlines"));
+        assert_eq!(raw.matches("/Title").count(), 2, "two outline items");
+        if let Some(text) = run_on_pdf("pdftotext", &[], &out.pdf) {
+            assert!(text.contains("Page 1 of 1"), "{text}");
+        }
     }
 }
