@@ -5,5 +5,6 @@ export const manifest: ToolManifest = {
   title: 'Watermark PDF',
   summary: 'Stamp text such as DRAFT or CONFIDENTIAL across every page.',
   category: 'optimize',
+  accepts: { kind: 'pdf', multiple: false },
   load: () => import('./Tool'),
 };

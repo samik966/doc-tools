@@ -6,6 +6,7 @@ import { ResultCard } from '@/components/ResultCard';
 import { Status } from '@/components/Status';
 import { ToolLayout } from '@/components/ToolLayout';
 import { merge } from '@/engines/pdf/client';
+import { useHandoff } from '@/hooks/useHandoff';
 import { useJob } from '@/hooks/useJob';
 import { type FileItem, isPdf, toFileItems } from '@/platform/files';
 import styles from './Tool.module.css';
@@ -24,6 +25,8 @@ export default function MergePdf() {
     setSkipped(files.length - pdfs.length);
     update([...items, ...toFileItems(pdfs)]);
   };
+  useHandoff(add);
+
   const run = () =>
     job.run(async () => merge(await Promise.all(items.map((item) => item.file.arrayBuffer()))));
 

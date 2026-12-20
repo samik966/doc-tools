@@ -5,5 +5,6 @@ export const manifest: ToolManifest = {
   title: 'Split PDF',
   summary: 'Break a PDF into several files: every few pages, or by page ranges.',
   category: 'organize',
+  accepts: { kind: 'pdf', multiple: false },
   load: () => import('./Tool'),
 };

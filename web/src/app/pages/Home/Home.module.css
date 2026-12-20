@@ -1,21 +1,86 @@
 .home {
   padding-block: var(--space-6) var(--space-10);
 }
-.intro {
-  margin-bottom: var(--space-8);
+
+/* Start: the headline and the picker come first on every screen. */
+.hero {
+  display: grid;
+  gap: var(--space-8);
+  align-items: start;
+}
+.start {
+  display: grid;
+  gap: var(--space-4);
+  align-content: start;
 }
 .headline {
   font-size: var(--text-2xl);
   line-height: 1.1;
   margin: 0;
+  max-width: 15em;
 }
 .lead {
   color: var(--muted);
-  margin: var(--space-2) 0 0;
-  max-width: 36em;
+  margin: 0 0 var(--space-2);
+  max-width: 34em;
+}
+.art {
+  display: none;
+}
+@media (min-width: 900px) {
+  .home {
+    padding-top: var(--space-10);
+  }
+  .hero {
+    grid-template-columns: minmax(0, 1fr) 400px;
+    gap: var(--space-10);
+  }
+  .art {
+    display: block;
+  }
+  .art img {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+}
+@media (min-width: 900px) and (prefers-color-scheme: dark) {
+  .art img {
+    filter: brightness(0.82);
+  }
+}
+
+/* After a pick: the file, then what can be done with it. */
+.picked {
+  display: grid;
+  gap: var(--space-3);
+  justify-items: start;
+}
+.picked > * {
+  margin: 0;
+}
+.picked > ul {
+  justify-self: stretch;
+}
+.file {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.ask {
+  font-size: var(--text-md);
+  margin-top: var(--space-2);
+}
+
+.section {
+  margin-top: var(--space-10);
+}
+.title {
+  font-size: var(--text-xl);
+  line-height: 1.2;
+  margin: 0 0 var(--space-4);
 }
 .group + .group {
-  margin-top: var(--space-8);
+  margin-top: var(--space-6);
 }
 .heading {
   font-size: var(--text-sm);
@@ -23,7 +88,8 @@
   color: var(--muted);
   margin: 0 0 var(--space-2);
 }
-/* A plain list of rows: the tools are choices, not content to browse. */
+
+/* Tools are choices, not content to browse: plain rows. */
 .list {
   list-style: none;
   margin: 0;
@@ -47,7 +113,7 @@
 .row:active {
   transform: scale(0.99);
 }
-.title {
+.name {
   font-size: var(--text-md);
   font-weight: 700;
 }
@@ -56,13 +122,57 @@
   color: var(--muted);
 }
 @media (hover: hover) {
-  .row:hover .title {
+  .row:hover .name {
     color: var(--pen);
   }
 }
 @media (min-width: 900px) {
-  .list {
+  .section .list {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     column-gap: var(--space-10);
   }
+}
+
+/* Privacy: a term and its explanation per row. */
+.facts {
+  margin: 0;
+  border-top: 1px solid var(--rule);
+}
+.facts > div {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-4) 0;
+  border-bottom: 1px solid var(--rule);
+}
+.facts dt {
+  font-weight: 700;
+}
+.facts dd {
+  margin: 0;
+  color: var(--muted);
+  max-width: 40em;
+}
+.facts a {
+  color: var(--pen);
+}
+@media (min-width: 900px) {
+  .facts > div {
+    grid-template-columns: 260px minmax(0, 1fr);
+    gap: var(--space-10);
+  }
+}
+
+/* Shown while files are dragged over the window. */
+.dropping {
+  position: fixed;
+  inset: var(--space-3);
+  display: grid;
+  place-items: center;
+  border: 2px dashed var(--pen);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--pen-soft) 85%, transparent);
+  color: var(--pen);
+  font-size: var(--text-lg);
+  font-weight: 700;
+  pointer-events: none;
 }

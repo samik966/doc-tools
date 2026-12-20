@@ -5,5 +5,6 @@ export const manifest: ToolManifest = {
   title: 'Extract or delete pages',
   summary: 'Keep only the pages you pick, in any order, or remove the ones you don’t need.',
   category: 'organize',
+  accepts: { kind: 'pdf', multiple: false },
   load: () => import('./Tool'),
 };

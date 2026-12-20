@@ -7,6 +7,7 @@ import { ResultCard } from '@/components/ResultCard';
 import { Status } from '@/components/Status';
 import { ToolLayout } from '@/components/ToolLayout';
 import { imagesToPdf, type PageLayout } from '@/engines/pdf/client';
+import { useHandoff } from '@/hooks/useHandoff';
 import { useJob } from '@/hooks/useJob';
 import { type FileItem, isImage, stripExtension, toFileItems } from '@/platform/files';
 
@@ -46,6 +47,8 @@ export default function ImagesToPdf() {
     setSkipped(files.length - images.length);
     edit(setItems)([...items, ...toFileItems(images)]);
   };
+  useHandoff(add);
+
   const run = () => {
     const layout: PageLayout = { margin: MARGINS[margin] };
     const size = PAPERS[paper];

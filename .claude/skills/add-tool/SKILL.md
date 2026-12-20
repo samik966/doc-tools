@@ -22,8 +22,8 @@ A tool is self-contained. Follow the steps in order and verify each one.
 
 ## 3. Feature folder
 Create `web/src/features/<tool-id>/`:
-- `manifest.ts`: `export const manifest: ToolManifest = { id, title, summary, category, load: () => import('./Tool') }`. `id` is kebab-case and becomes the URL `#/<id>`.
-- `Tool.tsx`: default export. Compose from `@/components/*` and call `@/engines/<engine>/client`. Use `useJob` from `@/hooks/useJob` for running, progress and error state.
+- `manifest.ts`: `export const manifest: ToolManifest = { id, title, summary, category, accepts, load: () => import('./Tool') }`. `id` is kebab-case and becomes the URL `#/<id>`. `accepts` (`kind`, `multiple`, optional `locked`) decides which picked files the home page offers the tool for.
+- `Tool.tsx`: default export. Compose from `@/components/*` and call `@/engines/<engine>/client`. Use `useJob` from `@/hooks/useJob` for running, progress and error state. Take files handed over from the home page: `useSingleFile` does it already; a multi-file tool calls `useHandoff(add)` with its add handler.
 - Optional `lib/` for pure TS logic (validation, ordering), with tests next to it; `components/` and `hooks/` for the tool's own pieces.
 - Never import from another feature or from `@/app`. If two tools need the same thing, move it to `components/` or `hooks/` (UI) or `platform/` (browser helpers), or into the engine.
 → verify: `cd web && npm run check`

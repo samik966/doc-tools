@@ -7,6 +7,7 @@ import { ResultCard } from '@/components/ResultCard';
 import { Status } from '@/components/Status';
 import { ToolLayout } from '@/components/ToolLayout';
 import { convertImages, type ImageFormat } from '@/engines/image/client';
+import { useHandoff } from '@/hooks/useHandoff';
 import { useJob } from '@/hooks/useJob';
 import { type FileItem, isImage, toFileItems } from '@/platform/files';
 import { outputNames } from './lib/names';
@@ -50,6 +51,8 @@ export default function ImageConvert() {
     setSkipped(files.length - images.length);
     edit(setItems)([...items, ...toFileItems(images)]);
   };
+  useHandoff(add);
+
   const lossy = format !== 'png';
   const run = () => {
     const files = items.map((i) => i.file);

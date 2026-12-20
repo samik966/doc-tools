@@ -46,6 +46,11 @@ Mobile first: the base styles are the phone layout, and wider screens add to the
 - **Desktop, from 900 px.** Its own composition, not a stretched phone. Tool pages have two columns: the document on the left, a flat options panel on the right, set off by a rule and sticky while the page scrolls. The tool list becomes two columns.
 - Content is at most 1120 px wide (`--content`). Spacing uses 4 px steps (`--space-*`).
 - Radii: 3 px for page sheets, 10 px for controls, 14 px for primary actions.
+- **Home.** The picker comes first, under a one-line headline. The whole window takes dropped files (in practice a desktop feature), with an outline while files are over it. After a pick, the page lists only the tools that take those files.
+
+## Imagery
+
+One photograph: a sheet of paper on the desk, cut out so the desk shows through, desktop only (phones download nothing for it). It is decoration, so its `alt` is empty, and it is dimmed in the dark scheme. The same picture, with the name set in the interface font, is the link preview (`public/og.jpg`). The source picture was generated with Google Gemini, then cut out and cleaned up here; it shows no real product or person. No other illustrations, icons for decoration or stock imagery.
 
 ## Motion
 

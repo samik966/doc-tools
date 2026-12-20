@@ -5,5 +5,6 @@ export const manifest: ToolManifest = {
   title: 'Convert Images',
   summary: 'Convert images to PNG, JPEG or WebP. Location and camera data are removed.',
   category: 'convert',
+  accepts: { kind: 'image', multiple: true },
   load: () => import('./Tool'),
 };
