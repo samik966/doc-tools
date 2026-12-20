@@ -8,9 +8,9 @@
 use crate::font::{FaceId, Font};
 use crate::model::{
     Align, Baseline, Block, Document, Inline, LineSpacing, PageSetup, Paragraph, ParagraphStyle,
-    RunStyle,
+    RunStyle, TabAlign, TabStop,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use unicode_linebreak::{linebreaks, BreakOpportunity};
 
 /// Superscript and subscript: Word's size and shift, as fractions of the size.
@@ -111,18 +111,23 @@ enum Kind {
     LineBreak,
     PageBreak,
     /// Draws nothing and takes no room, but keeps its line-breaking class
-    /// (zero-width space, word joiner, soft hyphen).
+    /// (zero-width space, word joiner).
     Invisible,
+    /// Invisible, except as a hyphen at the end of a line broken after it.
+    SoftHyphen,
 }
 
 /// One character of a paragraph, measured.
 #[derive(Debug, Clone, Copy)]
 struct Item<'a> {
     kind: Kind,
+    ch: char,
     face: FaceId,
     glyph: u16,
     /// Width at its size, plus character spacing (0 for tabs: set per line).
     width: f32,
+    /// Width of the hyphen a soft hyphen shows at a line end.
+    hyphen: f32,
     style: &'a RunStyle,
     size: f32,
     rise: f32,
@@ -142,6 +147,10 @@ struct Line {
     xs: Vec<f32>,
     ws: Vec<f32>,
     width: f32,
+    /// Tabs drawn with a leader: offset from `start`, and the character.
+    leaders: Vec<(usize, char)>,
+    /// Ends at a soft hyphen, drawn as a hyphen.
+    hyphen: bool,
     /// Ends with a page break / is the paragraph's last line.
     page_break: bool,
     last: bool,
@@ -182,38 +191,41 @@ fn items<'a>(fonts: &Fonts, paragraph: &'a Paragraph, layout: &mut Layout) -> Ve
                 (Inline::Tab(_), _) => Kind::Tab,
                 (Inline::LineBreak, _) => Kind::LineBreak,
                 (Inline::PageBreak, _) => Kind::PageBreak,
-                (_, '\u{AD}' | '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FEFF}') => {
-                    Kind::Invisible
-                }
+                (_, '\u{AD}') => Kind::SoftHyphen,
+                (_, '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FEFF}') => Kind::Invisible,
                 (_, ' ') => Kind::Space,
                 _ => Kind::Glyph,
             };
-            let (face, glyph, width) = if matches!(kind, Kind::Glyph | Kind::Space) {
-                {
+            let advance = |face: FaceId, glyph: u16| {
+                fonts
+                    .get(face)
+                    .map_or(size * 0.5, |f| f.advance_pt(glyph, size))
+                    + style.char_spacing
+            };
+            let (face, glyph, width, hyphen) = match kind {
+                Kind::Glyph | Kind::Space => {
                     let (face, glyph, found) = fonts.resolve(style.face, ch);
                     if !found {
                         layout.missing += 1;
                     }
-                    layout
-                        .text
-                        .entry(face)
-                        .or_default()
-                        .entry(glyph)
-                        .or_insert(ch);
-                    let advance = fonts
-                        .get(face)
-                        .map_or(size * 0.5, |f| f.advance_pt(glyph, size));
-                    (face, glyph, advance + style.char_spacing)
+                    record(&mut layout.text, face, glyph, ch);
+                    (face, glyph, advance(face, glyph), 0.0)
                 }
-            } else {
-                (style.face, 0, 0.0)
+                // Registered for `ToUnicode` only where a line ends with it.
+                Kind::SoftHyphen => match fonts.resolve(style.face, '-') {
+                    (face, glyph, true) => (face, glyph, 0.0, advance(face, glyph)),
+                    _ => (style.face, 0, 0.0, 0.0),
+                },
+                _ => (style.face, 0, 0.0, 0.0),
             };
             text.push(ch);
             items.push(Item {
                 kind,
+                ch,
                 face,
                 glyph,
                 width,
+                hyphen,
                 style,
                 size,
                 rise,
@@ -237,26 +249,75 @@ fn items<'a>(fonts: &Fonts, paragraph: &'a Paragraph, layout: &mut Layout) -> Ve
     items
 }
 
-/// Break items into lines `width` wide (first line: `first_width`).
-/// `origin(first)` is the line start from the text area's left edge, for tab stops.
-fn break_lines(
-    items: &[Item],
+/// Where lines of a paragraph go, from the left edge of the text area.
+struct Frame<'a> {
+    /// Width of the first line and of the others.
     avail: [f32; 2],
+    /// Start of the first line and of the others.
     origin: [f32; 2],
-    tab_stop: f32,
     indent_left: f32,
-) -> Vec<Line> {
+    tabs: &'a [TabStop],
+    tab_stop: f32,
+}
+
+impl Frame<'_> {
+    /// The stop a tab at `pos` goes to: the next custom stop, the hanging
+    /// indent on the first line, or the next default stop after the custom ones.
+    fn stop(&self, pos: f32, first: bool) -> TabStop {
+        let custom = self
+            .tabs
+            .iter()
+            .filter(|t| t.pos > pos + 0.01)
+            .min_by(|a, b| a.pos.total_cmp(&b.pos));
+        let hanging = (first && self.indent_left > pos + 0.01).then_some(TabStop {
+            pos: self.indent_left,
+            align: TabAlign::Left,
+            leader: None,
+        });
+        custom
+            .copied()
+            .into_iter()
+            .chain(hanging)
+            .min_by(|a, b| a.pos.total_cmp(&b.pos))
+            .unwrap_or_else(|| {
+                let interval = self.tab_stop.max(1.0);
+                let from = self.tabs.iter().map(|t| t.pos).fold(pos, f32::max);
+                TabStop {
+                    pos: ((from + 0.01) / interval).floor() * interval + interval,
+                    align: TabAlign::Left,
+                    leader: None,
+                }
+            })
+    }
+}
+
+/// Width of the text after a tab, up to the next tab or break; for a
+/// decimal stop, up to the first `.`.
+fn segment(items: &[Item], decimal: bool) -> f32 {
+    items
+        .iter()
+        .take_while(|it| {
+            !matches!(it.kind, Kind::Tab | Kind::LineBreak | Kind::PageBreak)
+                && !(decimal && it.ch == '.')
+        })
+        .map(|it| it.width)
+        .sum()
+}
+
+/// Break items into lines within `frame`.
+fn break_lines(items: &[Item], frame: &Frame) -> Vec<Line> {
     let mut lines = Vec::new();
     let mut start = 0;
     while start < items.len() || lines.is_empty() {
         let first = lines.is_empty();
         let slot = usize::from(!first);
         let (width, left) = (
-            avail.get(slot).copied().unwrap_or(0.0),
-            origin.get(slot).copied().unwrap_or(0.0),
+            frame.avail.get(slot).copied().unwrap_or(0.0),
+            frame.origin.get(slot).copied().unwrap_or(0.0),
         );
         let mut xs = Vec::new();
         let mut ws = Vec::new();
+        let mut leaders = Vec::new();
         let mut x = 0.0f32;
         let mut last_ok = None;
         let mut end = items.len();
@@ -268,18 +329,30 @@ fn break_lines(
                 break;
             }
             if i > start && item.allowed {
-                last_ok = Some(i);
+                // Breaking after a soft hyphen needs room for the hyphen.
+                let hyphen = items
+                    .get(i - 1)
+                    .filter(|it| it.kind == Kind::SoftHyphen)
+                    .map_or(0.0, |it| it.hyphen);
+                if x + hyphen <= width + 0.01 {
+                    last_ok = Some(i);
+                }
             }
             let w = if item.kind == Kind::Tab {
                 let pos = left + x;
-                // A hanging indent is also a tab stop for the first line.
-                if first && pos < indent_left - 0.01 {
-                    indent_left - pos
-                } else {
-                    let stop = ((pos + 0.01) / tab_stop.max(1.0)).floor() * tab_stop.max(1.0)
-                        + tab_stop.max(1.0);
-                    stop - pos
+                let stop = frame.stop(pos, first);
+                let rest = items.get(i + 1..).unwrap_or(&[]);
+                let w = match stop.align {
+                    TabAlign::Left => stop.pos - pos,
+                    TabAlign::Center => stop.pos - pos - segment(rest, false) / 2.0,
+                    TabAlign::Right => stop.pos - pos - segment(rest, false),
+                    TabAlign::Decimal => stop.pos - pos - segment(rest, true),
                 }
+                .max(0.0);
+                if let Some(leader) = stop.leader.filter(|_| w > 0.0) {
+                    leaders.push((i - start, leader));
+                }
+                w
             } else {
                 item.width
             };
@@ -299,6 +372,7 @@ fn break_lines(
         }
         xs.truncate(end - start);
         ws.truncate(end - start);
+        leaders.retain(|&(n, _)| n < end - start);
         let mut content_end = end;
         while content_end > start
             && items.get(content_end - 1).is_some_and(|it| {
@@ -307,12 +381,27 @@ fn break_lines(
         {
             content_end -= 1;
         }
-        let width_used = if content_end > start {
+        let content_width = if content_end > start {
             let last = content_end - 1 - start;
             xs.get(last).copied().unwrap_or(0.0) + ws.get(last).copied().unwrap_or(0.0)
         } else {
             0.0
         };
+        // Ending at a soft hyphen shows a hyphen, if it fits: a word broken
+        // there only because nothing else fit goes without.
+        let hyphen_width = items
+            .get(content_end.wrapping_sub(1))
+            .filter(|it| {
+                end < items.len()
+                    && content_end == end
+                    && content_end > start
+                    && it.kind == Kind::SoftHyphen
+                    && it.hyphen > 0.0
+                    && content_width + it.hyphen <= width + 0.01
+            })
+            .map(|it| it.hyphen);
+        let hyphen = hyphen_width.is_some();
+        let width_used = content_width + hyphen_width.unwrap_or(0.0);
         lines.push(Line {
             start,
             content_end,
@@ -320,6 +409,8 @@ fn break_lines(
             xs,
             ws,
             width: width_used,
+            leaders,
+            hyphen,
             page_break,
             last: false,
         });
@@ -341,6 +432,8 @@ fn break_lines(
             xs: Vec::new(),
             ws: Vec::new(),
             width: 0.0,
+            leaders: Vec::new(),
+            hyphen: false,
             page_break: false,
             last: false,
         });
@@ -414,6 +507,145 @@ impl Pager {
     }
 }
 
+/// A paragraph broken into lines, ready to place.
+struct Measured<'a> {
+    paragraph: &'a Paragraph,
+    items: Vec<Item<'a>>,
+    lines: Vec<Line>,
+    /// Height and baseline of each line.
+    heights: Vec<(f32, f32)>,
+    before: f32,
+    after: f32,
+}
+
+impl Measured<'_> {
+    fn height(&self) -> f32 {
+        self.before + self.heights.iter().map(|&(h, _)| h).sum::<f32>() + self.after
+    }
+}
+
+fn measure<'a>(
+    fonts: &Fonts,
+    layout: &mut Layout,
+    setup: PageSetup,
+    paragraph: &'a Paragraph,
+    before: f32,
+    after: f32,
+) -> Measured<'a> {
+    let style = &paragraph.style;
+    let items = items(fonts, paragraph, layout);
+    let base = setup.width - setup.left - setup.right - style.indent_left - style.indent_right;
+    let lines = break_lines(
+        &items,
+        &Frame {
+            avail: [base - style.first_line, base],
+            origin: [style.indent_left + style.first_line, style.indent_left],
+            indent_left: style.indent_left,
+            tabs: &style.tabs,
+            tab_stop: setup.tab_stop,
+        },
+    );
+    let heights = lines
+        .iter()
+        .map(|line| {
+            line_height(
+                fonts,
+                &items,
+                line,
+                line.last.then_some(&paragraph.mark),
+                style.line,
+            )
+        })
+        .collect();
+    Measured {
+        paragraph,
+        items,
+        lines,
+        heights,
+        before,
+        after,
+    }
+}
+
+/// Lines at the start or end of a paragraph that can't be parted: with
+/// widow control, two, or all of a paragraph too short to split.
+fn unsplit_lines(style: &ParagraphStyle, lines: usize) -> usize {
+    match (style.widow_control, lines) {
+        (true, 0..=3) => lines,
+        (true, _) => 2,
+        (false, _) => lines.min(1),
+    }
+}
+
+/// Height that must fit on the page for the first paragraph of `chain` to
+/// start there, when keep rules apply: a paragraph kept together whole;
+/// paragraphs kept with the next, through the start of the one after.
+/// `None` when nothing needs to move: no rule, or a first paragraph that
+/// may split (keep with next only binds its last lines).
+fn kept_height(chain: &[Measured]) -> Option<f32> {
+    let style = &chain.first()?.paragraph.style;
+    if !style.keep_next && !style.keep_lines {
+        return None;
+    }
+    let mut height = 0.0;
+    for (n, m) in chain.iter().enumerate() {
+        let style = &m.paragraph.style;
+        // A page break before ends the chain: the break moves it anyway.
+        if n > 0 && style.page_break_before {
+            break;
+        }
+        let all = m.lines.len();
+        let head = unsplit_lines(style, all);
+        let whole = style.keep_lines || head == all;
+        if n == 0 && !whole {
+            return None;
+        }
+        let (mut count, more) = if whole {
+            (all, style.keep_next)
+        } else {
+            (head, false)
+        };
+        // A hard page break ends what has to stay together.
+        let broken = m
+            .lines
+            .iter()
+            .take(count)
+            .position(|l| l.page_break)
+            .map(|p| count = p + 1)
+            .is_some();
+        height += m.before + m.heights.iter().take(count).map(|&(h, _)| h).sum::<f32>();
+        if !more || broken {
+            break;
+        }
+        height += m.after;
+    }
+    Some(height)
+}
+
+/// Space before and after paragraph `i`, less what contextual spacing drops.
+fn spacing(paragraphs: &[&Paragraph], i: usize) -> (f32, f32) {
+    let Some(style) = paragraphs.get(i).map(|p| &p.style) else {
+        return (0.0, 0.0);
+    };
+    let same = |other: Option<&&Paragraph>| {
+        style.contextual_spacing
+            && other
+                .is_some_and(|o| o.style.style_id.is_some() && o.style.style_id == style.style_id)
+    };
+    (
+        if same(i.checked_sub(1).and_then(|p| paragraphs.get(p))) {
+            0.0
+        } else {
+            style.space_before
+        },
+        if same(paragraphs.get(i + 1)) {
+            0.0
+        } else {
+            style.space_after
+        },
+    )
+}
+
 /// Lay out a document with the given fonts.
 pub fn layout(document: &Document, fonts: &Fonts) -> Layout {
     let mut layout = Layout::default();
@@ -446,70 +678,69 @@ pub fn layout(document: &Document, fonts: &Fonts) -> Layout {
         }
         let paragraphs: Vec<&Paragraph> =
             section.blocks.iter().map(|Block::Paragraph(p)| p).collect();
-        for (i, paragraph) in paragraphs.iter().enumerate() {
-            let style = &paragraph.style;
-            let same = |other: Option<&&Paragraph>| {
-                style.contextual_spacing
-                    && other.is_some_and(|o| {
-                        o.style.style_id.is_some() && o.style.style_id == style.style_id
-                    })
-            };
-            let before = if same(i.checked_sub(1).and_then(|p| paragraphs.get(p))) {
-                0.0
-            } else {
-                style.space_before
-            };
-            let after = if same(paragraphs.get(i + 1)) {
-                0.0
-            } else {
-                style.space_after
-            };
-            place_paragraph(&mut pager, &mut layout, fonts, paragraph, before, after);
+        // Paragraphs are measured just ahead of placement, as far as a keep
+        // chain reaches, so only that stretch is held in memory.
+        let mut window: VecDeque<Measured> = VecDeque::new();
+        let mut measured = 0;
+        let mut in_chain = false;
+        for i in 0..paragraphs.len() {
+            // A chain taller than a page isn't kept, so looking past that is moot.
+            let page = section.page.height - section.page.top - section.page.bottom;
+            while measured <= i
+                || (measured < paragraphs.len()
+                    && window.back().is_some_and(|m| m.paragraph.style.keep_next)
+                    && window.iter().map(Measured::height).sum::<f32>() <= page)
+            {
+                let (before, after) = spacing(&paragraphs, measured);
+                if let Some(paragraph) = paragraphs.get(measured) {
+                    window.push_back(measure(
+                        fonts,
+                        &mut layout,
+                        section.page,
+                        paragraph,
+                        before,
+                        after,
+                    ));
+                }
+                measured += 1;
+            }
+            let chain = window.make_contiguous();
+            let Some(m) = chain.first() else { break };
+            if m.paragraph.style.page_break_before && !pager.empty {
+                pager.new_page(pager.setup, false);
+            }
+            // Start a new page when what must stay together doesn't fit
+            // here but does on a fresh page (where space before is dropped).
+            // Only where a chain starts: an unkeepable chain fills pages as usual.
+            let kept = (!pager.empty && !in_chain).then(|| kept_height(chain));
+            if let Some(kept) = kept.flatten() {
+                let page = pager.limit() - pager.setup.top;
+                if pager.y + kept > pager.limit() + 0.01 && kept - m.before <= page + 0.01 {
+                    pager.new_page(pager.setup, true);
+                }
+            }
+            place_paragraph(&mut pager, fonts, &mut layout.text, m);
+            in_chain = m.paragraph.style.keep_next;
+            window.pop_front();
         }
     }
     layout.pages = pager.pages;
     layout
 }
 
-fn place_paragraph(
-    pager: &mut Pager,
-    layout: &mut Layout,
-    fonts: &Fonts,
-    paragraph: &Paragraph,
-    before: f32,
-    after: f32,
-) {
-    let style = &paragraph.style;
-    if style.page_break_before && !pager.empty {
-        pager.new_page(pager.setup, false);
-    }
-    let setup = pager.setup;
-    let text_width = setup.width - setup.left - setup.right;
-    let items = items(fonts, paragraph, layout);
-    let base = text_width - style.indent_left - style.indent_right;
-    let lines = break_lines(
-        &items,
-        [base - style.first_line, base],
-        [style.indent_left + style.first_line, style.indent_left],
-        setup.tab_stop,
-        style.indent_left,
-    );
-    let heights: Vec<(f32, f32)> = lines
-        .iter()
-        .map(|line| {
-            line_height(
-                fonts,
-                &items,
-                line,
-                line.last.then_some(&paragraph.mark),
-                style.line,
-            )
-        })
-        .collect();
+type GlyphText = BTreeMap<FaceId, BTreeMap<u16, char>>;
 
+/// Note the character a glyph draws, for `ToUnicode`; the first one wins.
+fn record(text: &mut GlyphText, face: FaceId, glyph: u16, ch: char) {
+    text.entry(face).or_default().entry(glyph).or_insert(ch);
+}
+
+fn place_paragraph(pager: &mut Pager, fonts: &Fonts, text: &mut GlyphText, m: &Measured) {
+    let style = &m.paragraph.style;
+    let (lines, heights) = (&m.lines, &m.heights);
     // Space before is dropped at the top of a page the text flowed onto.
     if !(pager.empty && pager.natural) {
-        pager.y += before;
+        pager.y += m.before;
     }
     let mut index = 0;
     while index < lines.len() {
@@ -555,7 +786,7 @@ fn place_paragraph(
                 break;
             };
             let top = pager.y;
-            emit_line(pager, &items, line, style, setup, top + baseline);
+            emit_line(pager, fonts, text, m, line, top + baseline);
             pager.y += height;
             pager.empty = false;
             if line.page_break {
@@ -569,17 +800,50 @@ fn place_paragraph(
             pager.new_page(pager.setup, true);
         }
     }
-    pager.y += after;
+    pager.y += m.after;
+}
+
+/// Leader characters filling `width`, ending at its right edge.
+fn leader_run(
+    fonts: &Fonts,
+    text: &mut GlyphText,
+    item: &Item,
+    ch: char,
+    x: f32,
+    width: f32,
+    y: f32,
+) -> Option<TextRun> {
+    let (face, glyph, found) = fonts.resolve(item.style.face, ch);
+    let advance = fonts.get(face)?.advance_pt(glyph, item.size);
+    if !found || advance <= 0.0 {
+        return None;
+    }
+    let count = (width / advance).floor();
+    if count < 1.0 {
+        return None;
+    }
+    record(text, face, glyph, ch);
+    Some(TextRun {
+        face,
+        size: item.size,
+        color: item.style.color,
+        x: x + width - count * advance,
+        y,
+        char_spacing: 0.0,
+        glyphs: vec![(glyph, 0.0); count as usize],
+    })
 }
 
 fn emit_line(
     pager: &mut Pager,
-    items: &[Item],
+    fonts: &Fonts,
+    text: &mut GlyphText,
+    m: &Measured,
     line: &Line,
-    style: &ParagraphStyle,
-    setup: PageSetup,
     baseline: f32,
 ) {
+    let style = &m.paragraph.style;
+    let setup = pager.setup;
     let first = line.start == 0;
     let indent = style.indent_left + if first { style.first_line } else { 0.0 };
     let avail = setup.width
@@ -589,7 +853,7 @@ fn emit_line(
         - style.indent_right
         - if first { style.first_line } else { 0.0 };
     let slack = (avail - line.width).max(0.0);
-    let content = items.get(line.start..line.content_end).unwrap_or(&[]);
+    let content = m.items.get(line.start..line.content_end).unwrap_or(&[]);
     // Only spaces after the last tab stretch.
     let after_tab = content
         .iter()
@@ -614,15 +878,27 @@ fn emit_line(
     let mut current: Option<TextRun> = None;
     for (n, item) in content.iter().enumerate() {
         let x = x0 + line.xs.get(n).copied().unwrap_or(0.0) + extra;
-        if item.kind == Kind::Invisible {
+        let width = line.ws.get(n).copied().unwrap_or(item.width);
+        let hyphen = item.kind == Kind::SoftHyphen && line.hyphen && n + 1 == content.len();
+        if item.kind == Kind::Invisible || (item.kind == Kind::SoftHyphen && !hyphen) {
             continue;
         }
         if item.kind == Kind::Tab {
             page.runs.extend(current.take());
+            if let Some(&(_, ch)) = line.leaders.iter().find(|&&(i, _)| i == n) {
+                let y = baseline - item.rise;
+                page.runs
+                    .extend(leader_run(fonts, text, item, ch, x, width, y));
+            }
             continue;
         }
+        let width = if hyphen {
+            record(text, item.face, item.glyph, '-');
+            item.hyphen
+        } else {
+            width
+        };
         let s = item.style;
-        let width = line.ws.get(n).copied().unwrap_or(item.width);
         if let Some(background) = s.background {
             let (ascent, descent) = (item.size * 0.9, item.size * 0.25);
             push_rect(
@@ -712,7 +988,7 @@ mod tests {
         clippy::indexing_slicing
     )]
     use super::*;
-    use crate::model::ParagraphStyle;
+    use crate::model::{TabAlign, TabStop};
     use crate::test_util::{body, document, font, paragraph};
 
     const LOREM: &str = "Typesetting fills each line with as many words as fit, then starts the next line with the word that did not fit. ";
@@ -1032,5 +1308,191 @@ mod tests {
         );
         let ys: Vec<f32> = laid.pages[0].runs.iter().map(|r| r.y).collect();
         assert!((ys[1] - ys[0] - 13.43).abs() < 0.01);
+    }
+
+    fn tabbed(left: &str, right: &str, tabs: Vec<TabStop>) -> Paragraph {
+        Paragraph {
+            style: ParagraphStyle {
+                tabs,
+                ..ParagraphStyle::default()
+            },
+            inlines: vec![
+                Inline::Text(left.into(), body()),
+                Inline::Tab(body()),
+                Inline::Text(right.into(), body()),
+            ],
+            mark: body(),
+        }
+    }
+
+    fn stop(pos: f32, align: TabAlign, leader: Option<char>) -> TabStop {
+        TabStop { pos, align, leader }
+    }
+
+    #[test]
+    fn right_tab_with_dot_leader_ends_text_at_the_stop() {
+        let fonts = fonts();
+        let p = tabbed(
+            "Chapter",
+            "12",
+            vec![stop(468.0, TabAlign::Right, Some('.'))],
+        );
+        let laid = layout(&document(vec![p]), &fonts);
+        let runs = &laid.pages[0].runs;
+        assert_eq!(runs.len(), 3, "text, leader, page number");
+        let number = &runs[2];
+        assert!((number.x + run_text(&fonts, number) - 540.0).abs() < 0.01);
+        let dots = &runs[1];
+        assert!(dots.glyphs.len() > 50);
+        let dot_end = dots.x + run_text(&fonts, dots);
+        assert!(dot_end <= number.x + 0.01 && number.x - dot_end < 3.0);
+        assert!(dots.x >= runs[0].x + run_text(&fonts, &runs[0]) - 0.01);
+        assert_eq!(laid.text[&dots.face][&dots.glyphs[0].0], '.');
+    }
+
+    #[test]
+    fn center_and_decimal_tabs() {
+        let fonts = fonts();
+        let p = tabbed("a", "middle", vec![stop(200.0, TabAlign::Center, None)]);
+        let laid = layout(&document(vec![p]), &fonts);
+        let word = &laid.pages[0].runs[1];
+        let centre = word.x + run_text(&fonts, word) / 2.0;
+        assert!((centre - 272.0).abs() < 0.01);
+
+        let p = tabbed("a", "12.50", vec![stop(200.0, TabAlign::Decimal, None)]);
+        let laid = layout(&document(vec![p]), &fonts);
+        let number = &laid.pages[0].runs[1];
+        let font = fonts.get(number.face).unwrap();
+        let before_dot: f32 = number.glyphs[..2]
+            .iter()
+            .map(|&(g, _)| font.advance_pt(g, number.size))
+            .sum();
+        assert!((number.x + before_dot - 272.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn default_stops_follow_the_last_custom_stop() {
+        let fonts = fonts();
+        let mut p = tabbed("a", "b", vec![stop(50.0, TabAlign::Left, None)]);
+        p.inlines.insert(2, Inline::Tab(body()));
+        let laid = layout(&document(vec![p]), &fonts);
+        // 50 pt, then the next multiple of 36 pt after it: 72 pt.
+        assert!((laid.pages[0].runs[1].x - (72.0 + 72.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn hanging_indent_is_a_stop_unless_a_custom_one_comes_first() {
+        let fonts = fonts();
+        let hanging = |tabs| {
+            let mut p = tabbed("1.", "item", tabs);
+            p.style.indent_left = 36.0;
+            p.style.first_line = -18.0;
+            layout(&document(vec![p]), &fonts).pages[0].runs[1].x
+        };
+        assert!((hanging(vec![]) - (72.0 + 36.0)).abs() < 0.01);
+        let custom = hanging(vec![stop(27.0, TabAlign::Left, None)]);
+        assert!((custom - (72.0 + 27.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn shows_a_hyphen_where_a_line_breaks_at_a_soft_hyphen() {
+        let fonts = fonts();
+        let word = format!("{}\u{AD}{}", "a".repeat(60), "b".repeat(60));
+        let laid = layout(
+            &document(vec![paragraph(&word, ParagraphStyle::default())]),
+            &fonts,
+        );
+        let runs = &laid.pages[0].runs;
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].glyphs.len(), 61);
+        let hyphen = runs[0].glyphs[60].0;
+        assert_eq!(laid.text[&runs[0].face][&hyphen], '-');
+        assert!(runs[0].x + run_text(&fonts, &runs[0]) <= 540.01);
+
+        // Unbroken, the soft hyphen draws nothing.
+        let laid = layout(
+            &document(vec![paragraph(
+                "co\u{AD}operate",
+                ParagraphStyle::default(),
+            )]),
+            &fonts,
+        );
+        assert_eq!(laid.pages[0].runs[0].glyphs.len(), 9);
+    }
+
+    fn filler(n: usize) -> Vec<Paragraph> {
+        (0..n)
+            .map(|_| paragraph("filler", ParagraphStyle::default()))
+            .collect()
+    }
+
+    #[test]
+    fn keeps_a_heading_with_the_next_paragraph() {
+        let mut heading = paragraph("Heading", ParagraphStyle::default());
+        heading.style.keep_next = true;
+        // The heading fits as the page's last line; the paragraph after doesn't.
+        assert_eq!(
+            per_page([filler(47), vec![heading.clone(), lines_paragraph(4)]].concat()),
+            [47, 5]
+        );
+        // Without the rule, the heading stays behind.
+        let mut free = heading.clone();
+        free.style.keep_next = false;
+        assert_eq!(
+            per_page([filler(47), vec![free, lines_paragraph(4)]].concat()),
+            [48, 4]
+        );
+        // A chain taller than a page is laid out as if unkept.
+        let chain: Vec<Paragraph> = (0..60).map(|_| heading.clone()).collect();
+        assert_eq!(per_page([filler(10), chain].concat()), [48, 22]);
+    }
+
+    #[test]
+    fn keeps_lines_together() {
+        let mut kept = lines_paragraph(5);
+        kept.style.keep_lines = true;
+        assert_eq!(per_page([filler(44), vec![kept]].concat()), [44, 5]);
+        assert_eq!(
+            per_page([filler(44), vec![lines_paragraph(5)]].concat()),
+            [47, 2]
+        );
+    }
+
+    #[test]
+    fn keep_with_next_ends_at_a_page_break_and_lets_long_paragraphs_split() {
+        let mut heading = paragraph("Heading", ParagraphStyle::default());
+        heading.style.keep_next = true;
+        let mut broken = lines_paragraph(4);
+        broken.style.page_break_before = true;
+        // The next paragraph starts a page anyway: the heading stays.
+        assert_eq!(
+            per_page([filler(47), vec![heading.clone(), broken]].concat()),
+            [48, 4]
+        );
+        // A long paragraph kept with the next may still split.
+        let mut long = lines_paragraph(6);
+        long.style.keep_next = true;
+        assert_eq!(
+            per_page([filler(44), vec![long, lines_paragraph(2)]].concat()),
+            [48, 4]
+        );
+    }
+
+    #[test]
+    fn a_forced_break_at_a_soft_hyphen_draws_no_hyphen_past_the_margin() {
+        let fonts = fonts();
+        let a_width = {
+            let f = fonts.get(body().face).unwrap();
+            f.advance_pt(f.glyph('a').unwrap(), 11.0)
+        };
+        // Exactly as many letters as fill the line, then a soft hyphen.
+        let fill = (468.0 / a_width).floor() as usize;
+        let word = format!("{}\u{AD}{}", "a".repeat(fill), "b".repeat(5));
+        let laid = layout(
+            &document(vec![paragraph(&word, ParagraphStyle::default())]),
+            &fonts,
+        );
+        let first = &laid.pages[0].runs[0];
+        assert!(first.x + run_text(&fonts, first) <= 540.01);
     }
 }

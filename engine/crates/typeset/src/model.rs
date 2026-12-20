@@ -83,6 +83,32 @@ pub struct ParagraphStyle {
     pub page_break_before: bool,
     /// Avoid a single line of the paragraph alone at the top or bottom of a page.
     pub widow_control: bool,
+    /// Keep on the same page as the next paragraph.
+    pub keep_next: bool,
+    /// Don't split across pages.
+    pub keep_lines: bool,
+    /// Custom tab stops, by position. Default stops follow the last one.
+    pub tabs: Vec<TabStop>,
+}
+
+/// A custom tab stop.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TabStop {
+    /// From the left edge of the text area.
+    pub pos: f32,
+    pub align: TabAlign,
+    /// Drawn repeated across the tab's space, e.g. dots in a table of contents.
+    pub leader: Option<char>,
+}
+
+/// Where text sits against a tab stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabAlign {
+    Left,
+    Center,
+    Right,
+    /// The first `.` sits on the stop.
+    Decimal,
 }
 
 impl Default for ParagraphStyle {
@@ -99,6 +125,9 @@ impl Default for ParagraphStyle {
             style_id: None,
             page_break_before: false,
             widow_control: true,
+            keep_next: false,
+            keep_lines: false,
+            tabs: Vec::new(),
         }
     }
 }

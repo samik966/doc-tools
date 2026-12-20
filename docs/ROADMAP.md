@@ -44,4 +44,4 @@
 - Merge and split don't carry bookmarks or form fields across documents yet. Single-document operations keep them; links to pages left out become null.
 - Text stamps (page numbers, watermark) use the standard Helvetica font, so characters outside Latin-1 aren't supported until M4 adds font embedding.
 - Legacy `.doc` (pre-2007 binary) isn't supported.
-- Word to PDF doesn't yet lay out lists, custom tab stops, headers and footers, tables (shown as text), pictures or footnotes; the tool reports what it left out. Odd- and even-page section starts begin on the next page.
+- Word to PDF doesn't yet lay out headers and footers, tables (shown as text), pictures or footnotes; the tool reports what it left out. List number formats other than decimal, letters and roman numerals are written as decimal. Odd- and even-page section starts begin on the next page.

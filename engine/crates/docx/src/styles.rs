@@ -233,8 +233,52 @@ pub struct ParaProps {
     pub contextual_spacing: Option<bool>,
     pub page_break_before: Option<bool>,
     pub widow_control: Option<bool>,
-    /// In a numbered or bulleted list (`w:numPr`; number 0 removes it).
-    pub numbered: Option<bool>,
+    pub keep_next: Option<bool>,
+    pub keep_lines: Option<bool>,
+    /// The list (`w:numId`; `0` takes the paragraph out of one).
+    pub num_id: Option<String>,
+    /// The list level, 0–8.
+    pub level: Option<u8>,
+    /// Custom tab stops, including `Clear` entries that remove inherited ones.
+    pub tabs: Vec<Tab>,
+}
+
+/// A custom tab stop as written (§17.3.1.37).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tab {
+    /// From the left text margin, in points.
+    pub pos: f32,
+    pub kind: TabKind,
+    pub leader: Option<char>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabKind {
+    Left,
+    Center,
+    Right,
+    Decimal,
+    /// Removes an inherited stop at the same position.
+    Clear,
+}
+
+/// Tab stops after `over` is applied to `base`: same-position stops are
+/// replaced, `Clear` removes them.
+fn merge_tabs(base: &[Tab], over: &[Tab]) -> Vec<Tab> {
+    // Kept in position order by insertion: lists are short, and a sort
+    // routine costs more wasm than it saves.
+    let mut tabs: Vec<Tab> = Vec::with_capacity(base.len() + over.len());
+    for tab in base.iter().chain(over) {
+        tabs.retain(|t| (t.pos - tab.pos).abs() > 0.5);
+        if tab.kind != TabKind::Clear {
+            let at = tabs
+                .iter()
+                .position(|t| t.pos > tab.pos)
+                .unwrap_or(tabs.len());
+            tabs.insert(at, *tab);
+        }
+    }
+    tabs
 }
 
 impl ParaProps {
@@ -289,9 +333,42 @@ impl ParaProps {
                 "contextualSpacing" => p.contextual_spacing = Some(on_off(e)),
                 "pageBreakBefore" => p.page_break_before = Some(on_off(e)),
                 "widowControl" => p.widow_control = Some(on_off(e)),
+                "keepNext" => p.keep_next = Some(on_off(e)),
+                "keepLines" => p.keep_lines = Some(on_off(e)),
                 "numPr" => {
                     if let Some(id) = e.child(Ns::W, "numId").and_then(Element::val) {
-                        p.numbered = Some(id != "0");
+                        p.num_id = Some(id.to_string());
+                    }
+                    if let Some(level) = e.child(Ns::W, "ilvl").and_then(Element::val) {
+                        p.level = level
+                            .trim()
+                            .parse::<u32>()
+                            .ok()
+                            .and_then(|l| u8::try_from(l.min(8)).ok());
+                    }
+                }
+                "tabs" => {
+                    for tab in e.children_named(Ns::W, "tab") {
+                        let kind = match tab.val() {
+                            Some("center") => TabKind::Center,
+                            Some("right" | "end") => TabKind::Right,
+                            Some("decimal") => TabKind::Decimal,
+                            Some("clear") => TabKind::Clear,
+                            // Bar tabs draw a rule and don't move text.
+                            Some("bar") => continue,
+                            _ => TabKind::Left,
+                        };
+                        let leader = match tab.attr(Ns::W, "leader") {
+                            Some("dot") => Some('.'),
+                            Some("hyphen") => Some('-'),
+                            // A heavy rule is drawn as the plain one.
+                            Some("underscore" | "heavy") => Some('_'),
+                            Some("middleDot") => Some('·'),
+                            _ => None,
+                        };
+                        if let Some(pos) = tab.attr(Ns::W, "pos").and_then(twips) {
+                            p.tabs.push(Tab { pos, kind, leader });
+                        }
                     }
                 }
                 _ => {}
@@ -313,7 +390,11 @@ impl ParaProps {
             contextual_spacing: over.contextual_spacing.or(self.contextual_spacing),
             page_break_before: over.page_break_before.or(self.page_break_before),
             widow_control: over.widow_control.or(self.widow_control),
-            numbered: over.numbered.or(self.numbered),
+            keep_next: over.keep_next.or(self.keep_next),
+            keep_lines: over.keep_lines.or(self.keep_lines),
+            num_id: over.num_id.clone().or_else(|| self.num_id.clone()),
+            level: over.level.or(self.level),
+            tabs: merge_tabs(&self.tabs, &over.tabs),
         }
     }
 }
@@ -322,6 +403,7 @@ impl ParaProps {
 enum Kind {
     Paragraph,
     Character,
+    Numbering,
     Other,
 }
 
@@ -367,13 +449,14 @@ impl Styles {
             let kind = match style.attr(Ns::W, "type") {
                 Some("paragraph") => Kind::Paragraph,
                 Some("character") => Kind::Character,
+                Some("numbering") => Kind::Numbering,
                 _ => Kind::Other,
             };
             if matches!(style.attr(Ns::W, "default"), Some("1" | "true" | "on")) {
                 match kind {
                     Kind::Paragraph => styles.default_paragraph = Some(id.to_string()),
                     Kind::Character => styles.default_character = Some(id.to_string()),
-                    Kind::Other => {}
+                    Kind::Numbering | Kind::Other => {}
                 }
             }
             styles.styles.insert(
@@ -423,6 +506,15 @@ impl Styles {
         (para, run)
     }
 
+    /// Numbering styles and the list each names, for `w:numStyleLink`.
+    pub fn numbering_styles(&self) -> Vec<(String, String)> {
+        self.styles
+            .iter()
+            .filter(|(_, s)| s.kind == Kind::Numbering)
+            .filter_map(|(id, s)| Some((id.clone(), s.para.num_id.clone()?)))
+            .collect()
+    }
+
     /// The paragraph style a paragraph uses: its own, or the default.
     pub fn paragraph_style<'a>(&'a self, direct: &'a ParaProps) -> Option<&'a str> {
         direct
@@ -434,8 +526,20 @@ impl Styles {
 
     /// Paragraph properties of a paragraph with these direct properties.
     pub fn paragraph(&self, direct: &ParaProps) -> ParaProps {
+        self.paragraph_in_list(direct, &ParaProps::default())
+    }
+
+    /// As [`Styles::paragraph`], with a list level's properties: between
+    /// the style and direct formatting when the paragraph itself names the
+    /// list, below the style when the style does (§17.7.2).
+    pub fn paragraph_in_list(&self, direct: &ParaProps, level: &ParaProps) -> ParaProps {
         let (style, _) = self.chain(self.paragraph_style(direct), Kind::Paragraph);
-        self.para_defaults.overlay(&style).overlay(direct)
+        if direct.num_id.is_some() {
+            self.para_defaults.overlay(&style).overlay(level)
+        } else {
+            self.para_defaults.overlay(level).overlay(&style)
+        }
+        .overlay(direct)
     }
 
     /// Run properties of a run in a paragraph with these direct properties.

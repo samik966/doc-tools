@@ -2,13 +2,15 @@
 //! paragraph's and run's formatting.
 
 use crate::fonts::{family_for, font_name, FontTable, Theme};
-use crate::styles::{twips, ParaProps, RunProps, Styles};
+use crate::numbering::{Numbering, Suffix};
+use crate::styles::{twips, ParaProps, RunProps, Styles, TabKind};
 use crate::xml::{Element, Ns};
 use crate::Report;
 use std::collections::HashMap;
 use typeset::font::{FaceId, Family};
 use typeset::model::{
     Align, Block, Inline, LineSpacing, PageSetup, Paragraph, ParagraphStyle, RunStyle, Section,
+    TabAlign, TabStop,
 };
 
 /// Word's small capitals: lowercase letters as capitals at this size.
@@ -19,6 +21,7 @@ pub struct Walker<'a> {
     pub theme: &'a Theme,
     pub fonts: &'a FontTable,
     pub tab_stop: f32,
+    pub numbering: Numbering,
     pub report: Report,
     /// Open complex fields: whether each shows its result yet (past `separate`).
     fields: Vec<bool>,
@@ -28,12 +31,19 @@ pub struct Walker<'a> {
 }
 
 impl<'a> Walker<'a> {
-    pub fn new(styles: &'a Styles, theme: &'a Theme, fonts: &'a FontTable, tab_stop: f32) -> Self {
+    pub fn new(
+        styles: &'a Styles,
+        theme: &'a Theme,
+        fonts: &'a FontTable,
+        numbering: Numbering,
+        tab_stop: f32,
+    ) -> Self {
         Walker {
             styles,
             theme,
             fonts,
             tab_stop,
+            numbering,
             report: Report::default(),
             fields: Vec::new(),
             sections: Vec::new(),
@@ -126,17 +136,74 @@ impl<'a> Walker<'a> {
     fn paragraph(&mut self, p: &Element) -> Paragraph {
         let ppr = p.child(Ns::W, "pPr");
         let direct = ppr.map(ParaProps::parse).unwrap_or_default();
-        let resolved = self.styles.paragraph(&direct);
-        if resolved.numbered == Some(true) {
-            self.report.lists += 1;
-        }
+        let base = self.styles.paragraph(&direct);
+        let list = base
+            .num_id
+            .clone()
+            .filter(|id| id != "0")
+            .map(|id| (id, base.level.unwrap_or(0)));
+        let level = list
+            .as_ref()
+            .and_then(|(id, l)| self.numbering.level(id, *l))
+            .cloned();
+        let resolved = match &level {
+            Some(level) => self.styles.paragraph_in_list(&direct, &level.para),
+            None => base,
+        };
         let mark_direct = ppr
             .and_then(|p| p.child(Ns::W, "rPr"))
             .map(RunProps::parse)
             .unwrap_or_default();
         let mark = self.styles.run(&direct, None, &mark_direct);
         let mut inlines = Vec::new();
+        if let (Some((id, l)), Some(level)) = (&list, &level) {
+            if let Some(label) = self.numbering.next(id, *l) {
+                if level.unsupported {
+                    self.report.number_formats += 1;
+                }
+                let mut props = self
+                    .styles
+                    .run(&direct, None, &mark_direct.overlay(&level.run));
+                let font = font_name(props.font.as_ref(), self.theme).to_string();
+                let text = if is_symbol_font(&font) {
+                    // Symbol-font bullets are drawn as their Unicode
+                    // equivalents in the paragraph's font.
+                    props.font = mark.font.clone();
+                    symbol_text(&font, &label.text)
+                } else {
+                    label.text
+                };
+                // A hidden label still counts, but takes no room.
+                if props.vanish != Some(true) {
+                    let style = self.run_style(&props);
+                    self.text(&text, &props, &style, &mut inlines);
+                    match label.suffix {
+                        Suffix::Tab => inlines.push(Inline::Tab(style)),
+                        Suffix::Space => self.text(" ", &props, &style, &mut inlines),
+                        Suffix::Nothing => {}
+                    }
+                }
+            }
+        }
         self.inlines(p, &direct, &mut inlines);
+        let tabs = resolved
+            .tabs
+            .iter()
+            .filter_map(|t| {
+                let align = match t.kind {
+                    TabKind::Left => TabAlign::Left,
+                    TabKind::Center => TabAlign::Center,
+                    TabKind::Right => TabAlign::Right,
+                    TabKind::Decimal => TabAlign::Decimal,
+                    TabKind::Clear => return None,
+                };
+                Some(TabStop {
+                    pos: t.pos,
+                    align,
+                    leader: t.leader,
+                })
+            })
+            .collect();
         Paragraph {
             style: ParagraphStyle {
                 align: resolved.align.unwrap_or(Align::Left),
@@ -151,6 +218,9 @@ impl<'a> Walker<'a> {
                 page_break_before: resolved.page_break_before.unwrap_or(false),
                 // On unless turned off: Word writes it only to disable it.
                 widow_control: resolved.widow_control.unwrap_or(true),
+                keep_next: resolved.keep_next.unwrap_or(false),
+                keep_lines: resolved.keep_lines.unwrap_or(false),
+                tabs,
             },
             inlines,
             mark: self.run_style(&mark),
@@ -215,7 +285,11 @@ impl<'a> Walker<'a> {
                 "noBreakHyphen" => self.text("\u{2011}", &props, &style, out),
                 "softHyphen" => self.text("\u{AD}", &props, &style, out),
                 "sym" => {
-                    if let Some(ch) = symbol(e.attr(Ns::W, "font"), e.attr(Ns::W, "char")) {
+                    if let Some(ch) = e
+                        .attr(Ns::W, "char")
+                        .and_then(|c| u32::from_str_radix(c, 16).ok())
+                        .and_then(|c| symbol(e.attr(Ns::W, "font"), c))
+                    {
                         self.text(&ch.to_string(), &props, &style, out);
                     }
                 }
@@ -331,15 +405,37 @@ fn alternate(e: &Element) -> Option<&Element> {
         .or_else(|| e.child(Ns::Mc, "Choice"))
 }
 
+/// Fonts whose characters sit in the private use area (U+F020–U+F0FF).
+fn is_symbol_font(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "symbol" | "wingdings" | "wingdings 2" | "wingdings 3" | "webdings"
+    )
+}
+
+/// Text in a symbol font as Unicode. Symbol characters (the private use
+/// area and the upper half of the code page) without an equivalent become
+/// bullets; others, such as the digits of a number, stay as they are.
+fn symbol_text(font: &str, text: &str) -> String {
+    text.chars()
+        .map(|ch| match u32::from(ch) {
+            0x80..=0xFF | 0xF000..=0xF0FF => symbol(Some(font), u32::from(ch)).unwrap_or('•'),
+            _ => ch,
+        })
+        .collect()
+}
+
 /// A `w:sym` character from a symbol font, where Unicode has it.
-fn symbol(font: Option<&str>, code: Option<&str>) -> Option<char> {
-    let code = u32::from_str_radix(code?, 16).ok()? & 0xFF;
+fn symbol(font: Option<&str>, code: u32) -> Option<char> {
+    let code = code & 0xFF;
     match (font?.to_ascii_lowercase().as_str(), code) {
-        ("symbol", 0xB7) | ("wingdings", 0x9F) => Some('•'),
-        ("wingdings", 0xA7) => Some('▪'),
+        ("symbol", 0xB7) | ("wingdings", 0x9F | 0x6C) => Some('•'),
+        ("wingdings", 0xA7 | 0x6E) => Some('▪'),
+        ("wingdings", 0xA1) => Some('○'),
         ("symbol", 0x2D) => Some('−'),
         ("symbol", 0xB4) => Some('×'),
         ("symbol", 0xB8) => Some('÷'),
+        ("symbol", 0xAE) => Some('→'),
         _ => None,
     }
 }

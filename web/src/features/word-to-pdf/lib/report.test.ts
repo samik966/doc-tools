@@ -9,7 +9,7 @@ const report = (over: Partial<ConvertReport> = {}): ConvertReport => ({
   tables: 0,
   equations: 0,
   footnotes: 0,
-  lists: 0,
+  numberFormats: 0,
   headers: 0,
   substitutions: [],
   ...over,
@@ -35,15 +35,16 @@ describe('describeDifferences', () => {
           equations: 1,
           footnotes: 3,
           headers: 2,
-          lists: 4,
+          numberFormats: 4,
           tables: 1,
           missing: 5,
         }),
       ),
     ).toEqual([
       "Aptos isn't available here, so Liberation Sans is used. Line breaks may differ.",
-      'Not included yet: 2 pictures, 1 equation, 3 footnotes, 2 headers or footers and the numbers or bullets of 4 list items.',
+      'Not included yet: 2 pictures, 1 equation, 3 footnotes and 2 headers or footers.',
       '1 table is shown as plain text, cell by cell.',
+      "4 list numbers use a numbering style that isn't supported and show as 1, 2, 3.",
       '5 characters have no matching font and show as boxes.',
     ]);
   });

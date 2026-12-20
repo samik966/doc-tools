@@ -8,7 +8,7 @@
 use super::*;
 use crate::zip::tests::zip;
 use std::path::PathBuf;
-use typeset::model::{Align, Block, Inline, LineSpacing, Paragraph};
+use typeset::model::{Align, Block, Inline, LineSpacing, Paragraph, TabAlign};
 
 const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006""#;
 
@@ -27,10 +27,16 @@ const A4: &str = r#"<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1
 
 /// A .docx whose body is `body`, with Word's default styles and theme.
 fn docx(body: &str) -> Vec<u8> {
+    docx_with(body, "", None)
+}
+
+/// A .docx with extra styles and, if given, a numbering part.
+fn docx_with(body: &str, styles: &str, numbering: Option<&str>) -> Vec<u8> {
     let document = format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {W}><w:body>{body}</w:body></w:document>"#
     );
-    let styles = format!("<w:styles {W}>{STYLES}</w:styles>");
+    let styles = format!("<w:styles {W}>{STYLES}{styles}</w:styles>");
+    let numbering = numbering.map(|n| format!("<w:numbering {W}>{n}</w:numbering>"));
     let settings = format!(r#"<w:settings {W}><w:defaultTabStop w:val="720"/></w:settings>"#);
     let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
       <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
@@ -39,9 +45,10 @@ fn docx(body: &str) -> Vec<u8> {
       <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
       <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>
       <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="/word/settings.xml"/>
-      <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com" TargetMode="External"/></Relationships>"#;
+      <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com" TargetMode="External"/>
+      <Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>"#;
     let core = r#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Annual report</dc:title></cp:coreProperties>"#;
-    zip(&[
+    let mut parts: Vec<(&str, &[u8])> = vec![
         ("[Content_Types].xml", b"<Types/>"),
         ("_rels/.rels", rels.as_bytes()),
         ("word/document.xml", document.as_bytes()),
@@ -50,7 +57,11 @@ fn docx(body: &str) -> Vec<u8> {
         ("word/theme/theme1.xml", THEME.as_bytes()),
         ("word/settings.xml", settings.as_bytes()),
         ("docProps/core.xml", core.as_bytes()),
-    ])
+    ];
+    if let Some(n) = &numbering {
+        parts.push(("word/numbering.xml", n.as_bytes()));
+    }
+    zip(&parts)
 }
 
 fn paragraphs(document: &Document) -> Vec<&Paragraph> {
@@ -240,7 +251,7 @@ fn reports_what_it_leaves_out_or_substitutes() {
         (report.pictures, report.tables, report.footnotes),
         (2, 1, 1)
     );
-    assert_eq!((report.lists, report.headers_footers), (1, 2));
+    assert_eq!((report.number_formats, report.headers_footers), (0, 2));
 }
 
 #[test]
@@ -368,4 +379,174 @@ fn lays_out_a_libreoffice_document() {
             "{text}"
         );
     }
+}
+
+const NUMBERING: &str = r#"<w:abstractNum w:abstractNumId="1">
+  <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl>
+  <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%2)"/><w:pPr><w:ind w:left="1440" w:hanging="360"/></w:pPr></w:lvl>
+</w:abstractNum>
+<w:abstractNum w:abstractNumId="2">
+  <w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="&#61623;"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol" w:hint="default"/></w:rPr></w:lvl>
+</w:abstractNum>
+<w:abstractNum w:abstractNumId="3">
+  <w:lvl w:ilvl="0"><w:numFmt w:val="chicago"/><w:lvlText w:val="%1"/><w:suff w:val="space"/></w:lvl>
+</w:abstractNum>
+<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+<w:num w:numId="2"><w:abstractNumId w:val="2"/></w:num>
+<w:num w:numId="3"><w:abstractNumId w:val="3"/></w:num>"#;
+
+fn item(num: u8, level: u8, text: &str) -> String {
+    format!(
+        r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{num}"/></w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#
+    )
+}
+
+#[test]
+fn numbers_list_items_with_their_level_indents() {
+    let body = [
+        item(1, 0, "First"),
+        item(1, 0, "Second"),
+        item(1, 1, "Sub"),
+        item(1, 0, "Third"),
+        item(2, 0, "Bullet"),
+        item(3, 0, "Odd"),
+    ]
+    .concat();
+    let (doc, report) = read(&docx_with(&body, "", Some(NUMBERING))).unwrap();
+    let ps = paragraphs(&doc);
+    let texts: Vec<String> = ps.iter().map(|p| text(p)).collect();
+    assert_eq!(
+        texts,
+        [
+            "1.\tFirst",
+            "2.\tSecond",
+            "a)\tSub",
+            "3.\tThird",
+            "\u{2022}\tBullet",
+            "1 Odd"
+        ]
+    );
+    assert_eq!(
+        (ps[0].style.indent_left, ps[0].style.first_line),
+        (36.0, -18.0)
+    );
+    assert_eq!(ps[2].style.indent_left, 72.0);
+    // The Symbol bullet is drawn in the text's font, not a symbol font.
+    let Inline::Text(_, bullet) = &ps[4].inlines[0] else {
+        panic!()
+    };
+    assert_eq!(bullet.face.family, Family::Carlito);
+    assert_eq!(report.number_formats, 1);
+}
+
+#[test]
+fn reads_tab_stops_along_the_style_chain() {
+    let styles = r#"<w:style w:type="paragraph" w:styleId="TOC1"><w:basedOn w:val="Normal"/><w:pPr>
+      <w:tabs><w:tab w:val="right" w:leader="dot" w:pos="9350"/><w:tab w:val="left" w:pos="1440"/></w:tabs></w:pPr></w:style>"#;
+    let body = r#"<w:p><w:pPr><w:pStyle w:val="TOC1"/><w:tabs><w:tab w:val="clear" w:pos="1440"/><w:tab w:val="decimal" w:pos="4320"/></w:tabs></w:pPr>
+      <w:r><w:t>Intro</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>3</w:t></w:r></w:p>"#;
+    let (doc, _) = read(&docx_with(body, styles, None)).unwrap();
+    let tabs = &paragraphs(&doc)[0].style.tabs;
+    assert_eq!(
+        tabs.iter()
+            .map(|t| (t.pos, t.align, t.leader))
+            .collect::<Vec<_>>(),
+        [
+            (216.0, TabAlign::Decimal, None),
+            (467.5, TabAlign::Right, Some('.'))
+        ]
+    );
+}
+
+#[test]
+fn reads_keep_rules() {
+    let styles = r#"<w:style w:type="paragraph" w:styleId="Kept"><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:keepLines/></w:pPr></w:style>"#;
+    let body = r#"<w:p><w:pPr><w:pStyle w:val="Kept"/></w:pPr><w:r><w:t>A</w:t></w:r></w:p>
+      <w:p><w:pPr><w:pStyle w:val="Kept"/><w:keepNext w:val="0"/></w:pPr><w:r><w:t>B</w:t></w:r></w:p>"#;
+    let (doc, _) = read(&docx_with(body, styles, None)).unwrap();
+    let ps = paragraphs(&doc);
+    assert_eq!(
+        (ps[0].style.keep_next, ps[0].style.keep_lines),
+        (true, true)
+    );
+    assert_eq!(
+        (ps[1].style.keep_next, ps[1].style.keep_lines),
+        (false, true)
+    );
+}
+
+/// Lists, a contents page with dot leaders, and kept headings, as
+/// LibreOffice writes them. LibreOffice renders it in 5 pages too; it
+/// kerns, so a few lines wrap a word later.
+#[test]
+fn lays_out_lists_and_tab_leaders() {
+    let data = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../tests/fixtures/lists.docx"
+    ))
+    .unwrap();
+    let (_, out, report) = convert(&data);
+    assert_eq!((out.pages, out.missing_glyphs), (5, 0));
+    assert_eq!(report, Report::default());
+    tool("qpdf", &["--check"], &out.pdf);
+    if let Some(text) = tool("pdftotext", &["-layout"], &out.pdf) {
+        let has = |needle: &str| text.contains(needle);
+        assert!(
+            has("synthetic heading......") && has("....24\n"),
+            "dot leaders up to right-aligned numbers:\n{text}"
+        );
+        assert!(has("1. Each item") && has("a) Each item") && has("\u{2022} Each item"));
+        assert!(
+            has("supercalifragilistic-\n"),
+            "a hyphen at a soft hyphen break"
+        );
+    }
+}
+
+#[test]
+fn list_labels_follow_word_rules() {
+    let numbering = r#"<w:abstractNum w:abstractNumId="1">
+      <w:lvl w:ilvl="0"><w:numFmt w:val="none"/><w:lvlText w:val=""/></w:lvl>
+      <w:lvl w:ilvl="1"><w:numFmt w:val="lowerRoman"/><w:lvlText w:val="%1.%2"/><w:isLgl/></w:lvl>
+    </w:abstractNum>
+    <w:abstractNum w:abstractNumId="2">
+      <w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr></w:lvl>
+      <w:lvl w:ilvl="1"><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%2)"/><w:rPr><w:caps/></w:rPr></w:lvl>
+      <w:lvl w:ilvl="2"><w:numFmt w:val="decimal"/><w:lvlText w:val="%3."/><w:rPr><w:vanish/></w:rPr></w:lvl>
+    </w:abstractNum>
+    <w:abstractNum w:abstractNumId="3">
+      <w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="&#61623;"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl>
+    </w:abstractNum>
+    <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+    <w:num w:numId="2"><w:abstractNumId w:val="2"/></w:num>
+    <w:num w:numId="3"><w:abstractNumId w:val="3"/></w:num>"#;
+    let styles = r#"<w:style w:type="paragraph" w:styleId="ListBullet"><w:basedOn w:val="Normal"/>
+      <w:pPr><w:numPr><w:numId w:val="3"/></w:numPr><w:ind w:left="360" w:hanging="360"/></w:pPr>
+      <w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr></w:style>"#;
+    let body = [
+        item(1, 1, "Legal"),
+        item(1, 4, "Undefined level"),
+        item(2, 0, "Digits"),
+        item(2, 1, "Caps"),
+        item(2, 2, "Hidden"),
+        r#"<w:p><w:pPr><w:pStyle w:val="ListBullet"/></w:pPr><w:r><w:t>Styled</w:t></w:r></w:p>"#
+            .to_string(),
+    ]
+    .concat();
+    let (doc, _) = read(&docx_with(&body, styles, Some(numbering))).unwrap();
+    let ps = paragraphs(&doc);
+    let texts: Vec<String> = ps.iter().map(|p| text(p)).collect();
+    assert_eq!(
+        texts[..5],
+        [
+            ".1\tLegal",
+            "Undefined level",
+            "1.\tDigits",
+            "A)\tCaps",
+            "Hidden"
+        ]
+    );
+    // The style's indent wins over the level's when the style names the list.
+    assert_eq!(texts[5], "\u{2022}\tStyled");
+    assert_eq!(ps[5].style.indent_left, 18.0);
 }

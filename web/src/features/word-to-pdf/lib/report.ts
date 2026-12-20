@@ -19,13 +19,15 @@ export function describeDifferences(report: ConvertReport): string[] {
   if (report.equations) left.push(count(report.equations, 'equation', 'equations'));
   if (report.footnotes) left.push(count(report.footnotes, 'footnote', 'footnotes'));
   if (report.headers) left.push(count(report.headers, 'header or footer', 'headers or footers'));
-  if (report.lists) {
-    left.push(`the numbers or bullets of ${count(report.lists, 'list item', 'list items')}`);
-  }
   if (left.length) notes.push(`Not included yet: ${joinList(left)}.`);
   if (report.tables) {
     notes.push(
       `${count(report.tables, 'table is', 'tables are')} shown as plain text, cell by cell.`,
+    );
+  }
+  if (report.numberFormats) {
+    notes.push(
+      `${count(report.numberFormats, 'list number uses', 'list numbers use')} a numbering style that isn't supported and ${report.numberFormats === 1 ? 'shows' : 'show'} as 1, 2, 3.`,
     );
   }
   if (report.missing) {
