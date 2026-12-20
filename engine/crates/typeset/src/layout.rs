@@ -1489,6 +1489,7 @@ mod tests {
         TabStop,
     };
     use crate::test_util::{body, document, font, paragraph};
+    use std::rc::Rc;
 
     const LOREM: &str = "Typesetting fills each line with as many words as fit, then starts the next line with the word that did not fit. ";
 
@@ -2031,8 +2032,8 @@ mod tests {
         let fonts = fonts();
         let plain = layout(&document(vec![lines_paragraph(1)]), &fonts);
         let mut doc = document(vec![lines_paragraph(1)]);
-        doc.sections[0].headers.default = vec![Block::Paragraph(lines_paragraph(5))];
-        doc.sections[0].footers.default = vec![Block::Paragraph(lines_paragraph(1))];
+        doc.sections[0].headers.default = vec![Block::Paragraph(lines_paragraph(5))].into();
+        doc.sections[0].footers.default = vec![Block::Paragraph(lines_paragraph(1))].into();
         let laid = layout(&doc, &fonts);
         let runs = &laid.pages[0].runs;
         // Body first, then five header lines and the footer line.
@@ -2067,15 +2068,15 @@ mod tests {
             })]
         };
         let mut doc = document(vec![lines_paragraph(60)]);
-        doc.sections[0].footers.default = footer(Some(NumberFormat::LowerRoman));
-        doc.sections[0].footers.first = Some(Vec::new());
+        doc.sections[0].footers.default = footer(Some(NumberFormat::LowerRoman)).into();
+        doc.sections[0].footers.first = Some(Rc::default());
         let mut second = Section::new(
             PageSetup::default(),
             vec![Block::Paragraph(lines_paragraph(1))],
         );
         second.start = SectionStart::OddPage;
         second.numbering.start = Some(2);
-        second.footers.default = footer(None);
+        second.footers.default = footer(None).into();
         doc.sections.push(second);
         let laid = layout(&doc, &fonts);
         // Two body pages, then a blank one: the next section's first number,
@@ -2146,12 +2147,13 @@ mod tests {
         assert_eq!(laid.anchors, [("results".to_string(), 1, item.y)]);
     }
 
-    fn page_footer() -> PerPage<Vec<Block>> {
+    fn page_footer() -> PerPage<Rc<[Block]>> {
         PerPage {
             default: vec![Block::Paragraph(Paragraph {
                 inlines: vec![field(FieldKind::Page, None)],
                 ..lines_paragraph(1)
-            })],
+            })]
+            .into(),
             ..PerPage::default()
         }
     }
@@ -2211,7 +2213,8 @@ mod tests {
         doc.sections[0].footers.default = vec![Block::Paragraph(paragraph(
             "\u{4E2D}",
             ParagraphStyle::default(),
-        ))];
+        ))]
+        .into();
         let laid = layout(&doc, &fonts());
         assert!(laid.pages.len() > 3);
         assert_eq!(laid.missing, 1);
@@ -2220,7 +2223,7 @@ mod tests {
     #[test]
     fn a_fixed_top_margin_ignores_a_tall_header() {
         let mut doc = document(vec![lines_paragraph(1)]);
-        doc.sections[0].headers.default = vec![Block::Paragraph(lines_paragraph(5))];
+        doc.sections[0].headers.default = vec![Block::Paragraph(lines_paragraph(5))].into();
         doc.sections[0].page.top_fixed = true;
         let laid = layout(&doc, &fonts());
         let plain = layout(&document(vec![lines_paragraph(1)]), &fonts());

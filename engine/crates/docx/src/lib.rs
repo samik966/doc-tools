@@ -108,7 +108,10 @@ impl<'a> Package<'a> {
                 let target = attr("Target")?;
                 Some(Relationship {
                     id: attr("Id")?.to_string(),
-                    kind: attr("Type")?.rsplit('/').next()?.to_string(),
+                    kind: attr("Type")?
+                        .rsplit_once('/')
+                        .map_or(attr("Type")?, |(_, k)| k)
+                        .to_string(),
                     target: if external {
                         target.to_string()
                     } else {
@@ -153,19 +156,20 @@ pub fn read(data: &[u8]) -> Result<(Document, Report), Error> {
         .child(Ns::W, "body")
         .ok_or_else(|| Error::MissingPart(format!("{main} body")))?;
 
-    let styles = package
-        .related_xml(&main, "styles")?
+    // The main part's relationships, read once.
+    let rels = package.relationships(&main)?;
+    let part = |kind: &str| match rels.iter().find(|r| !r.external && r.kind == kind) {
+        Some(r) => package.xml(&r.target),
+        None => Ok(None),
+    };
+    let styles = part("styles")?
         .map(|s| Styles::parse(&s))
         .unwrap_or_default();
-    let theme = package
-        .related_xml(&main, "theme")?
-        .map(|t| Theme::parse(&t))
-        .unwrap_or_default();
-    let font_table = package
-        .related_xml(&main, "fontTable")?
+    let theme = part("theme")?.map(|t| Theme::parse(&t)).unwrap_or_default();
+    let font_table = part("fontTable")?
         .map(|f| FontTable::parse(&f))
         .unwrap_or_default();
-    let settings = package.related_xml(&main, "settings")?;
+    let settings = part("settings")?;
     let tab_stop = settings
         .as_ref()
         .and_then(|s| {
@@ -182,16 +186,16 @@ pub fn read(data: &[u8]) -> Result<(Document, Report), Error> {
 
     // Headers and footers by relationship id, and hyperlink targets.
     let mut parts = document::Parts::default();
-    for rel in package.relationships(&main)? {
+    for rel in &rels {
         if rel.external {
             if rel.kind == "hyperlink" {
-                parts.hyperlinks.push((rel.id, rel.target));
+                parts.hyperlinks.push((rel.id.clone(), rel.target.clone()));
             }
         } else if rel.kind == "header" || rel.kind == "footer" {
             // A damaged header or footer is left out, not the document.
             if let Ok(Some(root)) = package.xml(&rel.target) {
                 let hyperlinks = package.hyperlinks(&rel.target).unwrap_or_default();
-                parts.margins.push((rel.id, root, hyperlinks));
+                parts.margins.push((rel.id.clone(), root, hyperlinks));
             }
         }
     }
@@ -201,8 +205,7 @@ pub fn read(data: &[u8]) -> Result<(Document, Report), Error> {
         .and_then(|core| core.child(Ns::Dc, "title").map(Element::text))
         .filter(|t| !t.trim().is_empty());
 
-    let numbering = package
-        .related_xml(&main, "numbering")?
+    let numbering = part("numbering")?
         .map(|n| numbering::Numbering::parse(&n, styles.numbering_styles()))
         .unwrap_or_default();
     let (sections, links, report) =

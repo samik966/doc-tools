@@ -7,6 +7,7 @@ use crate::styles::{twips, ParaProps, RunProps, Styles, TabKind};
 use crate::xml::{Element, Ns};
 use crate::Report;
 use std::collections::HashMap;
+use std::rc::Rc;
 use typeset::font::{FaceId, Family};
 use typeset::model::{
     Align, Block, Field, FieldKind, Inline, LineSpacing, Link, NumberFormat, PageNumbering,
@@ -140,12 +141,13 @@ pub struct Walker<'a> {
     anchors: Vec<String>,
     /// Headers and footers in effect (default, first, even): a section
     /// without its own reference of a kind inherits the previous section's.
-    headers: [Option<Vec<Block>>; 3],
-    footers: [Option<Vec<Block>>; 3],
+    headers: [Option<Rc<[Block]>>; 3],
+    footers: [Option<Rc<[Block]>>; 3],
     /// Headers and footers read so far, by relationship id.
-    read_margins: Vec<(String, Vec<Block>)>,
+    read_margins: Vec<(String, Rc<[Block]>)>,
     /// Hyperlink targets of the part being read.
     hyperlinks: &'a [(String, String)],
+    next_hyperlink: usize,
 }
 
 impl<'a> Walker<'a> {
@@ -176,6 +178,7 @@ impl<'a> Walker<'a> {
             footers: [None, None, None],
             read_margins: Vec::new(),
             hyperlinks: &parts.hyperlinks,
+            next_hyperlink: 0,
         }
     }
 
@@ -206,7 +209,7 @@ impl<'a> Walker<'a> {
         reference: &str,
         title_page: bool,
         headers: bool,
-    ) -> PerPage<Vec<Block>> {
+    ) -> PerPage<Rc<[Block]>> {
         let references: Vec<(usize, String)> = sect
             .into_iter()
             .flat_map(|s| s.children_named(Ns::W, reference))
@@ -246,13 +249,13 @@ impl<'a> Walker<'a> {
     }
 
     /// The blocks of the header or footer part with relationship `id`.
-    fn margin(&mut self, id: &str) -> Vec<Block> {
+    fn margin(&mut self, id: &str) -> Rc<[Block]> {
         if let Some((_, blocks)) = self.read_margins.iter().find(|(i, _)| i == id) {
             return blocks.clone();
         }
         let parts = self.parts;
         let Some((_, root, hyperlinks)) = parts.margins.iter().find(|(i, ..)| i == id) else {
-            return Vec::new();
+            return Rc::default();
         };
         // The part is read on its own: nothing open in the body carries over.
         let body = (
@@ -261,35 +264,36 @@ impl<'a> Walker<'a> {
             std::mem::take(&mut self.fields),
             self.link.take(),
             std::mem::replace(&mut self.hyperlinks, hyperlinks),
+            std::mem::take(&mut self.next_hyperlink),
         );
         self.blocks_of(root);
-        let blocks;
-        (
-            blocks,
-            self.anchors,
-            self.fields,
-            self.link,
-            self.hyperlinks,
-        ) = (
-            std::mem::replace(&mut self.blocks, body.0),
-            body.1,
-            body.2,
-            body.3,
-            body.4,
-        );
+        let blocks: Rc<[Block]> = std::mem::replace(&mut self.blocks, body.0).into();
+        (self.anchors, self.fields, self.link) = (body.1, body.2, body.3);
+        (self.hyperlinks, self.next_hyperlink) = (body.4, body.5);
         self.read_margins.push((id.to_string(), blocks.clone()));
         blocks
     }
 
+    /// The external target of relationship `id` of the part being read,
+    /// searched from after the last found: Word lists them in document order.
+    fn hyperlink(&mut self, id: &str) -> Option<&'a str> {
+        let list = self.hyperlinks;
+        let n = list.len();
+        let at = (0..n)
+            .map(|k| (self.next_hyperlink + k) % n)
+            .find(|&i| list.get(i).is_some_and(|(i, _)| i == id))?;
+        self.next_hyperlink = at + 1;
+        list.get(at).map(|(_, uri)| uri.as_str())
+    }
+
     /// The index of `link` in the document's links, added if new.
+    /// Repeats are kept, except one right after another: a search for
+    /// earlier ones would be quadratic, and areas refer to links by index.
     fn link_index(&mut self, link: Link) -> usize {
-        match self.links.iter().position(|l| *l == link) {
-            Some(i) => i,
-            None => {
-                self.links.push(link);
-                self.links.len() - 1
-            }
+        if self.links.last() != Some(&link) {
+            self.links.push(link);
         }
+        self.links.len() - 1
     }
 
     fn blocks_of(&mut self, parent: &Element) {
@@ -452,10 +456,7 @@ impl<'a> Walker<'a> {
                 (Ns::W, "r") => self.run(e, para, out),
                 (Ns::W, "hyperlink") => {
                     let anchor = e.attr(Ns::W, "anchor");
-                    let uri = e.attr(Ns::R, "id").and_then(|id| {
-                        let target = self.hyperlinks.iter().find(|(i, _)| i == id);
-                        target.map(|(_, uri)| uri.as_str())
-                    });
+                    let uri = e.attr(Ns::R, "id").and_then(|id| self.hyperlink(id));
                     let target = link(uri, anchor);
                     let outer = self.link;
                     if let Some(target) = target {
@@ -758,8 +759,10 @@ fn section_setup(sect: Option<&Element>, tab_stop: f32) -> (Section, bool) {
     page.right = attr(margins, "right")
         .or(attr(margins, "end"))
         .unwrap_or(page.right);
-    page.header = attr(margins, "header").map_or(page.header, |h| h.clamp(0.0, page.height / 3.0));
-    page.footer = attr(margins, "footer").map_or(page.footer, |f| f.clamp(0.0, page.height / 3.0));
+    page.header =
+        attr(margins, "header").map_or(page.header, |h| h.max(0.0).min(page.height / 3.0));
+    page.footer =
+        attr(margins, "footer").map_or(page.footer, |f| f.max(0.0).min(page.height / 3.0));
     // Margins that leave no room for text are ignored.
     if page.left + page.right > page.width - 36.0 {
         (page.left, page.right) = (72.0f32.min(page.width / 4.0), 72.0f32.min(page.width / 4.0));

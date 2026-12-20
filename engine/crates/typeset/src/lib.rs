@@ -226,7 +226,8 @@ mod tests {
                 ),
             ],
             ..paragraph("", ParagraphStyle::default())
-        })];
+        })]
+        .into();
         let fonts = fonts_for(&doc);
         let refs: Vec<&[u8]> = fonts.iter().map(Vec::as_slice).collect();
         let out = render(&doc, &refs).unwrap();

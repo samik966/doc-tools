@@ -1,6 +1,8 @@
 //! The document to typeset: sections of paragraphs with resolved formatting.
 //! Lengths are in points; nothing here knows about the source format.
 
+use std::rc::Rc;
+
 use crate::font::FaceId;
 
 /// A document: its sections, in order.
@@ -28,8 +30,9 @@ pub struct Section {
     pub page: PageSetup,
     pub start: SectionStart,
     pub blocks: Vec<Block>,
-    pub headers: PerPage<Vec<Block>>,
-    pub footers: PerPage<Vec<Block>>,
+    /// Shared between the sections that inherit them.
+    pub headers: PerPage<Rc<[Block]>>,
+    pub footers: PerPage<Rc<[Block]>>,
     pub numbering: PageNumbering,
 }
 
@@ -51,8 +54,8 @@ impl Section {
     pub fn all_blocks(&self) -> impl Iterator<Item = &Block> {
         self.blocks
             .iter()
-            .chain(self.headers.all().flatten())
-            .chain(self.footers.all().flatten())
+            .chain(self.headers.all().flat_map(|b| b.iter()))
+            .chain(self.footers.all().flat_map(|b| b.iter()))
     }
 }
 
