@@ -39,12 +39,24 @@ impl Fonts {
     /// fallback for scripts the family lacks. `.notdef` if neither has it.
     fn resolve(&self, face: FaceId, ch: char) -> (FaceId, u16, bool) {
         let (file, _) = face.file_for(ch);
-        for candidate in [file, face] {
-            if let Some(glyph) = self.get(candidate).and_then(|f| f.glyph(ch)) {
-                return (candidate, glyph, true);
+        for ch in [Some(ch), stand_in(ch)].into_iter().flatten() {
+            for candidate in [file, face] {
+                if let Some(glyph) = self.get(candidate).and_then(|f| f.glyph(ch)) {
+                    return (candidate, glyph, true);
+                }
             }
         }
         (face, 0, false)
+    }
+}
+
+/// A character drawn in place of one the fonts lack: the hyphen for its
+/// non-breaking and Unicode variants, the space for the typographic spaces.
+fn stand_in(ch: char) -> Option<char> {
+    match ch {
+        '\u{2010}' | '\u{2011}' => Some('-'),
+        '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' => Some(' '),
+        _ => None,
     }
 }
 
@@ -98,6 +110,9 @@ enum Kind {
     Tab,
     LineBreak,
     PageBreak,
+    /// Draws nothing and takes no room, but keeps its line-breaking class
+    /// (zero-width space, word joiner, soft hyphen).
+    Invisible,
 }
 
 /// One character of a paragraph, measured.
@@ -167,17 +182,14 @@ fn items<'a>(fonts: &Fonts, paragraph: &'a Paragraph, layout: &mut Layout) -> Ve
                 (Inline::Tab(_), _) => Kind::Tab,
                 (Inline::LineBreak, _) => Kind::LineBreak,
                 (Inline::PageBreak, _) => Kind::PageBreak,
+                (_, '\u{AD}' | '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FEFF}') => {
+                    Kind::Invisible
+                }
                 (_, ' ') => Kind::Space,
                 _ => Kind::Glyph,
             };
             let (face, glyph, width) = if matches!(kind, Kind::Glyph | Kind::Space) {
-                // No glyph, no width: soft hyphens and zero-width characters.
-                if matches!(
-                    ch,
-                    '\u{AD}' | '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FEFF}'
-                ) {
-                    (style.face, 0, None)
-                } else {
+                {
                     let (face, glyph, found) = fonts.resolve(style.face, ch);
                     if !found {
                         layout.missing += 1;
@@ -191,12 +203,11 @@ fn items<'a>(fonts: &Fonts, paragraph: &'a Paragraph, layout: &mut Layout) -> Ve
                     let advance = fonts
                         .get(face)
                         .map_or(size * 0.5, |f| f.advance_pt(glyph, size));
-                    (face, glyph, Some(advance + style.char_spacing))
+                    (face, glyph, advance + style.char_spacing)
                 }
             } else {
-                (style.face, 0, Some(0.0))
+                (style.face, 0, 0.0)
             };
-            let Some(width) = width else { continue };
             text.push(ch);
             items.push(Item {
                 kind,
@@ -212,13 +223,13 @@ fn items<'a>(fonts: &Fonts, paragraph: &'a Paragraph, layout: &mut Layout) -> Ve
         }
     }
     // Opportunities are byte offsets into `text`, one item per character.
-    let starts: HashMap<usize, usize> = text
-        .char_indices()
-        .enumerate()
-        .map(|(i, (b, _))| (b, i))
-        .collect();
+    let starts: Vec<usize> = text.char_indices().map(|(b, _)| b).collect();
     for (byte, opportunity) in linebreaks(&text) {
-        if let Some(item) = starts.get(&byte).and_then(|&i| items.get_mut(i)) {
+        if let Some(item) = starts
+            .binary_search(&byte)
+            .ok()
+            .and_then(|i| items.get_mut(i))
+        {
             item.allowed = true;
             item.mandatory = opportunity == BreakOpportunity::Mandatory;
         }
@@ -316,6 +327,23 @@ fn break_lines(
             break;
         }
         start = end;
+    }
+    // A break ending the paragraph leaves the paragraph mark on a line of its own.
+    if items
+        .last()
+        .is_some_and(|it| matches!(it.kind, Kind::LineBreak | Kind::PageBreak))
+    {
+        let end = items.len();
+        lines.push(Line {
+            start: end,
+            content_end: end,
+            end,
+            xs: Vec::new(),
+            ws: Vec::new(),
+            width: 0.0,
+            page_break: false,
+            last: false,
+        });
     }
     if let Some(line) = lines.last_mut() {
         line.last = true;
@@ -494,13 +522,26 @@ fn place_paragraph(
             y += h;
             fit += 1;
         }
-        let remaining = lines.len() - index;
+        // Widow and orphan rules apply within the lines up to a hard page break.
+        let segment_start = lines
+            .get(..index)
+            .unwrap_or(&[])
+            .iter()
+            .rposition(|l| l.page_break)
+            .map_or(0, |p| p + 1);
+        let segment_end = lines
+            .get(index..)
+            .unwrap_or(&[])
+            .iter()
+            .position(|l| l.page_break)
+            .map_or(lines.len(), |p| index + p + 1);
+        let remaining = segment_end - index;
         let mut count = fit.min(remaining);
         if count < remaining && style.widow_control && remaining >= 2 {
             if remaining - count == 1 {
                 count -= 1; // a lone last line at the top of the next page
             }
-            if index == 0 && count == 1 {
+            if index == segment_start && count == 1 {
                 count = 0; // a lone first line at the bottom of the page
             }
         }
@@ -522,7 +563,9 @@ fn place_paragraph(
             }
         }
         index += count;
-        if index < lines.len() {
+        // A hard break already started the page; fit is measured afresh there.
+        let broke = index > 0 && lines.get(index - 1).is_some_and(|l| l.page_break);
+        if index < lines.len() && !broke {
             pager.new_page(pager.setup, true);
         }
     }
@@ -571,6 +614,9 @@ fn emit_line(
     let mut current: Option<TextRun> = None;
     for (n, item) in content.iter().enumerate() {
         let x = x0 + line.xs.get(n).copied().unwrap_or(0.0) + extra;
+        if item.kind == Kind::Invisible {
+            continue;
+        }
         if item.kind == Kind::Tab {
             page.runs.extend(current.take());
             continue;
@@ -579,18 +625,21 @@ fn emit_line(
         let width = line.ws.get(n).copied().unwrap_or(item.width);
         if let Some(background) = s.background {
             let (ascent, descent) = (item.size * 0.9, item.size * 0.25);
-            page.rects.push(Rect {
-                x,
-                y: baseline - item.rise - ascent,
-                width: width
-                    + if item.kind == Kind::Space && n >= after_tab {
-                        stretch
-                    } else {
-                        0.0
-                    },
-                height: ascent + descent,
-                color: background,
-            });
+            push_rect(
+                &mut page.rects,
+                Rect {
+                    x,
+                    y: baseline - item.rise - ascent,
+                    width: width
+                        + if item.kind == Kind::Space && n >= after_tab {
+                            stretch
+                        } else {
+                            0.0
+                        },
+                    height: ascent + descent,
+                    color: background,
+                },
+            );
         }
         let same_run = current.as_ref().is_some_and(|r| {
             r.face == item.face
@@ -623,17 +672,35 @@ fn emit_line(
         let decorations = [(s.underline, -0.12f32), (s.strike, 0.28)];
         for (on, at) in decorations {
             if on {
-                page.rects.push(Rect {
-                    x,
-                    y: baseline - item.rise - at * item.size - item.size * 0.035,
-                    width: width + gap,
-                    height: item.size * 0.07,
-                    color: s.color,
-                });
+                push_rect(
+                    &mut page.rects,
+                    Rect {
+                        x,
+                        y: baseline - item.rise - at * item.size - item.size * 0.035,
+                        width: width + gap,
+                        height: item.size * 0.07,
+                        color: s.color,
+                    },
+                );
             }
         }
     }
     page.runs.extend(current.take());
+}
+
+/// Add a rect, extending the last one when it continues it in the same colour.
+fn push_rect(rects: &mut Vec<Rect>, rect: Rect) {
+    if let Some(last) = rects.last_mut() {
+        if last.color == rect.color
+            && (last.y - rect.y).abs() < 0.001
+            && (last.height - rect.height).abs() < 0.001
+            && (last.x + last.width - rect.x).abs() < 0.01
+        {
+            last.width += rect.width;
+            return;
+        }
+    }
+    rects.push(rect);
 }
 
 #[cfg(test)]
@@ -843,6 +910,94 @@ mod tests {
         let mut free = lines_paragraph(3);
         free.style.widow_control = false;
         assert_eq!(per_page([filler(46), vec![free]].concat()), [48, 1]);
+    }
+
+    /// `before` lines, a page break, then `after` lines, in one paragraph.
+    fn broken_paragraph(before: usize, after: usize, widow_control: bool) -> Paragraph {
+        let mut p = lines_paragraph(before + after);
+        let at = (2 * before).saturating_sub(1); // the line break after line `before`
+        p.inlines[at] = Inline::PageBreak;
+        p.style.widow_control = widow_control;
+        p
+    }
+
+    #[test]
+    fn measures_fit_again_after_a_page_break_in_a_paragraph() {
+        let filler = |n| {
+            (0..n)
+                .map(|_| paragraph("filler", ParagraphStyle::default()))
+                .collect::<Vec<_>>()
+        };
+        // The 9 lines after the break all fit on the new page.
+        assert_eq!(
+            per_page([filler(44), vec![broken_paragraph(1, 9, true)]].concat()),
+            [45, 9]
+        );
+        // A break on the page's last line starts one page, not two.
+        assert_eq!(
+            per_page([filler(47), vec![broken_paragraph(1, 1, false)]].concat()),
+            [48, 1]
+        );
+        // Widow and orphan rules don't reach across the break.
+        assert_eq!(
+            per_page([filler(47), vec![broken_paragraph(1, 1, true)]].concat()),
+            [48, 1]
+        );
+    }
+
+    #[test]
+    fn a_closing_break_leaves_the_mark_on_its_own_line() {
+        let fonts = fonts();
+        let closed = Paragraph {
+            inlines: vec![Inline::Text("x".into(), body()), Inline::LineBreak],
+            ..paragraph("", ParagraphStyle::default())
+        };
+        let laid = layout(
+            &document(vec![closed, paragraph("y", ParagraphStyle::default())]),
+            &fonts,
+        );
+        let runs = &laid.pages[0].runs;
+        assert!((runs[1].y - runs[0].y - 2.0 * 13.43).abs() < 0.01);
+    }
+
+    #[test]
+    fn breaks_at_zero_width_spaces_without_drawing_them() {
+        let fonts = fonts();
+        let text = format!("{}\u{200B}{}", "a".repeat(80), "b".repeat(80));
+        let laid = layout(
+            &document(vec![paragraph(&text, ParagraphStyle::default())]),
+            &fonts,
+        );
+        let runs = &laid.pages[0].runs;
+        assert_eq!(runs.len(), 2);
+        assert_eq!((runs[0].glyphs.len(), runs[1].glyphs.len()), (80, 80));
+    }
+
+    #[test]
+    fn draws_missing_hyphens_and_spaces_with_stand_ins() {
+        let laid = layout(
+            &document(vec![paragraph(
+                "non\u{2011}breaking thin\u{2009}space",
+                ParagraphStyle::default(),
+            )]),
+            &fonts(),
+        );
+        assert_eq!(laid.missing, 0);
+    }
+
+    #[test]
+    fn draws_one_underline_per_stretch() {
+        let fonts = fonts();
+        let underlined = RunStyle {
+            underline: true,
+            ..body()
+        };
+        let p = Paragraph {
+            inlines: vec![Inline::Text("underlined words".into(), underlined)],
+            ..paragraph("", ParagraphStyle::default())
+        };
+        let laid = layout(&document(vec![p]), &fonts);
+        assert_eq!(laid.pages[0].rects.len(), 1);
     }
 
     #[test]

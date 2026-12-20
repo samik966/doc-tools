@@ -1,8 +1,7 @@
 //! Word documents (.docx, ECMA-376 / ISO 29500) to PDF.
 //!
-//! [`read`] resolves the document into the format-neutral `typeset` model;
-//! [`fonts_needed`] and [`convert`] wrap the two steps the browser runs, with
-//! the font files downloaded in between.
+//! [`read`] resolves the document into the format-neutral `typeset` model,
+//! which `typeset` lays out and writes as PDF.
 
 mod document;
 mod error;
@@ -15,7 +14,7 @@ pub use error::Error;
 
 use fonts::{FontTable, Theme};
 use styles::{twips, Styles};
-use typeset::font::{FaceId, Family};
+use typeset::font::Family;
 use typeset::model::Document;
 use xml::{Element, Ns};
 use zip::Archive;
@@ -30,6 +29,10 @@ pub struct Report {
     pub tables: usize,
     pub equations: usize,
     pub footnotes: usize,
+    /// Paragraphs in numbered or bulleted lists, drawn without their numbers.
+    pub lists: usize,
+    /// Header and footer references, not drawn yet.
+    pub headers_footers: usize,
 }
 
 /// A package's parts, found through its relationships.
@@ -144,17 +147,6 @@ pub fn read(data: &[u8]) -> Result<(Document, Report), Error> {
     let (sections, report) =
         document::Walker::new(&styles, &theme, &font_table, tab_stop).body(body);
     Ok((Document { sections, title }, report))
-}
-
-/// The font files a document needs (see `typeset::fonts_needed`).
-pub fn fonts_needed(data: &[u8]) -> Result<Vec<(FaceId, bool)>, Error> {
-    Ok(typeset::fonts_needed(&read(data)?.0))
-}
-
-/// Convert a document to PDF with the fonts from [`fonts_needed`], in order.
-pub fn convert(data: &[u8], fonts: &[&[u8]]) -> Result<(typeset::Rendered, Report), Error> {
-    let (document, report) = read(data)?;
-    Ok((typeset::render(&document, fonts)?, report))
 }
 
 #[cfg(test)]

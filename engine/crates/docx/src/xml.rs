@@ -10,6 +10,11 @@ use quick_xml::{NsReader, XmlVersion};
 /// Deepest nesting accepted (real documents stay well below this).
 const MAX_DEPTH: usize = 256;
 
+/// Most elements in one part. Word markup averages about 30 bytes per
+/// element, so this is some 15 MB of XML, far beyond a long report, while
+/// the tree stays near 200 MB of memory.
+const MAX_ELEMENTS: usize = 500_000;
+
 /// The namespaces this reader understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ns {
@@ -128,13 +133,21 @@ impl Element {
 /// Parse a part into its root element.
 pub fn parse(data: &[u8], part: &str) -> Result<Element, Error> {
     let bad = || Error::BadXml(part.to_string());
+    // OPC allows UTF-8 or UTF-16 parts (ECMA-376 Part 2, §8.1.4).
+    let transcoded = utf16(data).ok_or_else(bad)?;
+    let data = transcoded.as_deref().unwrap_or(data);
     let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
     let mut reader = NsReader::from_reader(data);
     let mut stack: Vec<Element> = Vec::new();
+    let mut elements = 0usize;
     loop {
         let (ns, event) = reader.read_resolved_event().map_err(|_| bad())?;
         match event {
             Event::Start(ref e) | Event::Empty(ref e) => {
+                elements += 1;
+                if elements > MAX_ELEMENTS {
+                    return Err(Error::TooLarge);
+                }
                 let element = Element {
                     ns: resolved(ns),
                     name: e.local_name().as_ref().to_string(),
@@ -203,6 +216,23 @@ pub fn parse(data: &[u8], part: &str) -> Result<Element, Error> {
     }
 }
 
+/// A UTF-16 part (by its byte order mark) as UTF-8; `None` inside when the
+/// part isn't UTF-16, `None` outside when it is but doesn't decode.
+fn utf16(data: &[u8]) -> Option<Option<Vec<u8>>> {
+    let little = match data.get(..2) {
+        Some([0xFF, 0xFE]) => true,
+        Some([0xFE, 0xFF]) => false,
+        _ => return Some(None),
+    };
+    let units = data.get(2..)?.chunks_exact(2).map(|pair| match pair {
+        [a, b] if little => u16::from_le_bytes([*a, *b]),
+        [a, b] => u16::from_be_bytes([*a, *b]),
+        _ => 0,
+    });
+    let text: String = char::decode_utf16(units).collect::<Result<_, _>>().ok()?;
+    Some(Some(text.into_bytes()))
+}
+
 fn push_text(element: &mut Element, text: &str) {
     if let Some(Node::Text(last)) = element.children.last_mut() {
         last.push_str(text);
@@ -242,5 +272,35 @@ mod tests {
             Error::BadXml("styles".into())
         );
         assert!(parse(b"<a>", "styles").is_err());
+    }
+
+    #[test]
+    fn reads_utf16_parts() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-16"?><w:t xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main">é😀</w:t>"#;
+        for little in [true, false] {
+            let mut data = if little {
+                vec![0xFF, 0xFE]
+            } else {
+                vec![0xFE, 0xFF]
+            };
+            for unit in xml.encode_utf16() {
+                data.extend(if little {
+                    unit.to_le_bytes()
+                } else {
+                    unit.to_be_bytes()
+                });
+            }
+            assert_eq!(parse(&data, "document").unwrap().text(), "é😀");
+        }
+        assert!(parse(&[0xFF, 0xFE, 0x00, 0xD8], "document").is_err());
+    }
+
+    #[test]
+    fn rejects_parts_with_too_many_elements() {
+        let xml = format!("<a>{}</a>", "<b/>".repeat(MAX_ELEMENTS));
+        assert_eq!(
+            parse(xml.as_bytes(), "document").unwrap_err(),
+            Error::TooLarge
+        );
     }
 }

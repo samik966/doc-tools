@@ -4,7 +4,10 @@
 use crate::Error;
 
 /// Largest part inflated. Real documents' XML is a few MB at most.
-const MAX_PART: usize = 128 << 20;
+const MAX_PART: usize = 32 << 20;
+/// Most bytes inflated from one archive, all parts together: a small file
+/// that inflates without end (a zip bomb) stops here.
+const MAX_TOTAL: usize = 64 << 20;
 
 const LOCAL_HEADER: u32 = 0x0403_4b50;
 const CENTRAL_HEADER: u32 = 0x0201_4b50;
@@ -36,6 +39,8 @@ struct Entry {
 pub struct Archive<'a> {
     data: &'a [u8],
     entries: Vec<Entry>,
+    /// Bytes inflated so far.
+    inflated: std::cell::Cell<usize>,
 }
 
 impl<'a> Archive<'a> {
@@ -44,7 +49,11 @@ impl<'a> Archive<'a> {
             return Err(Error::Legacy);
         }
         let entries = directory(data).ok_or(Error::NotDocx)?;
-        Ok(Archive { data, entries })
+        Ok(Archive {
+            data,
+            entries,
+            inflated: std::cell::Cell::new(0),
+        })
     }
 
     /// The entry named `name` (case-insensitive, as OPC part names are), inflated.
@@ -56,12 +65,13 @@ impl<'a> Archive<'a> {
         else {
             return Ok(None);
         };
-        if entry.encrypted || entry.size > MAX_PART {
-            return Err(if entry.encrypted {
-                Error::NotDocx
-            } else {
-                Error::TooLarge
-            });
+        if entry.encrypted {
+            return Err(Error::NotDocx);
+        }
+        // The declared size can lie, so the inflate limit enforces it too.
+        let limit = MAX_PART.min(MAX_TOTAL.saturating_sub(self.inflated.get()));
+        if entry.size > limit {
+            return Err(Error::TooLarge);
         }
         let at = entry.offset;
         if u32_at(self.data, at) != Some(LOCAL_HEADER) {
@@ -75,19 +85,20 @@ impl<'a> Archive<'a> {
             .data
             .get(start..start + entry.compressed)
             .ok_or(Error::NotDocx)?;
-        match entry.method {
-            0 => Ok(Some(raw.to_vec())),
-            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(raw, MAX_PART)
-                .map(Some)
-                .map_err(|e| {
-                    if matches!(e.status, miniz_oxide::inflate::TINFLStatus::HasMoreOutput) {
-                        Error::TooLarge
-                    } else {
-                        Error::NotDocx
-                    }
-                }),
-            _ => Err(Error::NotDocx),
-        }
+        let part = match entry.method {
+            0 if raw.len() <= limit => raw.to_vec(),
+            0 => return Err(Error::TooLarge),
+            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(raw, limit).map_err(|e| {
+                if matches!(e.status, miniz_oxide::inflate::TINFLStatus::HasMoreOutput) {
+                    Error::TooLarge
+                } else {
+                    Error::NotDocx
+                }
+            })?,
+            _ => return Err(Error::NotDocx),
+        };
+        self.inflated.set(self.inflated.get() + part.len());
+        Ok(Some(part))
     }
 }
 
@@ -183,6 +194,18 @@ pub(crate) mod tests {
             b"<doc/>"
         );
         assert_eq!(archive.read("missing.xml").unwrap(), None);
+    }
+
+    #[test]
+    fn stops_at_the_part_and_total_limits() {
+        let part = vec![b' '; 25 << 20];
+        let big = vec![b' '; MAX_PART + 1];
+        let data = zip(&[("a", &part), ("b", &part), ("c", &part), ("big", &big)]);
+        let archive = Archive::open(&data).unwrap();
+        assert_eq!(archive.read("big").unwrap_err(), Error::TooLarge);
+        assert!(archive.read("a").unwrap().is_some());
+        assert!(archive.read("b").unwrap().is_some());
+        assert_eq!(archive.read("c").unwrap_err(), Error::TooLarge);
     }
 
     #[test]

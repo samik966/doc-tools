@@ -11,15 +11,65 @@ use typeset::model::{Align, Baseline, LineSpacing};
 /// Longest `basedOn` chain followed; guards against cycles.
 const MAX_CHAIN: usize = 32;
 
-/// An integer attribute: OOXML lengths, sizes and line values are whole
-/// numbers of their unit.
+/// An integer attribute: Word writes lengths, sizes and line values as
+/// whole numbers of their unit.
 pub fn number(value: &str) -> Option<f32> {
     value.trim().parse::<i32>().ok().map(|v| v as f32)
 }
 
-/// Twentieths of a point to points.
+/// A universal measure such as `12pt` or `210mm`, in points. ISO 29500
+/// allows one wherever a twips or half-point measure is expected (§22.9.2.15).
+fn universal(value: &str) -> Option<f32> {
+    let value = value.trim();
+    let (digits, per_unit) = [
+        ("mm", 72.0 / 25.4),
+        ("cm", 72.0 / 2.54),
+        ("in", 72.0),
+        ("pt", 1.0),
+        ("pc", 12.0),
+        ("pi", 12.0),
+    ]
+    .into_iter()
+    .find_map(|(unit, points)| value.strip_suffix(unit).map(|d| (d, points)))?;
+    Some(decimal(digits)? * per_unit)
+}
+
+/// `-12.5` and the like, without float parsing (which costs ~15 KB of wasm).
+fn decimal(value: &str) -> Option<f32> {
+    let (negative, value) = match value.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, value),
+    };
+    let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    if whole.is_empty() && fraction.is_empty() || !digits(whole) || !digits(fraction) {
+        return None;
+    }
+    let whole = if whole.is_empty() {
+        0
+    } else {
+        whole.parse::<u32>().ok()?
+    };
+    // Four decimal places are more than any measure needs.
+    let places = fraction.get(..fraction.len().min(4)).unwrap_or("");
+    let fraction = if places.is_empty() {
+        0
+    } else {
+        places.parse::<u32>().ok()?
+    };
+    let scale = 10u32.pow(places.len() as u32);
+    let n = whole as f32 + fraction as f32 / scale as f32;
+    Some(if negative { -n } else { n })
+}
+
+/// A twips measure (twentieths of a point) in points.
 pub fn twips(value: &str) -> Option<f32> {
-    number(value).map(|v| v / 20.0)
+    universal(value).or_else(|| number(value).map(|v| v / 20.0))
+}
+
+/// A half-point measure in points.
+fn half_points(value: &str) -> Option<f32> {
+    universal(value).or_else(|| number(value).map(|v| v / 2.0))
 }
 
 /// An on/off property: present means on, unless `w:val` is false.
@@ -106,7 +156,7 @@ impl RunProps {
                 "smallCaps" => p.small_caps = Some(on_off(e)),
                 "strike" | "dstrike" => p.strike = Some(on_off(e)),
                 "vanish" => p.vanish = Some(on_off(e)),
-                "sz" => p.size = e.val().and_then(number).map(|v| v / 2.0),
+                "sz" => p.size = e.val().and_then(half_points),
                 "color" => p.color = e.val().map(|v| hex_color(v).unwrap_or([0, 0, 0])),
                 "u" => p.underline = Some(e.val() != Some("none")),
                 "vertAlign" => {
@@ -183,6 +233,8 @@ pub struct ParaProps {
     pub contextual_spacing: Option<bool>,
     pub page_break_before: Option<bool>,
     pub widow_control: Option<bool>,
+    /// In a numbered or bulleted list (`w:numPr`; number 0 removes it).
+    pub numbered: Option<bool>,
 }
 
 impl ParaProps {
@@ -225,17 +277,23 @@ impl ParaProps {
                     } else {
                         e.attr(Ns::W, "after").and_then(twips).or(p.space_after)
                     };
-                    if let Some(line) = e.attr(Ns::W, "line").and_then(number) {
-                        p.line = Some(match e.attr(Ns::W, "lineRule") {
-                            Some("exact") => LineSpacing::Exact(line.abs() / 20.0),
-                            Some("atLeast") => LineSpacing::AtLeast(line / 20.0),
-                            _ => LineSpacing::Multiple(line / 240.0),
-                        });
+                    if let Some(line) = e.attr(Ns::W, "line") {
+                        p.line = match e.attr(Ns::W, "lineRule") {
+                            Some("exact") => twips(line).map(|h| LineSpacing::Exact(h.abs())),
+                            Some("atLeast") => twips(line).map(LineSpacing::AtLeast),
+                            _ => number(line).map(|l| LineSpacing::Multiple(l / 240.0)),
+                        }
+                        .or(p.line);
                     }
                 }
                 "contextualSpacing" => p.contextual_spacing = Some(on_off(e)),
                 "pageBreakBefore" => p.page_break_before = Some(on_off(e)),
                 "widowControl" => p.widow_control = Some(on_off(e)),
+                "numPr" => {
+                    if let Some(id) = e.child(Ns::W, "numId").and_then(Element::val) {
+                        p.numbered = Some(id != "0");
+                    }
+                }
                 _ => {}
             }
         }
@@ -255,6 +313,7 @@ impl ParaProps {
             contextual_spacing: over.contextual_spacing.or(self.contextual_spacing),
             page_break_before: over.page_break_before.or(self.page_break_before),
             widow_control: over.widow_control.or(self.widow_control),
+            numbered: over.numbered.or(self.numbered),
         }
     }
 }
@@ -523,6 +582,20 @@ mod tests {
         );
         let none = RunProps::parse(&element(r#"<w:u w:val="none"/>"#));
         assert_eq!(none.underline, Some(false));
+    }
+
+    #[test]
+    fn reads_universal_measures() {
+        assert_eq!(twips("240"), Some(12.0));
+        assert_eq!(twips("12pt"), Some(12.0));
+        assert_eq!(twips("1in"), Some(72.0));
+        assert!((twips("210mm").unwrap() - 595.28).abs() < 0.01);
+        assert_eq!(half_points("1pc"), Some(12.0));
+        assert_eq!(half_points("22"), Some(11.0));
+        assert_eq!(twips("12px"), None);
+        assert_eq!(twips("-1.5pt"), Some(-1.5));
+        assert_eq!(twips(".5in"), Some(36.0));
+        assert_eq!(twips("1.2.3pt"), None);
     }
 
     #[test]

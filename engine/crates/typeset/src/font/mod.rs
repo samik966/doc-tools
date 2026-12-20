@@ -132,8 +132,8 @@ impl FaceId {
     }
 }
 
-/// Whether the Latin file of every face covers `ch`. Must match `BASIC` in
-/// `scripts/cut-fonts.py`.
+/// Whether `ch` is in the ranges the Latin files are cut for (not that every
+/// face draws it). Must match `BASIC` in `scripts/cut-fonts.py`.
 pub fn is_basic(ch: char) -> bool {
     matches!(ch as u32,
         0x0020..=0x007E | 0x00A0..=0x024F | 0x02B0..=0x036F | 0x2000..=0x206F

@@ -141,6 +141,39 @@ fn keeps_a_field_result_that_spans_paragraphs() {
 }
 
 #[test]
+fn reads_rows_and_cells_inside_content_controls() {
+    let (doc, _) = read(&docx(
+        r#"<w:tbl><w:sdt><w:sdtContent><w:tr><w:tc><w:p><w:r><w:t>Row</w:t></w:r></w:p></w:tc>
+        <w:sdt><w:sdtContent><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:sdtContent></w:sdt></w:tr></w:sdtContent></w:sdt>
+        <w:customXml><w:tr><w:tc><w:p><w:r><w:t>Custom</w:t></w:r></w:p></w:tc></w:tr></w:customXml></w:tbl>"#,
+    ))
+    .unwrap();
+    let texts: Vec<String> = paragraphs(&doc).into_iter().map(text).collect();
+    assert_eq!(texts, ["Row", "Cell", "Custom"]);
+}
+
+#[test]
+fn closes_a_field_that_ends_in_deleted_text() {
+    let (doc, _) = read(&docx(
+        r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>REF a</w:instrText></w:r>
+        <w:del w:id="1"><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:delText>old</w:delText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:del></w:p>
+        <w:p><w:r><w:t>After</w:t></w:r></w:p>"#,
+    ))
+    .unwrap();
+    let texts: Vec<String> = paragraphs(&doc).into_iter().map(text).collect();
+    assert_eq!(texts, ["", "After"]);
+}
+
+#[test]
+fn adds_no_empty_section_after_a_final_section_break() {
+    let (doc, _) = read(&docx(&format!(
+        r#"<w:p><w:r><w:t>Only</w:t></w:r></w:p><w:p><w:pPr>{A4}</w:pPr></w:p>{A4}"#
+    )))
+    .unwrap();
+    assert_eq!(doc.sections.len(), 1);
+}
+
+#[test]
 fn applies_caps_breaks_and_symbols() {
     let (doc, _) = read(&docx(
         r#"<w:p><w:r><w:rPr><w:caps/></w:rPr><w:t>loud</w:t></w:r><w:r><w:br/><w:t>x</w:t><w:br w:type="page"/><w:noBreakHyphen/><w:sym w:font="Symbol" w:char="F0B7"/></w:r>
@@ -191,7 +224,10 @@ fn reports_what_it_leaves_out_or_substitutes() {
         r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Aptos" w:hAnsi="Aptos"/></w:rPr><w:t>New default font</w:t></w:r>
         <w:r><w:drawing/></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>
         <w:tbl><w:tr><w:tc><w:p><w:r><w:t>A1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>B1</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
-        <w:p><mc:AlternateContent><mc:Choice Requires="wps"><w:r><w:drawing/></w:r></mc:Choice><mc:Fallback><w:r><w:pict/></w:r></mc:Fallback></mc:AlternateContent></w:p>"#,
+        <w:p><mc:AlternateContent><mc:Choice Requires="wps"><w:r><w:drawing/></w:r></mc:Choice><mc:Fallback><w:r><w:pict/></w:r></mc:Fallback></mc:AlternateContent></w:p>
+        <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr></w:pPr><w:r><w:t>Item</w:t></w:r></w:p>
+        <w:p><w:pPr><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr><w:r><w:t>Not an item</w:t></w:r></w:p>
+        <w:sectPr><w:headerReference w:type="default" r:id="rId8"/><w:footerReference w:type="default" r:id="rId9"/></w:sectPr>"#,
     ))
     .unwrap();
     let texts: Vec<String> = paragraphs(&doc).into_iter().map(text).collect();
@@ -204,6 +240,7 @@ fn reports_what_it_leaves_out_or_substitutes() {
         (report.pictures, report.tables, report.footnotes),
         (2, 1, 1)
     );
+    assert_eq!((report.lists, report.headers_footers), (1, 2));
 }
 
 #[test]
@@ -274,24 +311,30 @@ fn tool(name: &str, args: &[&str], pdf: &[u8]) -> Option<String> {
     }
 }
 
+/// The font files a document needs, and the document rendered with them.
+fn convert(data: &[u8]) -> (Vec<String>, typeset::Rendered, Report) {
+    let (document, report) = read(data).unwrap();
+    let names: Vec<String> = typeset::fonts_needed(&document)
+        .into_iter()
+        .map(|(f, e)| f.file_name(e))
+        .collect();
+    let files: Vec<Vec<u8>> = names.iter().map(|n| font_file(n)).collect();
+    let refs: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    let rendered = typeset::render(&document, &refs).unwrap();
+    (names, rendered, report)
+}
+
 #[test]
 fn converts_to_a_pdf_with_real_text() {
     let data = docx(&format!(
         r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Résumé</w:t></w:r></w:p>
         <w:p><w:r><w:t xml:space="preserve">Born in Zürich; speaks Ελληνικά. </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>Bold</w:t></w:r></w:p>{A4}"#
     ));
-    let names: Vec<String> = fonts_needed(&data)
-        .unwrap()
-        .into_iter()
-        .map(|(f, e)| f.file_name(e))
-        .collect();
+    let (names, out, report) = convert(&data);
     assert_eq!(
         names,
         ["carlito-regular-ext", "carlito-bold", "caladea-regular"]
     );
-    let files: Vec<Vec<u8>> = names.iter().map(|n| font_file(n)).collect();
-    let refs: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
-    let (out, report) = convert(&data, &refs).unwrap();
     assert_eq!((out.pages, out.missing_glyphs), (1, 0));
     assert_eq!(report, Report::default());
     tool("qpdf", &["--check"], &out.pdf);
@@ -315,13 +358,7 @@ fn lays_out_a_libreoffice_document() {
         "/../../../tests/fixtures/report.docx"
     ))
     .unwrap();
-    let files: Vec<Vec<u8>> = fonts_needed(&data)
-        .unwrap()
-        .into_iter()
-        .map(|(f, e)| font_file(&f.file_name(e)))
-        .collect();
-    let refs: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
-    let (out, report) = convert(&data, &refs).unwrap();
+    let (_, out, report) = convert(&data);
     assert_eq!((out.pages, out.missing_glyphs), (4, 0));
     assert_eq!(report, Report::default());
     tool("qpdf", &["--check"], &out.pdf);

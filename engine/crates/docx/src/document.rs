@@ -45,13 +45,24 @@ impl<'a> Walker<'a> {
     /// Walk the body; returns the sections.
     pub fn body(mut self, body: &Element) -> (Vec<Section>, Report) {
         self.blocks_of(body);
-        // The body's own sectPr describes the last section.
+        // The body's own sectPr describes the last section. A section break
+        // in the last paragraph leaves it empty: nothing to lay out.
+        if self.blocks.is_empty() && !self.sections.is_empty() {
+            return (self.sections, self.report);
+        }
         let last = body.child(Ns::W, "sectPr");
         self.end_section(last);
         (self.sections, self.report)
     }
 
     fn end_section(&mut self, sect: Option<&Element>) {
+        if let Some(sect) = sect {
+            let references = sect
+                .elements()
+                .filter(|e| e.is(Ns::W, "headerReference") || e.is(Ns::W, "footerReference"))
+                .count();
+            self.report.headers_footers += references;
+        }
         let (page, new_page) = page_setup(sect, self.tab_stop);
         let blocks = std::mem::take(&mut self.blocks);
         self.sections.push(Section {
@@ -75,11 +86,7 @@ impl<'a> Walker<'a> {
                 (Ns::W, "tbl") => {
                     // Until tables are laid out as grids, their cells read in order.
                     self.report.tables += 1;
-                    for row in e.children_named(Ns::W, "tr") {
-                        for cell in row.children_named(Ns::W, "tc") {
-                            self.blocks_of(cell);
-                        }
-                    }
+                    self.cells(e);
                 }
                 (Ns::W, "sdt") => {
                     if let Some(content) = e.child(Ns::W, "sdtContent") {
@@ -87,6 +94,7 @@ impl<'a> Walker<'a> {
                     }
                 }
                 (Ns::W, "customXml" | "ins" | "moveTo") => self.blocks_of(e),
+                (Ns::W, "del" | "moveFrom") => self.deleted(e),
                 (Ns::Mc, "AlternateContent") => {
                     if let Some(branch) = alternate(e) {
                         self.blocks_of(branch);
@@ -98,10 +106,30 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// The cells of a table or row, through the content controls and custom
+    /// XML that may wrap rows and cells (§17.5).
+    fn cells(&mut self, parent: &Element) {
+        for e in parent.elements() {
+            match (e.ns, e.name.as_str()) {
+                (Ns::W, "tr" | "customXml") => self.cells(e),
+                (Ns::W, "sdt") => {
+                    if let Some(content) = e.child(Ns::W, "sdtContent") {
+                        self.cells(content);
+                    }
+                }
+                (Ns::W, "tc") => self.blocks_of(e),
+                _ => {}
+            }
+        }
+    }
+
     fn paragraph(&mut self, p: &Element) -> Paragraph {
         let ppr = p.child(Ns::W, "pPr");
         let direct = ppr.map(ParaProps::parse).unwrap_or_default();
         let resolved = self.styles.paragraph(&direct);
+        if resolved.numbered == Some(true) {
+            self.report.lists += 1;
+        }
         let mark_direct = ppr
             .and_then(|p| p.child(Ns::W, "rPr"))
             .map(RunProps::parse)
@@ -138,6 +166,7 @@ impl<'a> Walker<'a> {
                     "hyperlink" | "ins" | "moveTo" | "smartTag" | "customXml" | "fldSimple" | "dir"
                     | "bdo",
                 ) => self.inlines(e, para, out),
+                (Ns::W, "del" | "moveFrom") => self.deleted(e),
                 (Ns::W, "sdt") => {
                     if let Some(content) = e.child(Ns::W, "sdtContent") {
                         self.inlines(content, para, out);
@@ -165,18 +194,7 @@ impl<'a> Walker<'a> {
         let style = self.run_style(&props);
         for e in r.elements().filter(|e| e.ns == Ns::W || e.ns == Ns::Mc) {
             if e.is(Ns::W, "fldChar") {
-                match e.attr(Ns::W, "fldCharType") {
-                    Some("begin") => self.fields.push(false),
-                    Some("separate") => {
-                        if let Some(top) = self.fields.last_mut() {
-                            *top = true;
-                        }
-                    }
-                    Some("end") => {
-                        self.fields.pop();
-                    }
-                    _ => {}
-                }
+                self.field_char(e);
                 continue;
             }
             if self.fields.iter().any(|showing| !showing) {
@@ -202,6 +220,34 @@ impl<'a> Walker<'a> {
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+
+    /// A complex field's begin, separate or end mark.
+    fn field_char(&mut self, e: &Element) {
+        match e.attr(Ns::W, "fldCharType") {
+            Some("begin") => self.fields.push(false),
+            Some("separate") => {
+                if let Some(top) = self.fields.last_mut() {
+                    *top = true;
+                }
+            }
+            Some("end") => {
+                self.fields.pop();
+            }
+            _ => {}
+        }
+    }
+
+    /// Deleted content shows nothing, but a field can start before it and
+    /// end inside it: its marks still count.
+    fn deleted(&mut self, parent: &Element) {
+        for e in parent.elements() {
+            if e.is(Ns::W, "fldChar") {
+                self.field_char(e);
+            } else {
+                self.deleted(e);
             }
         }
     }

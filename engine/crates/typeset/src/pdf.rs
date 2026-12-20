@@ -95,7 +95,9 @@ pub fn write(layout: &Layout, fonts: &Fonts, title: Option<&str>) -> Result<Vec<
         widths.finish();
         cid_font.finish();
 
-        let mut flags = FontFlags::NON_SYMBOLIC;
+        // Symbolic: the fonts reach beyond the Adobe standard Latin set
+        // (ISO 32000-1, Table 123); glyphs are addressed by id anyway.
+        let mut flags = FontFlags::SYMBOLIC;
         if face.italic {
             flags |= FontFlags::ITALIC;
         }
@@ -127,7 +129,8 @@ pub fn write(layout: &Layout, fonts: &Fonts, title: Option<&str>) -> Result<Vec<
                 supplement: 0,
             },
         );
-        for (&glyph, &ch) in text {
+        // .notdef stands for every missing character: it maps to none of them.
+        for (&glyph, &ch) in text.iter().filter(|(&glyph, _)| glyph != 0) {
             unicode.pair(glyph, ch);
         }
         pdf.cmap(cmap, &unicode.finish());
