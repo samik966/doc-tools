@@ -97,6 +97,7 @@ The home page takes files first. It offers the tools whose `accepts` matches the
 
 - **Add a tool:** create `features/<id>/` with a manifest and a component. If it needs new engine work, add a module in `engine/crates/<domain>/` and one export in `engine/wasm/<engine>/`.
 - **Remove a tool:** delete its feature folder, plus its engine module and export if nothing else uses them. Nothing else changes.
+- **A new kind of input file** (as `docx` in M4) is shared, not owned by one tool: its `Accepts` kind in `features/types.ts`, its check in `platform/files.ts`, `app/pages/Home/match.ts` and the home picker's `accept`.
 - **Add an engine** (as `render` in M2, `docx` in M4):
   1. An ADR for the choice and its cost.
   2. A crate in `engine/crates/`, a binding crate in `engine/wasm/<name>/` and `web/src/engines/<name>/` (worker, client).

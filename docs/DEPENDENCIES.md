@@ -67,7 +67,7 @@ Each variant alone in a `cdylib`, `opt-level="z"`, LTO, `wasm-opt -Oz`; baseline
 | own font reader + `glyf` subsetter | 14.9 KB |
 | `unicode-linebreak` | 11.3 KB |
 | chosen set: `pdf-writer`, `quick-xml`, `unicode-linebreak`, inflate, own font code | 69.7 KB |
-| shipped docx engine (with the reader and layout) | 114 KB |
+| shipped docx engine (with the reader and layout) | 116 KB |
 
 ## Build and dev only (never shipped)
 

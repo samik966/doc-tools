@@ -24,7 +24,7 @@ Sizes are wasm, `opt-level="z"`, LTO, `wasm-opt -Oz`, gzip -9, each next to a 5.
 | Line breaks | `unicode-linebreak` 0.1.5 | 11.3 KB | UAX #14 pair table |
 | | Hand-written spaces-and-hyphens | ~1 KB | Wrong for CJK, slashes, quotes, non-breaking spaces |
 
-The chosen set (pdf-writer, quick-xml, unicode-linebreak, miniz_oxide inflate, own font code) measured **69.7 KB** in the spike; the shipped engine with the docx reader is **114 KB** gzip.
+The chosen set (pdf-writer, quick-xml, unicode-linebreak, miniz_oxide inflate, own font code) measured **69.7 KB** in the spike; the shipped engine with the docx reader is **116 KB** gzip.
 
 Fonts: Word documents name Calibri, Cambria, Arial, Times New Roman and Courier New far more than any others. Their metric-compatible open counterparts are Carlito, Caladea and Liberation Sans, Serif and Mono (OFL 1.1): same advance widths, so the same line and page breaks. Full Carlito is about 261 KB gzip per face, too much to fetch for every document.
 
@@ -33,14 +33,15 @@ Fonts: Word documents name Calibri, Cambria, Arial, Times New Roman and Courier 
 - **Style resolution in ECMA-376 order**: document defaults, paragraph style chain, character style chain, direct formatting. Toggle properties (bold, italic, caps) XOR along the style chain; direct formatting is absolute. Theme fonts are resolved through the theme part.
 - **Greedy line breaking**, as Word does, rather than Knuth–Plass: optimal breaking produces different breaks from Word's and moves page breaks. Justification stretches the spaces of every line except the last.
 - **No shaping.** Advance widths from `hmtx`, no kerning or ligatures. Word applies neither by default, so breaks match. Complex scripts (Arabic, Indic) are out of scope.
-- **Fonts cut at build time** by `scripts/cut-fonts.py` (fontTools, dev only) into WOFF 1.0: a Latin file per face (19–55 KB) and an `-ext` file adding Greek, Cyrillic and Vietnamese (59–106 KB). Hinting and layout tables are dropped. The worker fetches only the files a document uses, after the engine lists them, and caches them for its lifetime. WOFF 1.0 is zlib per table, which the engine inflates with the `miniz_oxide` it already links; WOFF 2 would need Brotli and a glyph transform decoder.
+- **Fonts cut at build time** by `scripts/cut-fonts.py` (fontTools, dev only) into WOFF 1.0: a Latin file per face (19–55 KB) and an `-ext` file adding Greek, Cyrillic and Vietnamese (59–106 KB). Hinting and layout tables are dropped. The fonts belong to `typeset` (its tests read them) and are served from the docx engine's folder; they move to a neutral place if a second reader arrives. The worker fetches only the files a document uses, after the engine lists them, and caches them for its lifetime. WOFF 1.0 is zlib per table, which the engine inflates with the `miniz_oxide` it already links; WOFF 2 would need Brotli and a glyph transform decoder.
 - **Unknown fonts** map by the font table's family class (roman, swiss, modern) to Liberation Serif, Sans or Mono, and the tool reports the substitution. Aptos, Word's newer default, has no open metric-compatible counterpart and is replaced by Liberation Sans.
 - **Fonts embedded as CIDFontType2** subsets (Identity-H, `W` widths, `ToUnicode`), so text can be copied and searched.
 - **Streams are written uncompressed** and the feature passes the result through the PDF engine's `compress` (ADR 0004): engines stay independent and deflate stays in the browser.
 - **OFL naming.** Carlito and Liberation reserve their names; the cut files are Modified Versions, so they are renamed (DT Sans; DT Grotesk, DT Roman, DT Mono), and PDFs name the embedded subsets the same way.
 
 ## Consequences
-- The docx engine is a separate wasm (114 KB gzip), loaded only by Word to PDF. Fonts are budgeted per file at served size (`documentFont`, 110 000 bytes).
+- The docx engine is a separate wasm (116 KB gzip), loaded only by Word to PDF. It exposes a `Conversion` class: the document is read once, its font list is asked for, then it renders with the downloaded files. Fonts are budgeted per file at served size (`documentFont`, 110 000 bytes, just above the largest file so a larger cut shows up).
+- Untrusted input is bounded: 32 MB per inflated part, 64 MB per archive, 500 000 elements per XML part. Past those the conversion fails with `too_large`.
 - A typical document fetches two to four Latin files, 100–200 KB, once per session.
 - Documents set in fonts outside the five families, Aptos included, keep their structure but break lines differently from Word.
-- Out of scope for M4: text wrapping around objects, text boxes, charts, equations, comments, columns, right-to-left and complex scripts, legacy `.doc`. Tracked changes are shown accepted. The first version also leaves lists, custom tab stops, keep-with-next, headers and footers, tables, pictures and footnotes to follow-up work; tables are shown as text and the rest is counted and reported.
+- Out of scope for M4: text wrapping around objects, text boxes, charts, equations, comments, columns, right-to-left and complex scripts, legacy `.doc`. Tracked changes are shown accepted. The first version also leaves lists, custom tab stops, keep-with-next, headers and footers, tables, pictures and footnotes to follow-up work; tables are shown as text and the rest (including list numbering and headers and footers) is counted and reported. Odd- and even-page section starts begin on the next page, and line-based spacing (`beforeLines`, used by CJK templates) isn't read.
