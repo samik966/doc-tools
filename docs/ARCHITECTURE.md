@@ -35,16 +35,17 @@ doc-tools/
 │  └─ wasm/<engine>/         pdf, render: one wasm module each, built separately
 ├─ web/                      Vite + React app
 │  └─ src/
-│     ├─ app/                shell: App, ErrorBoundary, routes.ts, hooks/ (useRoute, useWindowDrop),
+│     ├─ app/                shell: App, ErrorBoundary, routes.ts, hooks/ (useRoute),
 │     │                      pages/<Page>/ (Home, ToolPage), styles/ (tokens, global)
 │     ├─ features/<tool-id>/ manifest.ts, Tool.tsx; when needed Tool.module.css,
 │     │                      components/, hooks/ and lib/ (pure logic, with tests)
 │     ├─ engines/<engine>/   client.ts (public API) · worker.ts · pkg/ (WASM engines; generated, git-ignored)
-│     ├─ platform/           worker RPC, files, errors, the home-to-tool file handoff; small
-│     │                      format helpers used by several tools or engines (page ranges, ZIP)
+│     ├─ platform/           worker RPC (with progress), files, errors, the home-to-tool file
+│     │                      handoff, view transitions; small format helpers used by several
+│     │                      tools or engines (page ranges, ZIP)
 │     ├─ components/<Name>/  shared presentational components: Name.tsx, Name.module.css,
-│     │                      index.ts (Button, Field, FileList, ToolLayout, …)
-│     └─ hooks/              shared hooks: useJob, useSingleFile, useHandoff
+│     │                      index.ts (ActionBar, Button, FileList, Icon, ToolLayout, …)
+│     └─ hooks/              shared hooks: useJob, useSingleFile, useHandoff, useWindowDrop
 ├─ tests/fixtures/           sample files shared by Rust and web tests
 ├─ scripts/                  build-engine.sh, check-size.mjs
 └─ .github/workflows/        ci.yml (checks, then Pages deploy on main)

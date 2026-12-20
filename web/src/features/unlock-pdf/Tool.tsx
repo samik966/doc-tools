@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Field } from '@/components/Field';
 import { FileList } from '@/components/FileList';
@@ -34,6 +35,7 @@ export default function UnlockPdf() {
   const { state } = job;
   return (
     <ToolLayout
+      dropping={input.dropping}
       panel={
         <>
           {kind === undefined && <p>Choose a PDF to unlock.</p>}
@@ -64,31 +66,33 @@ export default function UnlockPdf() {
               />
             </form>
           )}
-          <Button variant="primary" disabled={!ready || state.status === 'running'} onClick={run}>
-            {kind === 'restricted' ? 'Remove limits' : 'Unlock'}
-          </Button>
-          {input.info.status === 'error' && (
-            <Status tone="error">{input.info.error.message}</Status>
-          )}
-          {state.status === 'running' && <Status tone="working">Unlocking…</Status>}
-          {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
-          {state.status === 'done' && (
-            <ResultCard
-              name={`${file ? stripExtension(file.name) : 'document'}-unlocked.pdf`}
-              data={state.result}
-              mime="application/pdf"
-              ms={state.ms}
-            />
-          )}
+          <ActionBar>
+            {input.info.status === 'error' && (
+              <Status tone="error">{input.info.error.message}</Status>
+            )}
+            {state.status === 'running' && <Status tone="working">Unlocking…</Status>}
+            {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
+            {state.status === 'done' ? (
+              <ResultCard
+                name={`${file ? stripExtension(file.name) : 'document'}-unlocked.pdf`}
+                data={state.result}
+                mime="application/pdf"
+                ms={state.ms}
+              />
+            ) : (
+              <Button
+                variant="primary"
+                disabled={!ready || state.status === 'running'}
+                onClick={run}
+              >
+                {kind === 'restricted' ? 'Remove limits' : 'Unlock'}
+              </Button>
+            )}
+          </ActionBar>
         </>
       }
     >
-      <FilePicker
-        accept=".pdf,application/pdf"
-        label="Choose a PDF"
-        hint="or drop it here"
-        onFiles={input.choose}
-      />
+      <FilePicker accept=".pdf,application/pdf" label="Choose a PDF" onFiles={input.choose} />
       {input.rejected && <Status tone="info">That file isn't a PDF.</Status>}
       <FileList items={input.items} onChange={input.clear} />
     </ToolLayout>

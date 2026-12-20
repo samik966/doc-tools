@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { FileList } from '@/components/FileList';
 import { FilePicker } from '@/components/FilePicker';
@@ -8,6 +9,7 @@ import { ToolLayout } from '@/components/ToolLayout';
 import { merge } from '@/engines/pdf/client';
 import { useHandoff } from '@/hooks/useHandoff';
 import { useJob } from '@/hooks/useJob';
+import { useWindowDrop } from '@/hooks/useWindowDrop';
 import { type FileItem, isPdf, toFileItems } from '@/platform/files';
 import styles from './Tool.module.css';
 
@@ -26,6 +28,7 @@ export default function MergePdf() {
     update([...items, ...toFileItems(pdfs)]);
   };
   useHandoff(add);
+  const dropping = useWindowDrop(add);
 
   const run = () =>
     job.run(async () => merge(await Promise.all(items.map((item) => item.file.arrayBuffer()))));
@@ -33,6 +36,7 @@ export default function MergePdf() {
   const { state } = job;
   return (
     <ToolLayout
+      dropping={dropping}
       panel={
         <>
           <p>
@@ -40,34 +44,31 @@ export default function MergePdf() {
               ? 'Add at least two PDFs. Drag or use the arrows to set the order.'
               : `${items.length} files will be merged in the order shown.`}
           </p>
-          <Button
-            variant="primary"
-            disabled={items.length < 2 || state.status === 'running'}
-            onClick={run}
-          >
-            Merge PDFs
-          </Button>
-          {state.status === 'running' && <Status tone="working">Merging…</Status>}
-          {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
-          {state.status === 'done' && (
-            <ResultCard
-              name="merged.pdf"
-              data={state.result}
-              mime="application/pdf"
-              ms={state.ms}
-            />
-          )}
+          <ActionBar>
+            {state.status === 'running' && <Status tone="working">Merging…</Status>}
+            {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
+            {state.status === 'done' ? (
+              <ResultCard
+                name="merged.pdf"
+                data={state.result}
+                mime="application/pdf"
+                ms={state.ms}
+              />
+            ) : (
+              <Button
+                variant="primary"
+                disabled={items.length < 2 || state.status === 'running'}
+                onClick={run}
+              >
+                Merge PDFs
+              </Button>
+            )}
+          </ActionBar>
           <p className={styles.note}>Bookmarks and form fields aren't carried over yet.</p>
         </>
       }
     >
-      <FilePicker
-        accept=".pdf,application/pdf"
-        multiple
-        label="Choose PDF files"
-        hint="or drop them here"
-        onFiles={add}
-      />
+      <FilePicker accept=".pdf,application/pdf" multiple label="Choose PDF files" onFiles={add} />
       {skipped > 0 && (
         <Status tone="info">
           Skipped {skipped} file{skipped > 1 ? 's' : ''} that {skipped > 1 ? "aren't" : "isn't"} a

@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { Button } from '@/components/Button';
+import { Icon } from '@/components/Icon';
 import { type FileItem, formatBytes } from '@/platform/files';
+import { withViewTransition } from '@/platform/view-transition';
 import styles from './FileList.module.css';
 
 interface Props {
@@ -48,17 +50,31 @@ export function FileList({ items, onChange, reorderable = false }: Props) {
                 variant="quiet"
                 aria-label={`Move ${item.file.name} up`}
                 disabled={index === 0}
-                onClick={() => onChange(move(items, index, index - 1))}
+                onClick={(e) => {
+                  const row = e.currentTarget.closest('li');
+                  withViewTransition(
+                    'reorder',
+                    () => onChange(move(items, index, index - 1)),
+                    [row, row?.previousElementSibling].filter((el) => el != null),
+                  );
+                }}
               >
-                ↑
+                <Icon name="up" />
               </Button>
               <Button
                 variant="quiet"
                 aria-label={`Move ${item.file.name} down`}
                 disabled={index === items.length - 1}
-                onClick={() => onChange(move(items, index, index + 1))}
+                onClick={(e) => {
+                  const row = e.currentTarget.closest('li');
+                  withViewTransition(
+                    'reorder',
+                    () => onChange(move(items, index, index + 1)),
+                    [row, row?.nextElementSibling].filter((el) => el != null),
+                  );
+                }}
               >
-                ↓
+                <Icon name="down" />
               </Button>
             </>
           )}
@@ -67,7 +83,7 @@ export function FileList({ items, onChange, reorderable = false }: Props) {
             aria-label={`Remove ${item.file.name}`}
             onClick={() => onChange(items.filter((i) => i.id !== item.id))}
           >
-            ✕
+            <Icon name="close" />
           </Button>
         </li>
       ))}

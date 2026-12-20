@@ -42,15 +42,17 @@ One family, Atkinson Hyperlegible Next, variable weight 200–800 (ADR 0008). It
 
 Mobile first: the base styles are the phone layout, and wider screens add to them.
 
-- **Phone.** One column: picker, files, options, then the action. Tap targets are at least 48 px (`--tap`). On touch screens the file picker is a large button; the drop zone appears only where a fine pointer can drag files (`(hover: hover) and (pointer: fine)`).
-- **Desktop, from 900 px.** Its own composition, not a stretched phone. Tool pages have two columns: the document on the left, a flat options panel on the right, set off by a rule and sticky while the page scrolls. The tool list becomes two columns.
+- **Phone.** One column: picker, files, options. The action bar (main button, status, then the result with Download and, where the device can share files, Share) stays at the bottom of the screen. Tap targets are at least 48 px (`--tap`). On touch screens the file picker is a large button; the drop zone appears only where a fine pointer can drag files (`(hover: hover) and (pointer: fine)`).
+- **Desktop, from 900 px.** Its own composition, not a stretched phone. Tool pages have two columns: the document on the left, a flat options panel on the right, set off by a rule and sticky while the page scrolls; the action bar ends the panel. The whole window takes dropped files, with an outline while files are over it. The tool list becomes two columns.
 - Content is at most 1120 px wide (`--content`). Spacing uses 4 px steps (`--space-*`).
 - Radii: 3 px for page sheets, 10 px for controls, 14 px for primary actions.
-- **Home.** The picker comes first, under a one-line headline. The whole window takes dropped files (in practice a desktop feature), with an outline while files are over it. After a pick, the page lists only the tools that take those files.
+- **Home.** The picker comes first, under a one-line headline. As on tool pages, the whole window takes dropped files. After a pick, the page lists only the tools that take those files.
 
 ## Imagery
 
 One photograph: a sheet of paper on the desk, cut out so the desk shows through, desktop only (phones download nothing for it). It is decoration, so its `alt` is empty, and it is dimmed in the dark scheme. The same picture, with the name set in the interface font, is the link preview (`public/og.jpg`). The source picture was generated with Google Gemini, then cut out and cleaned up here; it shows no real product or person. No other illustrations, icons for decoration or stock imagery.
+
+Icons (`components/Icon`) are 24 px strokes drawn for this app, only for direction and actions (move, turn, remove, back), always inside a labelled control.
 
 ## Motion
 
@@ -61,7 +63,9 @@ Motion explains a change; it never decorates.
 - Durations: 140 ms (press), 180 ms (colour and state), 240 ms (layout). Nothing over 300 ms.
 - Only `transform` and `opacity` are animated.
 - Hover styles apply only under `@media (hover: hover)`, so they don't stick on touch.
-- `prefers-reduced-motion: reduce` sets every duration to zero.
+- Reordering with the buttons and changing page run as view transitions: a reorder moves only the two swapped items; a page change crossfades.
+- Long jobs that work item by item (pages to images, image conversion, images to PDF) show real progress, "3 of 12" with a bar; single-step jobs show a spinner.
+- `prefers-reduced-motion: reduce` sets every duration to zero and skips view transitions.
 
 ## Avoided
 

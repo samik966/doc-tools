@@ -1,13 +1,17 @@
-/* Phone: one column, input first, options and the action under it.
-   Desktop: the document on the left, a flat options panel on the right that stays in view. */
+/* Phone: one column. The panel's items join the page grid (display: contents),
+   so the ActionBar at its end can stay at the bottom of the screen across the
+   whole page, not only while the panel is in view. */
 .layout {
   display: grid;
-  gap: var(--space-6);
+  gap: var(--space-4);
   align-items: start;
 }
-.panel {
+.input {
   display: grid;
   gap: var(--space-4);
+}
+.panel {
+  display: contents;
 }
 .panel > p {
   margin: 0;
@@ -24,6 +28,8 @@
   .panel {
     position: sticky;
     top: var(--space-6);
+    display: grid;
+    gap: var(--space-4);
     padding-left: var(--space-8);
     border-left: 1px solid var(--rule);
   }

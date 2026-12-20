@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
-import { expect, fixture, test } from './fixtures';
+import { expect, fixture, opened, test } from './fixtures';
 
 /** Width and height from a baseline or progressive JPEG's frame header. */
 function jpegSize(jpeg: Buffer): [number, number] {
@@ -32,6 +32,7 @@ async function decodeInPage(
 
 test('converts several images to JPEG in a ZIP', async ({ page }) => {
   await page.goto('./#/image-convert');
+  await opened(page, 'Convert Images');
   await page
     .locator('input[type=file]')
     .setInputFiles([fixture('photo-exif6.jpg'), fixture('rgba.png')]);
@@ -54,6 +55,7 @@ test('converts several images to JPEG in a ZIP', async ({ page }) => {
 
 test('converts one image to WebP', async ({ page }) => {
   await page.goto('./#/image-convert');
+  await opened(page, 'Convert Images');
   await page.locator('input[type=file]').setInputFiles(fixture('palette.png'));
   await page.getByRole('radio', { name: 'WebP' }).check();
   await page.getByRole('button', { name: 'Convert' }).click();
@@ -72,6 +74,7 @@ test('converts one image to WebP', async ({ page }) => {
 
 test('names an image the browser cannot read', async ({ page }) => {
   await page.goto('./#/image-convert');
+  await opened(page, 'Convert Images');
   await page.locator('input[type=file]').setInputFiles({
     name: 'broken.png',
     mimeType: 'image/png',

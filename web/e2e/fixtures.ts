@@ -1,4 +1,4 @@
-import { test as base, expect } from '@playwright/test';
+import { test as base, expect, type Page } from '@playwright/test';
 
 export const fixture = (name: string) =>
   new URL(`../../tests/fixtures/${name}`, import.meta.url).pathname;
@@ -20,5 +20,13 @@ export const test = base.extend({
     expect(external, 'requests to other origins').toEqual([]);
   },
 });
+
+/**
+ * Wait until a tool's page has replaced the previous one. Route changes run
+ * as view transitions, so the old page stays in the DOM for a frame.
+ */
+export async function opened(page: Page, title: string): Promise<void> {
+  await expect(page.getByRole('heading', { level: 1, name: title, exact: true })).toBeVisible();
+}
 
 export { expect };

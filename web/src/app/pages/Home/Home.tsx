@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { useWindowDrop } from '@/app/hooks/useWindowDrop';
+import { DropOverlay } from '@/components/DropOverlay';
 import { FilePicker } from '@/components/FilePicker';
 import { categories, tools } from '@/features/registry';
+import { useWindowDrop } from '@/hooks/useWindowDrop';
 import { takeHandoff } from '@/platform/handoff';
 import styles from './Home.module.css';
 import { Matches } from './Matches';
@@ -99,11 +100,7 @@ export function Home() {
         </dl>
       </section>
 
-      {dragging && (
-        <div className={styles.dropping} aria-hidden="true">
-          Drop to open
-        </div>
-      )}
+      <DropOverlay active={dragging} />
     </main>
   );
 }

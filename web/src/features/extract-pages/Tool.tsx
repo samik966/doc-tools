@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Choice } from '@/components/Choice';
 import { Field } from '@/components/Field';
@@ -47,6 +48,7 @@ export default function ExtractPages() {
   const { state } = job;
   return (
     <ToolLayout
+      dropping={input.dropping}
       panel={
         <>
           <Choice label="Pages to" value={mode} options={MODES} onChange={edit(setMode)} />
@@ -72,30 +74,28 @@ export default function ExtractPages() {
                 ? `The new file has ${plan.pages.length} of ${count} page${count === 1 ? '' : 's'}.`
                 : `${count} page${count === 1 ? '' : 's'}.`}
           </p>
-          <Button
-            variant="primary"
-            disabled={!plan?.ok || state.status === 'running'}
-            onClick={run}
-          >
-            {mode === 'keep' ? 'Extract pages' : 'Delete pages'}
-          </Button>
-          {input.info.status === 'error' && (
-            <Status tone="error">{input.info.error.message}</Status>
-          )}
-          {state.status === 'running' && <Status tone="working">Working…</Status>}
-          {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
-          {state.status === 'done' && (
-            <ResultCard name={name} data={state.result} mime="application/pdf" ms={state.ms} />
-          )}
+          <ActionBar>
+            {input.info.status === 'error' && (
+              <Status tone="error">{input.info.error.message}</Status>
+            )}
+            {state.status === 'running' && <Status tone="working">Working…</Status>}
+            {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
+            {state.status === 'done' ? (
+              <ResultCard name={name} data={state.result} mime="application/pdf" ms={state.ms} />
+            ) : (
+              <Button
+                variant="primary"
+                disabled={!plan?.ok || state.status === 'running'}
+                onClick={run}
+              >
+                {mode === 'keep' ? 'Extract pages' : 'Delete pages'}
+              </Button>
+            )}
+          </ActionBar>
         </>
       }
     >
-      <FilePicker
-        accept=".pdf,application/pdf"
-        label="Choose a PDF"
-        hint="or drop it here"
-        onFiles={input.choose}
-      />
+      <FilePicker accept=".pdf,application/pdf" label="Choose a PDF" onFiles={input.choose} />
       {input.rejected && <Status tone="info">That file isn't a PDF.</Status>}
       <FileList items={input.items} onChange={input.clear} />
     </ToolLayout>

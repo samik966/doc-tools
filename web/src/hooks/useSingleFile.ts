@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useHandoff } from '@/hooks/useHandoff';
 import { type JobState, useJob } from '@/hooks/useJob';
+import { useWindowDrop } from '@/hooks/useWindowDrop';
 import { type FileItem, toFileItems } from '@/platform/files';
 
 interface Options<T> {
@@ -12,7 +13,7 @@ interface Options<T> {
   onChange?: () => void;
 }
 
-/** One input file for a tool: picking (or taking a file from the home page), rejecting, removing, and inspecting it. */
+/** One input file for a tool: picking, dropping anywhere on the page, or taking a file from the home page, rejecting, removing, and inspecting it. */
 export function useSingleFile<T>({ accept, inspect, onChange }: Options<T>) {
   const [items, setItems] = useState<FileItem[]>([]);
   const [rejected, setRejected] = useState(false);
@@ -30,6 +31,7 @@ export function useSingleFile<T>({ accept, inspect, onChange }: Options<T>) {
     else info.reset();
   };
   useHandoff(choose);
+  const dropping = useWindowDrop(choose);
   const clear = (next: FileItem[]) => {
     setItems(next);
     info.reset();
@@ -37,5 +39,5 @@ export function useSingleFile<T>({ accept, inspect, onChange }: Options<T>) {
   };
 
   const state: JobState<T> = info.state;
-  return { items, file: items[0]?.file, rejected, info: state, choose, clear };
+  return { items, file: items[0]?.file, rejected, info: state, choose, clear, dropping };
 }

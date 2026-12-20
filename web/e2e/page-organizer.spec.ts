@@ -1,8 +1,9 @@
 import { readFile } from 'node:fs/promises';
-import { expect, fixture, test } from './fixtures';
+import { expect, fixture, opened, test } from './fixtures';
 
 test('reorders, turns and removes pages from thumbnails', async ({ page }) => {
   await page.goto('./#/page-organizer');
+  await opened(page, 'Organize Pages');
   await page.locator('input[type=file]').setInputFiles(fixture('inherited-3p.pdf'));
   const pages = page.getByRole('list', { name: 'Pages' }).getByRole('listitem');
   await expect(pages).toHaveCount(3);
@@ -30,6 +31,7 @@ test('reorders, turns and removes pages from thumbnails', async ({ page }) => {
 
 test('explains password-protected files', async ({ page }) => {
   await page.goto('./#/page-organizer');
+  await opened(page, 'Organize Pages');
   await page.locator('input[type=file]').setInputFiles(fixture('encrypted-user.pdf'));
   await expect(page.getByRole('alert')).toContainText('password-protected');
 });

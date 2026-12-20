@@ -1,9 +1,10 @@
 import { readFile } from 'node:fs/promises';
-import { expect, fixture, test } from './fixtures';
+import { expect, fixture, opened, test } from './fixtures';
 
 test('merges two PDFs in the chosen order', async ({ page }) => {
   await page.goto('./');
   await page.getByRole('link', { name: /Merge PDF/ }).click();
+  await opened(page, 'Merge PDF');
   await expect(page.getByRole('heading', { level: 1, name: 'Merge PDF' })).toBeVisible();
 
   await page
@@ -30,6 +31,7 @@ test('merges two PDFs in the chosen order', async ({ page }) => {
 
 test('explains password-protected input in plain language', async ({ page }) => {
   await page.goto('./#/merge-pdf');
+  await opened(page, 'Merge PDF');
   await page
     .locator('input[type=file]')
     .setInputFiles([fixture('text-2p.pdf'), fixture('encrypted-user.pdf')]);

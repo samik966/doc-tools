@@ -4,7 +4,7 @@
  */
 
 import { EngineError } from '@/platform/errors';
-import { createWorkerClient } from '@/platform/worker-rpc';
+import { createWorkerClient, type Progress } from '@/platform/worker-rpc';
 import type {
   CompressResult,
   Encryption,
@@ -85,8 +85,12 @@ export function organize(file: ArrayBuffer, pages: OrganizedPage[]): Promise<Uin
  * re-encoding; other formats the browser can decode are stored losslessly.
  * The buffers are transferred.
  */
-export function imagesToPdf(files: ArrayBuffer[], layout: PageLayout): Promise<Uint8Array> {
-  return client.call('imagesToPdf', [files, layout], files);
+export function imagesToPdf(
+  files: ArrayBuffer[],
+  layout: PageLayout,
+  onProgress?: Progress,
+): Promise<Uint8Array> {
+  return client.call('imagesToPdf', [files, layout], files, onProgress);
 }
 
 /** Add page numbers as real text. The buffer is transferred. */

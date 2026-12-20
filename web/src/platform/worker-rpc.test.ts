@@ -64,4 +64,27 @@ describe('createWorkerClient', () => {
       vi.useRealTimers();
     }
   });
+
+  it('passes progress to the caller before the result', async () => {
+    const worker = {
+      onmessage: null as ((event: MessageEvent) => void) | null,
+      onerror: null,
+      terminate() {},
+      postMessage({ id }: { id: number }) {
+        const send = (data: object) => this.onmessage?.({ data: { id, ...data } } as MessageEvent);
+        queueMicrotask(() => {
+          send({ progress: [1, 2] });
+          send({ progress: [2, 2] });
+          send({ ok: true, value: 'done' });
+        });
+      },
+    };
+    const client = createWorkerClient<{ work: () => string }>(() => worker as unknown as Worker);
+    const seen: [number, number][] = [];
+    await expect(client.call('work', [], [], (d, t) => seen.push([d, t]))).resolves.toBe('done');
+    expect(seen).toEqual([
+      [1, 2],
+      [2, 2],
+    ]);
+  });
 });

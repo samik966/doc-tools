@@ -1,6 +1,8 @@
 import { type Dispatch, memo } from 'react';
 import { Button } from '@/components/Button';
+import { Icon } from '@/components/Icon';
 import { Thumbnail } from '@/components/Thumbnail';
+import { withViewTransition } from '@/platform/view-transition';
 import type { Card, Edit } from '../lib/pages';
 import styles from './PageCard.module.css';
 
@@ -63,38 +65,52 @@ export const PageCard = memo(function PageCard({
           variant="quiet"
           aria-label={`Move page ${n} earlier`}
           disabled={at === 0}
-          onClick={() => dispatch({ type: 'move', from: at, to: at - 1 })}
+          onClick={(e) => {
+            const card = e.currentTarget.closest('li');
+            withViewTransition(
+              'reorder',
+              () => dispatch({ type: 'move', from: at, to: at - 1 }),
+              [card, card?.previousElementSibling].filter((el) => el != null),
+            );
+          }}
         >
-          ←
+          <Icon name="left" />
         </Button>
         <Button
           variant="quiet"
           aria-label={`Turn page ${n} left`}
           onClick={() => dispatch({ type: 'turn', at, delta: -1 })}
         >
-          ↺
+          <Icon name="turnLeft" />
         </Button>
         <Button
           variant="quiet"
           aria-label={`Turn page ${n} right`}
           onClick={() => dispatch({ type: 'turn', at, delta: 1 })}
         >
-          ↻
+          <Icon name="turnRight" />
         </Button>
         <Button
           variant="quiet"
           aria-label={`${card.removed ? 'Restore' : 'Remove'} page ${n}`}
           onClick={() => dispatch({ type: 'toggle', at })}
         >
-          {card.removed ? '↩' : '✕'}
+          <Icon name={card.removed ? 'restore' : 'close'} />
         </Button>
         <Button
           variant="quiet"
           aria-label={`Move page ${n} later`}
           disabled={last}
-          onClick={() => dispatch({ type: 'move', from: at, to: at + 1 })}
+          onClick={(e) => {
+            const card = e.currentTarget.closest('li');
+            withViewTransition(
+              'reorder',
+              () => dispatch({ type: 'move', from: at, to: at + 1 }),
+              [card, card?.nextElementSibling].filter((el) => el != null),
+            );
+          }}
         >
-          →
+          <Icon name="right" />
         </Button>
       </div>
     </li>
