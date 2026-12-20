@@ -201,9 +201,9 @@ mod tests {
             },
         ]);
         doc.links = vec![
-            Link::Uri("https://example.com/a".into()),
+            Link::Uri("https://exämple.com/a b".into()),
             Link::Uri("mailto:a@example.com".into()),
-            Link::Uri("javascript:alert(1)".into()),
+            Link::Uri("JavaScript:alert(1)".into()),
             Link::Anchor("one".into()),
         ];
         doc.sections[0].footers.default = vec![Block::Paragraph(Paragraph {
@@ -232,9 +232,12 @@ mod tests {
         let out = render(&doc, &refs).unwrap();
         run_on_pdf("qpdf", &["--check"], &out.pdf);
         let raw = String::from_utf8_lossy(&out.pdf);
-        assert!(raw.contains("(https://example.com/a)"), "web link");
+        assert!(
+            raw.contains("(https://ex%C3%A4mple.com/a%20b)"),
+            "web link in ASCII"
+        );
         assert!(raw.contains("(mailto:a@example.com)"), "mail link");
-        assert!(!raw.contains("javascript"), "other schemes are dropped");
+        assert!(!raw.contains("JavaScript"), "other schemes are dropped");
         assert_eq!(raw.matches("/Subtype /Link").count(), 3);
         assert!(raw.contains("/UseOutlines"));
         assert_eq!(raw.matches("/Title").count(), 2, "two outline items");

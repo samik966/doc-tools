@@ -9,18 +9,25 @@ use crate::Report;
 use std::collections::HashMap;
 use typeset::font::{FaceId, Family};
 use typeset::model::{
-    Align, Block, Field, FieldKind, Inline, LineSpacing, Link, Margins, NumberFormat,
-    PageNumbering, PageSetup, Paragraph, ParagraphStyle, RunStyle, Section, SectionStart, TabAlign,
+    Align, Block, Field, FieldKind, Inline, LineSpacing, Link, NumberFormat, PageNumbering,
+    PageSetup, Paragraph, ParagraphStyle, PerPage, RunStyle, Section, SectionStart, TabAlign,
     TabStop,
 };
+
+/// The largest first page number Word accepts.
+const MAX_PAGE_NUMBER: u32 = 32767;
+
+/// External hyperlink targets of a part, by relationship id.
+pub type Hyperlinks = Vec<(String, String)>;
 
 /// Parts the body refers to by relationship id.
 #[derive(Debug, Default)]
 pub struct Parts {
-    /// Header and footer parts, by relationship id.
-    pub margins: Vec<(String, Element)>,
-    /// External hyperlink targets, by relationship id.
-    pub hyperlinks: Vec<(String, String)>,
+    /// Header and footer parts, by relationship id, with their own
+    /// hyperlink targets.
+    pub margins: Vec<(String, Element, Hyperlinks)>,
+    /// The main part's hyperlink targets.
+    pub hyperlinks: Hyperlinks,
     /// Even pages have their own headers and footers (`w:evenAndOddHeaders`).
     pub even_and_odd: bool,
 }
@@ -43,31 +50,55 @@ enum Code {
     Link(Link),
 }
 
+/// A link to `uri`, to `anchor` in it, or to `anchor` in this document.
+fn link(uri: Option<&str>, anchor: Option<&str>) -> Option<Link> {
+    match (uri, anchor) {
+        (Some(uri), Some(anchor)) => Some(Link::Uri(format!("{uri}#{anchor}"))),
+        (Some(uri), None) => Some(Link::Uri(uri.to_string())),
+        (None, Some(anchor)) => Some(Link::Anchor(anchor.to_string())),
+        (None, None) => None,
+    }
+}
+
+/// The words of a field instruction; a quoted string is one word.
+fn field_words(instr: &str) -> Vec<&str> {
+    let mut words = Vec::new();
+    let mut rest = instr.trim_start();
+    while !rest.is_empty() {
+        let (word, after) = match rest.strip_prefix('"') {
+            Some(quoted) => quoted.split_once('"').unwrap_or((quoted, "")),
+            None => rest.split_at(rest.find(char::is_whitespace).unwrap_or(rest.len())),
+        };
+        words.push(word);
+        rest = after.trim_start();
+    }
+    words
+}
+
 /// Reads a field instruction such as `PAGE \* roman` or `HYPERLINK "url"`.
 fn field_code(instr: &str) -> Option<Code> {
-    let mut words = instr.split_whitespace();
+    let words = field_words(instr);
+    let mut words = words.into_iter();
     let name = words.next()?.to_ascii_uppercase();
     let kind = match name.as_str() {
         "PAGE" => FieldKind::Page,
         "NUMPAGES" => FieldKind::Pages,
         "SECTIONPAGES" => FieldKind::SectionPages,
         "HYPERLINK" => {
-            let mut target = None;
-            let mut anchor = None;
-            let mut rest = words.map(|w| w.trim_matches('"'));
-            while let Some(word) = rest.next() {
+            let (mut target, mut anchor) = (None, None);
+            while let Some(word) = words.next() {
                 match word {
-                    "\\l" => anchor = rest.next(),
+                    "\\l" => anchor = words.next(),
+                    // Switches with an argument: frame target and screen tip.
+                    "\\t" | "\\o" => {
+                        words.next();
+                    }
                     w if w.starts_with('\\') => {}
                     w if target.is_none() && !w.is_empty() => target = Some(w),
                     _ => {}
                 }
             }
-            return match (target, anchor) {
-                (Some(url), _) => Some(Code::Link(Link::Uri(url.to_string()))),
-                (None, Some(name)) => Some(Code::Link(Link::Anchor(name.to_string()))),
-                _ => None,
-            };
+            return link(target, anchor).map(Code::Link);
         }
         _ => return None,
     };
@@ -113,8 +144,8 @@ pub struct Walker<'a> {
     footers: [Option<Vec<Block>>; 3],
     /// Headers and footers read so far, by relationship id.
     read_margins: Vec<(String, Vec<Block>)>,
-    /// Reading a header or footer: its relationships aren't loaded.
-    in_margin: bool,
+    /// Hyperlink targets of the part being read.
+    hyperlinks: &'a [(String, String)],
 }
 
 impl<'a> Walker<'a> {
@@ -144,7 +175,7 @@ impl<'a> Walker<'a> {
             headers: [None, None, None],
             footers: [None, None, None],
             read_margins: Vec::new(),
-            in_margin: false,
+            hyperlinks: &parts.hyperlinks,
         }
     }
 
@@ -161,18 +192,11 @@ impl<'a> Walker<'a> {
     }
 
     fn end_section(&mut self, sect: Option<&Element>) {
-        let blocks = std::mem::take(&mut self.blocks);
-        let (page, start, numbering, title_page) = page_setup(sect, self.tab_stop);
-        let headers = self.margins(sect, "headerReference", title_page, true);
-        let footers = self.margins(sect, "footerReference", title_page, false);
-        self.sections.push(Section {
-            page,
-            start,
-            blocks,
-            headers,
-            footers,
-            numbering,
-        });
+        let (mut section, title_page) = section_setup(sect, self.tab_stop);
+        section.blocks = std::mem::take(&mut self.blocks);
+        section.headers = self.margins(sect, "headerReference", title_page, true);
+        section.footers = self.margins(sect, "footerReference", title_page, false);
+        self.sections.push(section);
     }
 
     /// A section's headers or footers: its own references, else those in effect.
@@ -182,7 +206,7 @@ impl<'a> Walker<'a> {
         reference: &str,
         title_page: bool,
         headers: bool,
-    ) -> Margins {
+    ) -> PerPage<Vec<Block>> {
         let references: Vec<(usize, String)> = sect
             .into_iter()
             .flat_map(|s| s.children_named(Ns::W, reference))
@@ -211,7 +235,7 @@ impl<'a> Walker<'a> {
         } else {
             &self.footers
         };
-        Margins {
+        PerPage {
             default: default.clone().unwrap_or_default(),
             first: title_page.then(|| first.clone().unwrap_or_default()),
             even: self
@@ -226,16 +250,33 @@ impl<'a> Walker<'a> {
         if let Some((_, blocks)) = self.read_margins.iter().find(|(i, _)| i == id) {
             return blocks.clone();
         }
-        let Some((_, root)) = self.parts.margins.iter().find(|(i, _)| i == id) else {
+        let parts = self.parts;
+        let Some((_, root, hyperlinks)) = parts.margins.iter().find(|(i, ..)| i == id) else {
             return Vec::new();
         };
-        let body = std::mem::take(&mut self.blocks);
-        let anchors = std::mem::take(&mut self.anchors);
-        self.in_margin = true;
+        // The part is read on its own: nothing open in the body carries over.
+        let body = (
+            std::mem::take(&mut self.blocks),
+            std::mem::take(&mut self.anchors),
+            std::mem::take(&mut self.fields),
+            self.link.take(),
+            std::mem::replace(&mut self.hyperlinks, hyperlinks),
+        );
         self.blocks_of(root);
-        self.in_margin = false;
-        self.anchors = anchors;
-        let blocks = std::mem::replace(&mut self.blocks, body);
+        let blocks;
+        (
+            blocks,
+            self.anchors,
+            self.fields,
+            self.link,
+            self.hyperlinks,
+        ) = (
+            std::mem::replace(&mut self.blocks, body.0),
+            body.1,
+            body.2,
+            body.3,
+            body.4,
+        );
         self.read_margins.push((id.to_string(), blocks.clone()));
         blocks
     }
@@ -400,7 +441,7 @@ impl<'a> Walker<'a> {
             },
             inlines,
             mark: self.run_style(&mark),
-            outline: resolved.outline.filter(|l| *l < 9 && !self.in_margin),
+            outline: resolved.outline.filter(|l| *l < 9),
             anchors: std::mem::take(&mut self.anchors),
         }
     }
@@ -410,14 +451,12 @@ impl<'a> Walker<'a> {
             match (e.ns, e.name.as_str()) {
                 (Ns::W, "r") => self.run(e, para, out),
                 (Ns::W, "hyperlink") => {
-                    let target = match e.attr(Ns::R, "id") {
-                        // A header's relationships aren't loaded: its ids aren't the body's.
-                        Some(id) if !self.in_margin => {
-                            let target = self.parts.hyperlinks.iter().find(|(i, _)| i == id);
-                            target.map(|(_, uri)| Link::Uri(uri.clone()))
-                        }
-                        _ => e.attr(Ns::W, "anchor").map(|a| Link::Anchor(a.to_string())),
-                    };
+                    let anchor = e.attr(Ns::W, "anchor");
+                    let uri = e.attr(Ns::R, "id").and_then(|id| {
+                        let target = self.hyperlinks.iter().find(|(i, _)| i == id);
+                        target.map(|(_, uri)| uri.as_str())
+                    });
+                    let target = link(uri, anchor);
                     let outer = self.link;
                     if let Some(target) = target {
                         self.link = Some(self.link_index(target));
@@ -433,7 +472,8 @@ impl<'a> Walker<'a> {
                             .map(RunProps::parse)
                             .unwrap_or_default();
                         let props = self.styles.run(para, None, &rpr);
-                        if props.vanish != Some(true) {
+                        let live = self.fields.iter().all(|f| f.showing && !f.replaced);
+                        if live && props.vanish != Some(true) {
                             out.push(Inline::Field(field, self.run_style(&props)));
                         }
                     }
@@ -474,10 +514,12 @@ impl<'a> Walker<'a> {
             .and_then(Element::val);
         let props = self.styles.run(para, character, &direct);
         let hidden = props.vanish == Some(true);
-        let style = self.run_style(&props);
+        let mut style = self.run_style(&props);
         for e in r.elements().filter(|e| e.ns == Ns::W || e.ns == Ns::Mc) {
             if e.is(Ns::W, "fldChar") {
                 self.field_char(e, Some((&props, &style, &mut *out)));
+                // A HYPERLINK field starts or ends here.
+                style.link = self.link;
                 continue;
             }
             if e.is(Ns::W, "instrText") {
@@ -526,9 +568,11 @@ impl<'a> Walker<'a> {
                 let Some(mut field) = self.fields.pop() else {
                     return;
                 };
+                // A field inside another's instructions is part of them.
+                let live = self.fields.iter().all(|f| f.showing && !f.replaced);
                 if !field.showing {
                     field.showing = true;
-                    match field_code(&field.instr) {
+                    match field_code(&field.instr).filter(|_| live) {
                         Some(Code::Field(live)) => {
                             if let Some((props, style, out)) = run {
                                 if props.vanish != Some(true) {
@@ -681,19 +725,16 @@ fn symbol(font: Option<&str>, code: u32) -> Option<char> {
     }
 }
 
-/// Page size, margins and how the section starts, from a `w:sectPr`.
-/// Page size, margins, how the section starts and numbers its pages, and
-/// whether its first page has its own header and footer, from a `w:sectPr`.
-fn page_setup(
-    sect: Option<&Element>,
-    tab_stop: f32,
-) -> (PageSetup, SectionStart, PageNumbering, bool) {
+/// A section without its content: page size, margins, how it starts and
+/// numbers its pages, from a `w:sectPr`; and whether its first page has its
+/// own header and footer.
+fn section_setup(sect: Option<&Element>, tab_stop: f32) -> (Section, bool) {
     let mut page = PageSetup {
         tab_stop,
         ..PageSetup::default()
     };
     let Some(sect) = sect else {
-        return (page, SectionStart::NewPage, PageNumbering::default(), false);
+        return (Section::new(page, Vec::new()), false);
     };
     let attr =
         |e: Option<&Element>, name: &str| e.and_then(|e| e.attr(Ns::W, name)).and_then(twips);
@@ -703,8 +744,13 @@ fn page_setup(
         .filter(|h| *h >= 72.0)
         .unwrap_or(page.height);
     let margins = sect.child(Ns::W, "pgMar");
-    page.top = attr(margins, "top").map_or(page.top, f32::abs);
-    page.bottom = attr(margins, "bottom").map_or(page.bottom, f32::abs);
+    // A negative top or bottom margin is kept even under a taller header or footer.
+    let top = attr(margins, "top");
+    let bottom = attr(margins, "bottom");
+    page.top = top.map_or(page.top, f32::abs);
+    page.bottom = bottom.map_or(page.bottom, f32::abs);
+    page.top_fixed = top.is_some_and(f32::is_sign_negative);
+    page.bottom_fixed = bottom.is_some_and(f32::is_sign_negative);
     page.left = attr(margins, "left")
         .or(attr(margins, "start"))
         .unwrap_or(page.left)
@@ -734,7 +780,9 @@ fn page_setup(
     let numbering = PageNumbering {
         start: numbers
             .and_then(|n| n.attr(Ns::W, "start"))
-            .and_then(|v| v.trim().parse::<u32>().ok()),
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            // Word's largest page number; larger ones are file damage.
+            .map(|n| n.min(MAX_PAGE_NUMBER)),
         format: match numbers.and_then(|n| n.attr(Ns::W, "fmt")) {
             Some("lowerRoman") => NumberFormat::LowerRoman,
             Some("upperRoman") => NumberFormat::UpperRoman,
@@ -746,5 +794,10 @@ fn page_setup(
     let title_page = sect
         .child(Ns::W, "titlePg")
         .is_some_and(crate::styles::on_off);
-    (page, start, numbering, title_page)
+    let section = Section {
+        start,
+        numbering,
+        ..Section::new(page, Vec::new())
+    };
+    (section, title_page)
 }

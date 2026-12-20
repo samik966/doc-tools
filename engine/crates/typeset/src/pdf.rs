@@ -162,20 +162,21 @@ pub fn write(
     pdf.pages(tree)
         .kids(page_ids.iter().map(|&(page, _)| page))
         .count(page_ids.len() as i32);
+    let targets = targets(layout, links);
     for (page, &(page_id, content_id)) in layout.pages.iter().zip(&page_ids) {
         let mut writer = pdf.page(page_id);
         writer
             .parent(tree)
             .media_box(Rect::new(0.0, 0.0, page.width, page.height))
             .contents(content_id);
-        let annotations: Vec<(Ref, &crate::layout::LinkArea)> = page
+        let annotations: Vec<(Ref, &Target, &crate::layout::LinkArea)> = page
             .links
             .iter()
-            .filter(|area| target(layout, links, area.link).is_some())
-            .map(|area| (ids.next(), area))
+            .filter_map(|area| Some((targets.get(area.link)?.as_ref()?, area)))
+            .map(|(target, area)| (ids.next(), target, area))
             .collect();
         if !annotations.is_empty() {
-            writer.annotations(annotations.iter().map(|(id, _)| *id));
+            writer.annotations(annotations.iter().map(|(id, ..)| *id));
         }
         let mut resources = writer.resources();
         let mut font_dict = resources.fonts();
@@ -186,7 +187,7 @@ pub fn write(
         resources.finish();
         writer.finish();
         pdf.stream(content_id, &content(page, &names));
-        for (id, area) in annotations {
+        for (id, target, area) in annotations {
             let mut annotation = pdf.annotation(id);
             annotation
                 .subtype(AnnotationType::Link)
@@ -198,11 +199,11 @@ pub fn write(
                 ))
                 .border(0.0, 0.0, 0.0, None);
             let mut action = annotation.action();
-            match target(layout, links, area.link) {
-                Some(Target::Uri(uri)) => {
+            match *target {
+                Target::Uri(ref uri) => {
                     action.action_type(ActionType::Uri).uri(Str(uri.as_bytes()));
                 }
-                Some(Target::Page(index, y)) => {
+                Target::Page(index, y) => {
                     if let Some(&(page_id, _)) = page_ids.get(index) {
                         let top = layout.pages.get(index).map_or(0.0, |p| p.height - y);
                         action
@@ -212,7 +213,6 @@ pub fn write(
                             .xyz(0.0, top, None);
                     }
                 }
-                None => {}
             }
         }
     }
@@ -225,27 +225,56 @@ pub fn write(
     Ok(pdf.finish())
 }
 
-enum Target<'a> {
-    Uri(&'a str),
+enum Target {
+    Uri(String),
     /// Page index and top, from the top of the page.
     Page(usize, f32),
 }
 
-/// Where link `index` goes, if it can be written: a web or mail address
+/// Where each link goes, if it can be written: a web or mail address
 /// (other schemes, such as `file:` or `javascript:`, are left out), or an
 /// anchor that was laid out.
-fn target<'a>(layout: &Layout, links: &'a [Link], index: usize) -> Option<Target<'a>> {
-    match links.get(index)? {
-        Link::Uri(uri) => {
-            let scheme = uri.split_once(':')?.0.to_ascii_lowercase();
-            matches!(scheme.as_str(), "http" | "https" | "mailto").then_some(Target::Uri(uri))
+fn targets(layout: &Layout, links: &[Link]) -> Vec<Option<Target>> {
+    // By name, then document order, so a search finds the first of equal names.
+    let mut anchors: Vec<(&str, usize, f32)> = layout
+        .anchors
+        .iter()
+        .map(|(name, page, y)| (name.as_str(), *page, *y))
+        .collect();
+    anchors.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then(a.2.total_cmp(&b.2)));
+    links
+        .iter()
+        .map(|link| match link {
+            Link::Uri(uri) => {
+                let scheme = uri.split_once(':')?.0.to_ascii_lowercase();
+                matches!(scheme.as_str(), "http" | "https" | "mailto")
+                    .then(|| Target::Uri(ascii_uri(uri)))
+            }
+            Link::Anchor(name) => {
+                let at = anchors.partition_point(|a| a.0 < name.as_str());
+                let &(found, page, y) = anchors.get(at)?;
+                (found == name).then_some(Target::Page(page, y))
+            }
+        })
+        .collect()
+}
+
+/// `uri` in 7-bit ASCII, as a URI action requires: other bytes, spaces and
+/// controls percent-encoded.
+fn ascii_uri(uri: &str) -> String {
+    let mut out = String::with_capacity(uri.len());
+    for &b in uri.as_bytes() {
+        if b <= b' ' || b >= 0x7F {
+            out.push('%');
+            for digit in [b >> 4, b & 15] {
+                let hex = char::from_digit(u32::from(digit), 16).unwrap_or('0');
+                out.push(hex.to_ascii_uppercase());
+            }
+        } else {
+            out.push(char::from(b));
         }
-        Link::Anchor(name) => layout
-            .anchors
-            .iter()
-            .find(|(n, ..)| n == name)
-            .map(|&(_, page, y)| Target::Page(page, y)),
     }
+    out
 }
 
 /// Links of one outline entry to its relatives, by index.

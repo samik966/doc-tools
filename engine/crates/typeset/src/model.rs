@@ -28,8 +28,8 @@ pub struct Section {
     pub page: PageSetup,
     pub start: SectionStart,
     pub blocks: Vec<Block>,
-    pub headers: Margins,
-    pub footers: Margins,
+    pub headers: PerPage<Vec<Block>>,
+    pub footers: PerPage<Vec<Block>>,
     pub numbering: PageNumbering,
 }
 
@@ -41,8 +41,8 @@ impl Section {
             page,
             start: SectionStart::NewPage,
             blocks,
-            headers: Margins::default(),
-            footers: Margins::default(),
+            headers: PerPage::default(),
+            footers: PerPage::default(),
             numbering: PageNumbering::default(),
         }
     }
@@ -51,8 +51,8 @@ impl Section {
     pub fn all_blocks(&self) -> impl Iterator<Item = &Block> {
         self.blocks
             .iter()
-            .chain(self.headers.all())
-            .chain(self.footers.all())
+            .chain(self.headers.all().flatten())
+            .chain(self.footers.all().flatten())
     }
 }
 
@@ -67,31 +67,38 @@ pub enum SectionStart {
     EvenPage,
 }
 
-/// The headers (or footers) of a section's pages.
+/// Something that varies by page, as a section's header or footer does.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Margins {
-    pub default: Vec<Block>,
+pub struct PerPage<T> {
+    pub default: T,
     /// For the section's first page, when it differs.
-    pub first: Option<Vec<Block>>,
+    pub first: Option<T>,
     /// For even-numbered pages, when they differ.
-    pub even: Option<Vec<Block>>,
+    pub even: Option<T>,
 }
 
-impl Margins {
-    /// The blocks for a page: the section's first, or one numbered `number`.
-    pub fn for_page(&self, first: bool, number: u32) -> &[Block] {
+impl<T> PerPage<T> {
+    /// The value for a page: the section's first, or one numbered `number`.
+    pub fn for_page(&self, first: bool, number: u32) -> &T {
         match (&self.first, &self.even) {
-            (Some(blocks), _) if first => blocks,
-            (_, Some(blocks)) if number % 2 == 0 => blocks,
+            (Some(value), _) if first => value,
+            (_, Some(value)) if number % 2 == 0 => value,
             _ => &self.default,
         }
     }
 
-    fn all(&self) -> impl Iterator<Item = &Block> {
-        self.default
-            .iter()
-            .chain(self.first.iter().flatten())
-            .chain(self.even.iter().flatten())
+    pub fn map<U>(&self, mut f: impl FnMut(&T) -> U) -> PerPage<U> {
+        PerPage {
+            default: f(&self.default),
+            first: self.first.as_ref().map(&mut f),
+            even: self.even.as_ref().map(&mut f),
+        }
+    }
+
+    fn all(&self) -> impl Iterator<Item = &T> {
+        std::iter::once(&self.default)
+            .chain(self.first.as_ref())
+            .chain(self.even.as_ref())
     }
 }
 
@@ -135,13 +142,14 @@ impl NumberFormat {
     }
 }
 
-/// A, B, … Z, AA, BB, …: the letter repeats for each round of the alphabet.
+/// A, B, … Z, AA, BB, …: the letter repeats for each round of the alphabet,
+/// at most 50 times.
 fn letters(n: u32) -> String {
     if n == 0 {
         return String::new();
     }
     let letter = char::from(b'A' + ((n - 1) % 26) as u8);
-    std::iter::repeat_n(letter, ((n - 1) / 26 + 1) as usize).collect()
+    std::iter::repeat_n(letter, ((n - 1) / 26 + 1).min(50) as usize).collect()
 }
 
 /// Roman numerals; numbers past 3999 are written in decimal.
@@ -187,6 +195,10 @@ pub struct PageSetup {
     /// From the top edge to the header / from the bottom edge to the footer.
     pub header: f32,
     pub footer: f32,
+    /// The body starts at `top` / ends at `bottom` even when the header or
+    /// footer reaches past it (Word's negative page margins).
+    pub top_fixed: bool,
+    pub bottom_fixed: bool,
     /// Distance between default tab stops.
     pub tab_stop: f32,
 }
@@ -203,6 +215,8 @@ impl Default for PageSetup {
             left: 72.0,
             header: 36.0,
             footer: 36.0,
+            top_fixed: false,
+            bottom_fixed: false,
             tab_stop: 36.0,
         }
     }

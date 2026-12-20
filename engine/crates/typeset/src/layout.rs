@@ -8,7 +8,8 @@
 use crate::font::{FaceId, Font};
 use crate::model::{
     Align, Baseline, Block, Document, Field, FieldKind, Inline, LineSpacing, NumberFormat,
-    PageSetup, Paragraph, ParagraphStyle, RunStyle, Section, SectionStart, TabAlign, TabStop,
+    PageSetup, Paragraph, ParagraphStyle, PerPage, RunStyle, Section, SectionStart, TabAlign,
+    TabStop,
 };
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use unicode_linebreak::{linebreaks, BreakOpportunity};
@@ -164,7 +165,6 @@ impl FieldValues {
     }
 }
 
-/// Glyphs drawing `text`: face, glyph and width each.
 /// Glyphs drawing `text`: face, glyph, width, and whether a font has it.
 fn glyphs(
     fonts: &Fonts,
@@ -294,10 +294,19 @@ fn items<'a>(
                     _ => (style.face, 0, 0.0, 0.0),
                 },
                 Kind::Field(field) => {
-                    let text = values.text(field);
-                    let drawn = glyphs(fonts, style, size, &text, &mut layout.text);
-                    layout.missing += drawn.iter().filter(|g| !g.3).count();
-                    (style.face, 0, drawn.iter().map(|g| g.2).sum(), 0.0)
+                    // The paragraph may land on a later page than it is
+                    // measured on: room for the next number and the last.
+                    let mut width = 0.0f32;
+                    let candidates = [values.page, values.page.saturating_add(1), values.pages];
+                    for (n, page) in candidates.into_iter().enumerate() {
+                        let text = FieldValues { page, ..values }.text(field);
+                        let drawn = glyphs(fonts, style, size, &text, &mut layout.text);
+                        if n == 0 {
+                            layout.missing += drawn.iter().filter(|g| !g.3).count();
+                        }
+                        width = width.max(drawn.iter().map(|g| g.2).sum());
+                    }
+                    (style.face, 0, width, 0.0)
                 }
                 _ => (style.face, 0, 0.0, 0.0),
             };
@@ -562,31 +571,16 @@ fn line_height(
 struct PageInfo {
     section: usize,
     number: u32,
+    format: NumberFormat,
     /// The section's first page.
     first: bool,
 }
 
 /// Heights of a section's headers or footers.
-#[derive(Debug, Clone, Copy, Default)]
-struct Heights {
-    default: f32,
-    first: Option<f32>,
-    even: Option<f32>,
-}
-
-impl Heights {
-    /// As [`Margins::for_page`](crate::model::Margins::for_page).
-    fn for_page(&self, first: bool, number: u32) -> f32 {
-        match (self.first, self.even) {
-            (Some(h), _) if first => h,
-            (_, Some(h)) if number % 2 == 0 => h,
-            _ => self.default,
-        }
-    }
-}
+type Heights = PerPage<f32>;
 
 /// Page counts from an earlier pass, for fields in the body.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct Totals {
     pages: u32,
     section_pages: Vec<u32>,
@@ -613,10 +607,6 @@ struct Pager {
     /// The next page is its section's first.
     section_first: bool,
     totals: Option<Totals>,
-    /// Record headings and anchors (not in headers and footers).
-    marks: bool,
-    outline: Vec<OutlineItem>,
-    anchors: Vec<(String, usize, f32)>,
 }
 
 impl Pager {
@@ -637,9 +627,6 @@ impl Pager {
             restart: None,
             section_first: true,
             totals,
-            marks: true,
-            outline: Vec::new(),
-            anchors: Vec::new(),
         }
     }
 
@@ -658,7 +645,49 @@ impl Pager {
     }
 
     fn next_number(&self) -> u32 {
-        self.restart.unwrap_or(self.number() + 1)
+        self.restart.unwrap_or(self.number().saturating_add(1))
+    }
+
+    /// Start section `index`: on the current page when it is continuous or
+    /// the page is still empty, else on a new page, after a blank one when
+    /// an odd- or even-page start needs it.
+    fn start_section(&mut self, index: usize, section: &Section, heights: [Heights; 2]) {
+        if self.pages.is_empty() {
+            self.begin_section(index, section, heights);
+            self.new_page(false);
+            return;
+        }
+        let same_size =
+            section.page.width == self.setup.width && section.page.height == self.setup.height;
+        if section.start == SectionStart::Continuous && same_size && !self.empty {
+            // The page keeps its header, footer and number; a restart
+            // applies from the next page.
+            self.begin_section(index, section, heights);
+            self.section_first = false;
+            return;
+        }
+        let here = if self.empty {
+            self.number()
+        } else {
+            self.number().saturating_add(1)
+        };
+        let next = section.numbering.start.unwrap_or(here);
+        let blank = match section.start {
+            SectionStart::OddPage => next % 2 == 0,
+            SectionStart::EvenPage => next % 2 == 1,
+            _ => false,
+        };
+        // A blank page belongs to the previous section: an empty current
+        // page becomes it, or one is added.
+        if blank && !self.empty {
+            self.new_page(false);
+        }
+        self.begin_section(index, section, heights);
+        if self.empty && !blank {
+            self.adopt();
+        } else {
+            self.new_page(false);
+        }
     }
 
     fn new_page(&mut self, natural: bool) {
@@ -673,6 +702,7 @@ impl Pager {
         self.info.push(PageInfo {
             section: self.section,
             number: self.next_number(),
+            format: self.format,
             first: std::mem::take(&mut self.section_first),
         });
         self.restart = None;
@@ -689,6 +719,7 @@ impl Pager {
             *info = PageInfo {
                 section: self.section,
                 number,
+                format: self.format,
                 first,
             };
         }
@@ -704,9 +735,16 @@ impl Pager {
     fn frame(&mut self) {
         let (first, number) = self.info.last().map_or((true, 1), |i| (i.first, i.number));
         let s = self.setup;
-        self.top = s.top.max(s.header + self.headers.for_page(first, number));
-        self.bottom =
-            (s.height - s.bottom).min(s.height - s.footer - self.footers.for_page(first, number));
+        self.top = if s.top_fixed {
+            s.top
+        } else {
+            s.top.max(s.header + self.headers.for_page(first, number))
+        };
+        self.bottom = if s.bottom_fixed {
+            s.height - s.bottom
+        } else {
+            (s.height - s.bottom).min(s.height - s.footer - self.footers.for_page(first, number))
+        };
         self.y = self.top;
     }
 
@@ -721,14 +759,18 @@ impl Pager {
     /// Field values on the current page: totals from an earlier pass, or
     /// the counts so far.
     fn values(&self) -> FieldValues {
-        let section = self.section;
+        // The page's own section: after a continuous break, the earlier one.
+        let (section, format) = self
+            .info
+            .last()
+            .map_or((self.section, self.format), |i| (i.section, i.format));
         let so_far = || {
             let pages = self.info.iter().filter(|i| i.section == section).count();
             u32::try_from(pages).unwrap_or(u32::MAX)
         };
         FieldValues {
             page: self.number(),
-            format: self.format,
+            format,
             pages: self.totals.as_ref().map_or_else(
                 || u32::try_from(self.pages.len()).unwrap_or(u32::MAX),
                 |t| t.pages,
@@ -883,7 +925,7 @@ fn spacing(paragraphs: &[&Paragraph], i: usize) -> (f32, f32) {
 
 /// Lay out a document with the given fonts.
 pub fn layout(document: &Document, fonts: &Fonts) -> Layout {
-    let (laid, totals) = pass(document, fonts, None);
+    let (mut laid, mut info) = pass(document, fonts, None);
     // Page counts in the body are known only once it is laid out: once more.
     let counts = document
         .sections
@@ -894,10 +936,35 @@ pub fn layout(document: &Document, fonts: &Fonts) -> Layout {
                 .iter()
                 .any(|i| matches!(i, Inline::Field(f, _) if f.kind != FieldKind::Page))
         });
-    if counts {
-        pass(document, fonts, Some(totals)).0
-    } else {
-        laid
+    // Until the counts settle: rarely more than once, as a count's width
+    // seldom moves a page break.
+    let mut totals = totals(document, &info);
+    for _ in 0..if counts { 3 } else { 0 } {
+        (laid, info) = pass(document, fonts, Some(totals.clone()));
+        let again = self::totals(document, &info);
+        if again == totals {
+            break;
+        }
+        totals = again;
+    }
+    // Headers and footers last, with the final counts.
+    for (index, page) in info.iter().enumerate() {
+        draw_margins(document, fonts, &mut laid, index, *page, &totals);
+    }
+    laid
+}
+
+/// Page counts of the document and of each section.
+fn totals(document: &Document, info: &[PageInfo]) -> Totals {
+    let mut section_pages = vec![0u32; document.sections.len()];
+    for page in info {
+        if let Some(n) = section_pages.get_mut(page.section) {
+            *n += 1;
+        }
+    }
+    Totals {
+        pages: u32::try_from(info.len()).unwrap_or(u32::MAX),
+        section_pages,
     }
 }
 
@@ -942,15 +1009,15 @@ fn margin_heights(fonts: &Fonts, layout: &mut Layout, section: &Section) -> [Hei
             .map(Measured::height)
             .sum::<f32>()
     };
-    [&section.headers, &section.footers].map(|m| Heights {
-        default: height(&m.default),
-        first: m.first.as_deref().map(&mut height),
-        even: m.even.as_deref().map(&mut height),
-    })
+    [
+        section.headers.map(|b| height(b)),
+        section.footers.map(|b| height(b)),
+    ]
 }
 
-/// One layout of the document; field counts in the body come from `totals`.
-fn pass(document: &Document, fonts: &Fonts, totals: Option<Totals>) -> (Layout, Totals) {
+/// One layout of the body; field counts in it come from `totals`. Returns
+/// the layout without headers and footers, and where each page belongs.
+fn pass(document: &Document, fonts: &Fonts, totals: Option<Totals>) -> (Layout, Vec<PageInfo>) {
     let mut layout = Layout::default();
     let first = document
         .sections
@@ -960,34 +1027,7 @@ fn pass(document: &Document, fonts: &Fonts, totals: Option<Totals>) -> (Layout, 
     let mut pager = Pager::new(first, totals);
     for (index, section) in document.sections.iter().enumerate() {
         let heights = margin_heights(fonts, &mut layout, section);
-        let same_size =
-            section.page.width == pager.setup.width && section.page.height == pager.setup.height;
-        let continuous = section.start == SectionStart::Continuous && same_size;
-        if pager.pages.is_empty() {
-            pager.begin_section(index, section, heights);
-            pager.new_page(false);
-        } else if pager.empty {
-            pager.begin_section(index, section, heights);
-            pager.adopt();
-        } else if continuous {
-            // The page keeps its header and footer; numbering goes on.
-            pager.begin_section(index, section, heights);
-            pager.restart = None;
-            pager.section_first = false;
-        } else {
-            // An odd- or even-page start leaves the previous section a blank page.
-            let next = section.numbering.start.unwrap_or(pager.number() + 1);
-            let blank = match section.start {
-                SectionStart::OddPage => next % 2 == 0,
-                SectionStart::EvenPage => next % 2 == 1,
-                _ => false,
-            };
-            if blank {
-                pager.new_page(false);
-            }
-            pager.begin_section(index, section, heights);
-            pager.new_page(false);
-        }
+        pager.start_section(index, section, heights);
         let paragraphs = paragraphs(&section.blocks);
         // Paragraphs are measured just ahead of placement, as far as a keep
         // chain reaches, so only that stretch is held in memory.
@@ -1029,28 +1069,15 @@ fn pass(document: &Document, fonts: &Fonts, totals: Option<Totals>) -> (Layout, 
                     pager.new_page(true);
                 }
             }
-            place_paragraph(&mut pager, fonts, &mut layout.text, m);
+            if let Some((page, top)) = place_paragraph(&mut pager, fonts, &mut layout.text, m) {
+                mark(&mut layout, m.paragraph, page, top);
+            }
             in_chain = m.paragraph.style.keep_next;
             window.pop_front();
         }
     }
-    let mut section_pages = vec![0u32; document.sections.len()];
-    for info in &pager.info {
-        if let Some(n) = section_pages.get_mut(info.section) {
-            *n += 1;
-        }
-    }
-    let totals = Totals {
-        pages: u32::try_from(pager.pages.len()).unwrap_or(u32::MAX),
-        section_pages,
-    };
-    layout.outline = std::mem::take(&mut pager.outline);
-    layout.anchors = std::mem::take(&mut pager.anchors);
     layout.pages = pager.pages;
-    for (index, info) in pager.info.iter().enumerate() {
-        draw_margins(document, fonts, &mut layout, index, *info, &totals);
-    }
-    (layout, totals)
+    (layout, pager.info)
 }
 
 /// Draw a page's header and footer: the header from its distance below
@@ -1078,9 +1105,11 @@ fn draw_margins(
     pager.pages.push(page);
     pager.info.push(info);
     pager.section = info.section;
-    pager.format = section.numbering.format;
-    pager.marks = false;
+    pager.format = info.format;
     pager.bottom = f32::INFINITY;
+    // Margins are measured for every page: count missing characters once,
+    // in `margin_heights`.
+    let missing = layout.missing;
     for (margins, header) in [(&section.headers, true), (&section.footers, false)] {
         let paragraphs = paragraphs(margins.for_page(info.first, info.number));
         let values = pager.values();
@@ -1096,6 +1125,7 @@ fn draw_margins(
             place_paragraph(&mut pager, fonts, &mut layout.text, m);
         }
     }
+    layout.missing = missing;
     // A page break in a header would add pages: only the first is the page.
     if let (Some(slot), Some(page)) = (layout.pages.get_mut(index), pager.pages.into_iter().next())
     {
@@ -1110,7 +1140,14 @@ fn record(text: &mut GlyphText, face: FaceId, glyph: u16, ch: char) {
     text.entry(face).or_default().entry(glyph).or_insert(ch);
 }
 
-fn place_paragraph(pager: &mut Pager, fonts: &Fonts, text: &mut GlyphText, m: &Measured) {
+/// Place a measured paragraph; returns the page and top of its first line.
+fn place_paragraph(
+    pager: &mut Pager,
+    fonts: &Fonts,
+    text: &mut GlyphText,
+    m: &Measured,
+) -> Option<(usize, f32)> {
+    let mut start = None;
     let style = &m.paragraph.style;
     let (lines, heights) = (&m.lines, &m.heights);
     // Space before is dropped at the top of a page the text flowed onto.
@@ -1161,8 +1198,8 @@ fn place_paragraph(pager: &mut Pager, fonts: &Fonts, text: &mut GlyphText, m: &M
                 break;
             };
             let top = pager.y;
-            if line_index == 0 && pager.marks {
-                mark(pager, m.paragraph, top);
+            if line_index == 0 {
+                start = Some((pager.pages.len().saturating_sub(1), top));
             }
             emit_line(pager, fonts, text, m, line, top + baseline);
             pager.y += height;
@@ -1179,11 +1216,11 @@ fn place_paragraph(pager: &mut Pager, fonts: &Fonts, text: &mut GlyphText, m: &M
         }
     }
     pager.y += m.after;
+    start
 }
 
 /// Record where a heading or an anchored paragraph starts.
-fn mark(pager: &mut Pager, paragraph: &Paragraph, top: f32) {
-    let page = pager.pages.len().saturating_sub(1);
+fn mark(layout: &mut Layout, paragraph: &Paragraph, page: usize, top: f32) {
     if let Some(level) = paragraph.outline {
         let mut title = String::new();
         for inline in &paragraph.inlines {
@@ -1195,7 +1232,7 @@ fn mark(pager: &mut Pager, paragraph: &Paragraph, top: f32) {
         }
         let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
         if !title.is_empty() {
-            pager.outline.push(OutlineItem {
+            layout.outline.push(OutlineItem {
                 level,
                 title,
                 page,
@@ -1205,7 +1242,7 @@ fn mark(pager: &mut Pager, paragraph: &Paragraph, top: f32) {
     }
     // Bookmark names are unique in a document; a link goes to the first.
     for anchor in &paragraph.anchors {
-        pager.anchors.push((anchor.clone(), page, top));
+        layout.anchors.push((anchor.clone(), page, top));
     }
 }
 
@@ -1448,7 +1485,8 @@ mod tests {
     )]
     use super::*;
     use crate::model::{
-        Field, FieldKind, NumberFormat, PageSetup, Section, SectionStart, TabAlign, TabStop,
+        Field, FieldKind, NumberFormat, PageSetup, PerPage, Section, SectionStart, TabAlign,
+        TabStop,
     };
     use crate::test_util::{body, document, font, paragraph};
 
@@ -2106,5 +2144,86 @@ mod tests {
             (1, "Results", 1)
         );
         assert_eq!(laid.anchors, [("results".to_string(), 1, item.y)]);
+    }
+
+    fn page_footer() -> PerPage<Vec<Block>> {
+        PerPage {
+            default: vec![Block::Paragraph(Paragraph {
+                inlines: vec![field(FieldKind::Page, None)],
+                ..lines_paragraph(1)
+            })],
+            ..PerPage::default()
+        }
+    }
+
+    #[test]
+    fn an_odd_page_start_after_a_page_break_keeps_the_empty_page_blank() {
+        let mut first = lines_paragraph(1);
+        first.inlines.push(Inline::PageBreak); // page 2 is left empty
+        let mut doc = document(vec![first]);
+        let mut next = Section::new(
+            PageSetup::default(),
+            vec![Block::Paragraph(lines_paragraph(1))],
+        );
+        next.start = SectionStart::OddPage;
+        next.footers = page_footer();
+        doc.sections.push(next);
+        let laid = layout(&doc, &fonts());
+        assert_eq!(laid.pages.len(), 3);
+        assert_eq!(page_text(&laid, 1), "", "page 2 stays blank");
+        assert!(page_text(&laid, 2).ends_with('3'));
+    }
+
+    #[test]
+    fn a_continuous_section_shares_the_page_and_restarts_on_the_next() {
+        let mut doc = document(vec![lines_paragraph(1)]);
+        doc.sections[0].numbering.format = NumberFormat::LowerRoman;
+        let mut body = lines_paragraph(1);
+        body.inlines = vec![field(FieldKind::Page, None)];
+        let mut next = Section::new(
+            PageSetup::default(),
+            vec![
+                Block::Paragraph(body),
+                Block::Paragraph(lines_paragraph(60)),
+            ],
+        );
+        next.start = SectionStart::Continuous;
+        next.numbering.start = Some(7);
+        next.footers = page_footer();
+        doc.sections.push(next);
+        let laid = layout(&doc, &fonts());
+        // The shared page is numbered as the first section numbers it.
+        assert!(
+            page_text(&laid, 0).starts_with("line 0|i|"),
+            "{}",
+            page_text(&laid, 0)
+        );
+        assert!(
+            page_text(&laid, 1).ends_with('7'),
+            "{}",
+            page_text(&laid, 1)
+        );
+    }
+
+    #[test]
+    fn counts_a_missing_character_in_a_footer_once() {
+        let mut doc = document(vec![lines_paragraph(200)]);
+        doc.sections[0].footers.default = vec![Block::Paragraph(paragraph(
+            "\u{4E2D}",
+            ParagraphStyle::default(),
+        ))];
+        let laid = layout(&doc, &fonts());
+        assert!(laid.pages.len() > 3);
+        assert_eq!(laid.missing, 1);
+    }
+
+    #[test]
+    fn a_fixed_top_margin_ignores_a_tall_header() {
+        let mut doc = document(vec![lines_paragraph(1)]);
+        doc.sections[0].headers.default = vec![Block::Paragraph(lines_paragraph(5))];
+        doc.sections[0].page.top_fixed = true;
+        let laid = layout(&doc, &fonts());
+        let plain = layout(&document(vec![lines_paragraph(1)]), &fonts());
+        assert_eq!(laid.pages[0].runs[0].y, plain.pages[0].runs[0].y);
     }
 }

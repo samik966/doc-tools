@@ -80,6 +80,16 @@ impl<'a> Package<'a> {
     }
 
     /// The relationships of `part`.
+    /// External hyperlink targets of `part`, by relationship id.
+    fn hyperlinks(&self, part: &str) -> Result<document::Hyperlinks, Error> {
+        Ok(self
+            .relationships(part)?
+            .into_iter()
+            .filter(|r| r.external && r.kind == "hyperlink")
+            .map(|r| (r.id, r.target))
+            .collect())
+    }
+
     fn relationships(&self, part: &str) -> Result<Vec<Relationship>, Error> {
         let (dir, file) = part.rsplit_once('/').unwrap_or(("", part));
         let rels = if dir.is_empty() {
@@ -173,16 +183,16 @@ pub fn read(data: &[u8]) -> Result<(Document, Report), Error> {
     // Headers and footers by relationship id, and hyperlink targets.
     let mut parts = document::Parts::default();
     for rel in package.relationships(&main)? {
-        match (rel.kind.as_str(), rel.external) {
-            ("header" | "footer", false) => {
-                if let Some(root) = package.xml(&rel.target)? {
-                    parts.margins.push((rel.id, root));
-                }
-            }
-            ("hyperlink", true) => {
+        if rel.external {
+            if rel.kind == "hyperlink" {
                 parts.hyperlinks.push((rel.id, rel.target));
             }
-            _ => {}
+        } else if rel.kind == "header" || rel.kind == "footer" {
+            // A damaged header or footer is left out, not the document.
+            if let Ok(Some(root)) = package.xml(&rel.target) {
+                let hyperlinks = package.hyperlinks(&rel.target).unwrap_or_default();
+                parts.margins.push((rel.id, root, hyperlinks));
+            }
         }
     }
     parts.even_and_odd = even_and_odd;
