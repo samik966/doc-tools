@@ -32,7 +32,7 @@ export function Home() {
       <section className={styles.hero} aria-labelledby="home-title">
         <div className={styles.start}>
           <h1 id="home-title" className={styles.headline}>
-            PDF and image tools that never upload your files
+            PDF, Word and image tools that never upload your files
           </h1>
           <p className={styles.lead}>
             Merge, split, convert, compress, unlock and protect, all inside this browser.
@@ -41,10 +41,10 @@ export function Home() {
             <Matches key={pickId} files={picked} onClear={() => setPicked([])} />
           ) : (
             <FilePicker
-              accept=".pdf,application/pdf,image/*"
+              accept=".pdf,application/pdf,image/*,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
               multiple
               label="Choose files"
-              hint="PDFs or images"
+              hint="PDFs, images or Word documents"
               onFiles={pick}
             />
           )}

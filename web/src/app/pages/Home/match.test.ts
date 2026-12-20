@@ -18,12 +18,14 @@ const tools = [
 ];
 const pdf = new File([''], 'a.PDF');
 const png = new File([''], 'b.png', { type: 'image/png' });
+const docx = new File([''], 'report.DOCX');
 const ids = (list: ToolManifest[]) => list.map((t) => t.id);
 
 describe('kindOf', () => {
   it('names the shared kind', () => {
     expect(kindOf([pdf, pdf])).toBe('pdf');
     expect(kindOf([png])).toBe('image');
+    expect(kindOf([docx])).toBe('docx');
   });
   it('rejects mixes, unknown types and nothing', () => {
     expect(kindOf([pdf, png])).toBeUndefined();
@@ -33,9 +35,9 @@ describe('kindOf', () => {
 });
 
 describe('hasUnsupported', () => {
-  it('flags files that are neither PDFs nor images', () => {
-    expect(hasUnsupported([pdf, png])).toBe(false);
-    expect(hasUnsupported([pdf, new File([''], 'report.docx')])).toBe(true);
+  it('flags files that are not PDFs, images or Word documents', () => {
+    expect(hasUnsupported([pdf, png, docx])).toBe(false);
+    expect(hasUnsupported([pdf, new File([''], 'report.doc')])).toBe(true);
   });
 });
 

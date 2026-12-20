@@ -4,7 +4,7 @@ export type Category = 'convert' | 'organize' | 'security' | 'optimize';
 
 /** The files a tool takes, so the home page can offer it for a picked file. */
 export interface Accepts {
-  kind: 'pdf' | 'image';
+  kind: 'pdf' | 'image' | 'docx';
   /** Takes several files at once. */
   multiple: boolean;
   /** Opens password-protected PDFs; the home page offers only these tools for such a file. */

@@ -48,8 +48,8 @@ export function Matches({ files, onClear }: Props) {
       {kind === undefined && (
         <Status tone="error">
           {hasUnsupported(files)
-            ? 'Only PDFs and images can be opened here.'
-            : "PDFs and images can't be used together. Choose one kind."}
+            ? 'Only PDFs, images and Word documents can be opened here.'
+            : "Different kinds of file can't be used together. Choose one kind."}
         </Status>
       )}
       {state.status === 'running' && <Status tone="working">Checking the PDF…</Status>}
