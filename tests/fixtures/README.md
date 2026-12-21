@@ -15,5 +15,6 @@ Regenerate them all with `./generate.sh` (needs python3, qpdf, LibreOffice).
 | `report.docx` | Word document written by LibreOffice: headings, Calibri/Cambria, justified text, a page break, A4; 4 pages |
 | `lists.docx` | Word document written by LibreOffice: a contents page with dot leaders on right tabs, nested numbered and bulleted lists, headings kept with the next paragraph, soft hyphens; 5 pages |
 | `headers.docx` | Word document written by LibreOffice: title-page, even and odd headers, `PAGE of NUMPAGES` footers, contents entries linking to bookmarks, web and mail links, an odd-page appendix numbered in roman; 5 pages |
+| `tables.docx` | Word document written by LibreOffice: a shaded header row, cells merged across columns and down rows, a fixed-height row, a nested table, and a 90-row table under a repeated header; 3 pages |
 
 Keep new fixtures under 200 KB and add them to `generate.sh`.

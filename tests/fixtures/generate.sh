@@ -241,3 +241,71 @@ open(sys.argv[1], "w").write(f'''<?xml version="1.0" encoding="UTF-8"?>
 PY
 soffice --headless --convert-to 'docx:MS Word 2007 XML' --outdir "$tmp" "$tmp/headers.fodt" >/dev/null
 cp "$tmp/headers.docx" headers.docx
+
+# 11. tables.docx: tables as LibreOffice writes them: a shaded header row,
+#     cells merged across columns and down rows, a fixed-height row, a
+#     table nested in a cell, and a long table that continues on the next
+#     pages under its repeated header row. Written as flat ODT.
+python3 - "$tmp/tables.fodt" <<'PY'
+import sys
+def cell(text, style="Cell", attrs=""):
+  return f'<table:table-cell table:style-name="{style}" office:value-type="string"{attrs}><text:p text:style-name="CellText">{text}</text:p></table:table-cell>'
+covered = '<table:covered-table-cell/>'
+words = "Synthetic filler text that wraps inside a narrow cell. "
+merged = f'''<table:table table:name="Merged" table:style-name="Table">
+<table:table-column table:style-name="ColA"/><table:table-column table:style-name="ColB" table:number-columns-repeated="2"/>
+<table:table-header-rows><table:table-row>{cell("Region", "Head")}{cell("Quarter", "Head", ' table:number-columns-spanned="2"')}{covered}</table:table-row></table:table-header-rows>
+<table:table-row>{cell("North", attrs=' table:number-rows-spanned="2"')}{cell("Q1")}{cell(words * 3)}</table:table-row>
+<table:table-row>{covered}{cell("Q2")}{cell("Steady")}</table:table-row>
+<table:table-row table:style-name="Fixed">{cell("South")}{cell("Q1")}{cell("Fixed height row")}</table:table-row>
+</table:table>'''
+nested = f'''<table:table table:name="Inner" table:style-name="Inner">
+<table:table-column table:style-name="InnerCol" table:number-columns-repeated="2"/>
+<table:table-row>{cell("Inner A")}{cell("Inner B")}</table:table-row></table:table>'''
+outer = f'''<table:table table:name="Outer" table:style-name="Table">
+<table:table-column table:style-name="ColA"/><table:table-column table:style-name="ColC"/>
+<table:table-row>{cell("Outer")}<table:table-cell table:style-name="Cell" office:value-type="string"><text:p text:style-name="CellText">Before the nested table</text:p>{nested}<text:p text:style-name="CellText">After the nested table</text:p></table:table-cell></table:table-row>
+</table:table>'''
+rows = "".join(f'<table:table-row>{cell(f"Item {i}")}{cell(f"{i * 7} units")}{cell("In stock" if i % 3 else "On order")}</table:table-row>' for i in range(1, 91))
+long = f'''<table:table table:name="Inventory" table:style-name="Table">
+<table:table-column table:style-name="ColA"/><table:table-column table:style-name="ColB" table:number-columns-repeated="2"/>
+<table:table-header-rows><table:table-row>{cell("Item", "Head")}{cell("Quantity", "Head")}{cell("Status", "Head")}</table:table-row></table:table-header-rows>
+{rows}</table:table>'''
+open(sys.argv[1], "w").write(f'''<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+ xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+ xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+ xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+ xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
+ xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+ office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">
+<office:font-face-decls><style:font-face style:name="Calibri" svg:font-family="Calibri"/></office:font-face-decls>
+<office:styles>
+ <style:default-style style:family="paragraph"><style:text-properties style:font-name="Calibri" fo:font-size="11pt"/></style:default-style>
+ <style:style style:name="Body" style:family="paragraph"><style:paragraph-properties fo:margin-bottom="0.2cm"/></style:style>
+ <style:style style:name="CellText" style:family="paragraph"/>
+ <style:style style:name="Head1" style:family="paragraph" style:default-outline-level="1"><style:paragraph-properties fo:margin-top="0.4cm" fo:margin-bottom="0.2cm" fo:keep-with-next="always"/>
+  <style:text-properties fo:font-size="14pt" fo:font-weight="bold"/></style:style>
+</office:styles>
+<office:automatic-styles>
+ <style:style style:name="Table" style:family="table"><style:table-properties style:width="16cm" table:align="left" fo:margin-bottom="0.3cm"/></style:style>
+ <style:style style:name="Inner" style:family="table"><style:table-properties style:width="6cm" table:align="left"/></style:style>
+ <style:style style:name="ColA" style:family="table-column"><style:table-column-properties style:column-width="4cm"/></style:style>
+ <style:style style:name="ColB" style:family="table-column"><style:table-column-properties style:column-width="6cm"/></style:style>
+ <style:style style:name="ColC" style:family="table-column"><style:table-column-properties style:column-width="12cm"/></style:style>
+ <style:style style:name="InnerCol" style:family="table-column"><style:table-column-properties style:column-width="3cm"/></style:style>
+ <style:style style:name="Fixed" style:family="table-row"><style:table-row-properties style:row-height="1.2cm"/></style:style>
+ <style:style style:name="Cell" style:family="table-cell"><style:table-cell-properties fo:padding="0.1cm" fo:border="0.5pt solid #000000"/></style:style>
+ <style:style style:name="Head" style:family="table-cell"><style:table-cell-properties fo:padding="0.1cm" fo:border="0.5pt solid #000000" fo:background-color="#4472c4"/></style:style>
+ <style:page-layout style:name="A4"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm" fo:margin-top="2cm" fo:margin-bottom="2cm" fo:margin-left="2.5cm" fo:margin-right="2.5cm"/></style:page-layout>
+</office:automatic-styles>
+<office:master-styles><style:master-page style:name="Standard" style:page-layout-name="A4"/></office:master-styles>
+<office:body><office:text>
+<text:h text:style-name="Head1" text:outline-level="1">Merged cells</text:h>{merged}
+<text:h text:style-name="Head1" text:outline-level="1">Nested table</text:h>{outer}
+<text:h text:style-name="Head1" text:outline-level="1">Inventory</text:h>{long}
+<text:p text:style-name="Body">End of the inventory.</text:p>
+</office:text></office:body></office:document>''')
+PY
+soffice --headless --convert-to 'docx:MS Word 2007 XML' --outdir "$tmp" "$tmp/tables.fodt" >/dev/null
+cp "$tmp/tables.docx" tables.docx

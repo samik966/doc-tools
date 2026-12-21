@@ -9,10 +9,13 @@ use crate::font::{FaceId, Font};
 use crate::model::{
     Align, Baseline, Block, Document, Field, FieldKind, Inline, LineSpacing, NumberFormat,
     PageSetup, Paragraph, ParagraphStyle, PerPage, RunStyle, Section, SectionStart, TabAlign,
-    TabStop,
+    TabStop, Table,
 };
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use table::Grid;
 use unicode_linebreak::{linebreaks, BreakOpportunity};
+
+mod table;
 
 /// Superscript and subscript: Word's size and shift, as fractions of the size.
 const SCRIPT_SIZE: f32 = 0.65;
@@ -927,15 +930,15 @@ fn spacing(paragraphs: &[&Paragraph], i: usize) -> (f32, f32) {
 pub fn layout(document: &Document, fonts: &Fonts) -> Layout {
     let (mut laid, mut info) = pass(document, fonts, None);
     // Page counts in the body are known only once it is laid out: once more.
-    let counts = document
-        .sections
-        .iter()
-        .flat_map(|s| &s.blocks)
-        .any(|Block::Paragraph(p)| {
-            p.inlines
-                .iter()
-                .any(|i| matches!(i, Inline::Field(f, _) if f.kind != FieldKind::Page))
-        });
+    let mut body = Vec::new();
+    for section in &document.sections {
+        crate::model::collect_paragraphs(&section.blocks, &mut body);
+    }
+    let counts = body.iter().any(|p| {
+        p.inlines
+            .iter()
+            .any(|i| matches!(i, Inline::Field(f, _) if f.kind != FieldKind::Page))
+    });
     // Until the counts settle: rarely more than once, as a count's width
     // seldom moves a page break.
     let mut totals = totals(document, &info);
@@ -968,31 +971,131 @@ fn totals(document: &Document, info: &[PageInfo]) -> Totals {
     }
 }
 
-fn paragraphs(blocks: &[Block]) -> Vec<&Paragraph> {
-    blocks.iter().map(|Block::Paragraph(p)| p).collect()
+/// Consecutive paragraphs, or a table.
+enum Run<'a> {
+    Paragraphs(Vec<&'a Paragraph>),
+    Table(&'a Table),
 }
 
-/// Measure blocks laid out on their own, one after another.
-fn measure_all<'a>(
+/// `blocks` as runs of paragraphs between tables: contextual spacing and
+/// keep chains work within a run.
+fn runs(blocks: &[Block]) -> Vec<Run<'_>> {
+    let mut out = Vec::new();
+    for block in blocks {
+        match (block, out.last_mut()) {
+            (Block::Paragraph(p), Some(Run::Paragraphs(ps))) => ps.push(p),
+            (Block::Paragraph(p), _) => out.push(Run::Paragraphs(vec![p])),
+            (Block::Table(t), _) => out.push(Run::Table(t)),
+        }
+    }
+    out
+}
+
+/// Measured content laid out without page breaks: a cell's, a header's.
+enum Piece<'a> {
+    Paragraph(Measured<'a>),
+    Table(Grid<'a>),
+}
+
+impl Piece<'_> {
+    fn height(&self) -> f32 {
+        match self {
+            Piece::Paragraph(m) => m.height(),
+            Piece::Table(grid) => grid.height(),
+        }
+    }
+}
+
+/// Measure blocks laid out one after another in the text area of `setup`.
+fn measure_blocks<'a>(
     fonts: &Fonts,
     layout: &mut Layout,
     setup: PageSetup,
-    paragraphs: &[&'a Paragraph],
+    blocks: &'a [Block],
     values: FieldValues,
-) -> Vec<Measured<'a>> {
-    (0..paragraphs.len())
-        .filter_map(|i| {
-            let paragraph = paragraphs.get(i)?;
-            Some(measure(
-                fonts,
-                layout,
-                setup,
-                paragraph,
-                spacing(paragraphs, i),
-                values,
-            ))
-        })
-        .collect()
+) -> Vec<Piece<'a>> {
+    let mut pieces = Vec::new();
+    for run in runs(blocks) {
+        match run {
+            Run::Paragraphs(ps) => {
+                for (i, p) in ps.iter().enumerate() {
+                    let m = measure(fonts, layout, setup, p, spacing(&ps, i), values);
+                    pieces.push(Piece::Paragraph(m));
+                }
+            }
+            Run::Table(t) => {
+                pieces.push(Piece::Table(Grid::measure(fonts, layout, setup, t, values)))
+            }
+        }
+    }
+    pieces
+}
+
+/// Where drawing of pieces stopped: the piece and its next line.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Cursor {
+    piece: usize,
+    line: usize,
+}
+
+/// Draw `pieces` from `from`, the first at `top`, in the text area of
+/// `setup`, as far as fits above `limit`; at least one line or table, so
+/// that drawing moves on. Returns where it stopped and the height used.
+/// Page breaks inside are ignored. With `marks`, headings and anchors are
+/// recorded for the outline and links.
+#[allow(clippy::too_many_arguments)]
+fn draw_flow(
+    pager: &mut Pager,
+    fonts: &Fonts,
+    layout: &mut Layout,
+    pieces: &[Piece],
+    setup: PageSetup,
+    (from, top, limit): (Cursor, f32, f32),
+    marks: bool,
+) -> (Cursor, f32) {
+    let saved = std::mem::replace(&mut pager.setup, setup);
+    let mut at = from;
+    let mut y = top;
+    let mut drawn = false;
+    'pieces: while let Some(piece) = pieces.get(at.piece) {
+        match piece {
+            Piece::Paragraph(m) => {
+                if at.line == 0 {
+                    y += m.before;
+                }
+                while let (Some(line), Some(&(height, baseline))) =
+                    (m.lines.get(at.line), m.heights.get(at.line))
+                {
+                    if drawn && y + height > limit + 0.01 {
+                        break 'pieces;
+                    }
+                    if at.line == 0 && marks {
+                        mark(layout, m.paragraph, pager.pages.len().saturating_sub(1), y);
+                    }
+                    emit_line(pager, fonts, &mut layout.text, m, line, y + baseline);
+                    y += height;
+                    at.line += 1;
+                    drawn = true;
+                }
+                y += m.after;
+            }
+            Piece::Table(grid) => {
+                let height = grid.height();
+                if drawn && y + height > limit + 0.01 {
+                    break;
+                }
+                grid.draw_rows(pager, fonts, layout, 0..grid.rows.len(), y, marks);
+                y += height;
+                drawn = true;
+            }
+        }
+        at = Cursor {
+            piece: at.piece + 1,
+            line: 0,
+        };
+    }
+    pager.setup = saved;
+    (at, y - top)
 }
 
 /// Heights of a section's headers and footers, with fields estimated.
@@ -1004,9 +1107,9 @@ fn margin_heights(fonts: &Fonts, layout: &mut Layout, section: &Section) -> [Hei
         section_pages: 1,
     };
     let mut height = |blocks: &[Block]| {
-        measure_all(fonts, layout, section.page, &paragraphs(blocks), values)
+        measure_blocks(fonts, layout, section.page, blocks, values)
             .iter()
-            .map(Measured::height)
+            .map(Piece::height)
             .sum::<f32>()
     };
     [
@@ -1028,56 +1131,100 @@ fn pass(document: &Document, fonts: &Fonts, totals: Option<Totals>) -> (Layout, 
     for (index, section) in document.sections.iter().enumerate() {
         let heights = margin_heights(fonts, &mut layout, section);
         pager.start_section(index, section, heights);
-        let paragraphs = paragraphs(&section.blocks);
-        // Paragraphs are measured just ahead of placement, as far as a keep
-        // chain reaches, so only that stretch is held in memory.
-        let mut window: VecDeque<Measured> = VecDeque::new();
-        let mut measured = 0;
-        let mut in_chain = false;
-        for i in 0..paragraphs.len() {
-            // A chain taller than a page isn't kept, so looking past that is moot.
-            let page = pager.limit() - pager.top;
-            while measured <= i
-                || (measured < paragraphs.len()
-                    && window.back().is_some_and(|m| m.paragraph.style.keep_next)
-                    && window.iter().map(Measured::height).sum::<f32>() <= page)
-            {
-                if let Some(paragraph) = paragraphs.get(measured) {
-                    window.push_back(measure(
-                        fonts,
-                        &mut layout,
-                        section.page,
-                        paragraph,
-                        spacing(&paragraphs, measured),
-                        pager.values(),
-                    ));
+        let runs = runs(&section.blocks);
+        // A table is measured before the paragraphs ahead of it, so that a
+        // heading kept with the next paragraph stays with its first rows.
+        let mut next: Option<Grid> = None;
+        for (n, run) in runs.iter().enumerate() {
+            match run {
+                Run::Paragraphs(ps) => {
+                    next = match runs.get(n + 1) {
+                        Some(Run::Table(t)) => Some(Grid::measure(
+                            fonts,
+                            &mut layout,
+                            section.page,
+                            t,
+                            pager.values(),
+                        )),
+                        _ => None,
+                    };
+                    let follow = next.as_ref().map_or(0.0, Grid::first_rows);
+                    flow(&mut pager, fonts, &mut layout, section.page, ps, follow);
                 }
-                measured += 1;
-            }
-            let chain = window.make_contiguous();
-            let Some(m) = chain.first() else { break };
-            if m.paragraph.style.page_break_before && !pager.empty {
-                pager.new_page(false);
-            }
-            // Start a new page when what must stay together doesn't fit
-            // here but does on a fresh page (where space before is dropped).
-            // Only where a chain starts: an unkeepable chain fills pages as usual.
-            let kept = (!pager.empty && !in_chain).then(|| kept_height(chain));
-            if let Some(kept) = kept.flatten() {
-                let page = pager.limit() - pager.top;
-                if pager.y + kept > pager.limit() + 0.01 && kept - m.before <= page + 0.01 {
-                    pager.new_page(true);
+                Run::Table(t) => {
+                    let grid = next.take().unwrap_or_else(|| {
+                        Grid::measure(fonts, &mut layout, section.page, t, pager.values())
+                    });
+                    grid.place(&mut pager, fonts, &mut layout);
                 }
             }
-            if let Some((page, top)) = place_paragraph(&mut pager, fonts, &mut layout.text, m) {
-                mark(&mut layout, m.paragraph, page, top);
-            }
-            in_chain = m.paragraph.style.keep_next;
-            window.pop_front();
         }
     }
     layout.pages = pager.pages;
     (layout, pager.info)
+}
+
+/// Place a run of body paragraphs, page by page, with the keep rules.
+/// `follow` is the height that must stay with a last paragraph kept with
+/// the next: the first rows of a table after the run.
+fn flow(
+    pager: &mut Pager,
+    fonts: &Fonts,
+    layout: &mut Layout,
+    setup: PageSetup,
+    paragraphs: &[&Paragraph],
+    follow: f32,
+) {
+    // Paragraphs are measured just ahead of placement, as far as a keep
+    // chain reaches, so only that stretch is held in memory.
+    let mut window: VecDeque<Measured> = VecDeque::new();
+    let mut measured = 0;
+    let mut in_chain = false;
+    for i in 0..paragraphs.len() {
+        // A chain taller than a page isn't kept, so looking past that is moot.
+        let page = pager.limit() - pager.top;
+        while measured <= i
+            || (measured < paragraphs.len()
+                && window.back().is_some_and(|m| m.paragraph.style.keep_next)
+                && window.iter().map(Measured::height).sum::<f32>() <= page)
+        {
+            if let Some(paragraph) = paragraphs.get(measured) {
+                window.push_back(measure(
+                    fonts,
+                    layout,
+                    setup,
+                    paragraph,
+                    spacing(paragraphs, measured),
+                    pager.values(),
+                ));
+            }
+            measured += 1;
+        }
+        let chain = window.make_contiguous();
+        let Some(m) = chain.first() else { break };
+        if m.paragraph.style.page_break_before && !pager.empty {
+            pager.new_page(false);
+        }
+        // Start a new page when what must stay together doesn't fit
+        // here but does on a fresh page (where space before is dropped).
+        // Only where a chain starts: an unkeepable chain fills pages as usual.
+        let kept = (!pager.empty && !in_chain).then(|| kept_height(chain));
+        if let Some(mut kept) = kept.flatten() {
+            // A chain kept through the end of the run keeps the table after it.
+            if measured >= paragraphs.len() && chain.iter().all(|m| m.paragraph.style.keep_next) {
+                kept += follow;
+            }
+            let page = pager.limit() - pager.top;
+            if pager.y + kept > pager.limit() + 0.01 && kept - m.before <= page + 0.01 {
+                pager.new_page(true);
+            }
+        }
+        if let Some((page, top)) = place_paragraph(pager, fonts, &mut layout.text, m) {
+            mark(layout, m.paragraph, page, top);
+        }
+        in_chain = m.paragraph.style.keep_next;
+        window.pop_front();
+    }
 }
 
 /// Draw a page's header and footer: the header from its distance below
@@ -1111,19 +1258,16 @@ fn draw_margins(
     // in `margin_heights`.
     let missing = layout.missing;
     for (margins, header) in [(&section.headers, true), (&section.footers, false)] {
-        let paragraphs = paragraphs(margins.for_page(info.first, info.number));
-        let values = pager.values();
-        let measured = measure_all(fonts, layout, setup, &paragraphs, values);
-        let height: f32 = measured.iter().map(Measured::height).sum();
-        pager.y = if header {
+        let blocks = margins.for_page(info.first, info.number);
+        let pieces = measure_blocks(fonts, layout, setup, blocks, pager.values());
+        let height: f32 = pieces.iter().map(Piece::height).sum();
+        let top = if header {
             setup.header
         } else {
             setup.height - setup.footer - height
         };
-        pager.empty = false;
-        for m in &measured {
-            place_paragraph(&mut pager, fonts, &mut layout.text, m);
-        }
+        let at = (Cursor::default(), top, f32::INFINITY);
+        draw_flow(&mut pager, fonts, layout, &pieces, setup, at, false);
     }
     layout.missing = missing;
     // A page break in a header would add pages: only the first is the page.

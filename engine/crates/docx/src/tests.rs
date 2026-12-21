@@ -9,8 +9,8 @@ use super::*;
 use crate::zip::tests::zip;
 use std::path::PathBuf;
 use typeset::model::{
-    Align, Block, Field, FieldKind, Inline, LineSpacing, Link, NumberFormat, Paragraph,
-    SectionStart, TabAlign,
+    collect_paragraphs, Align, Block, Border, Cell, Field, FieldKind, Inline, LineSpacing, Link,
+    Merge, NumberFormat, Paragraph, RowHeight, SectionStart, TabAlign, Table, VAlign,
 };
 
 const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006""#;
@@ -98,12 +98,11 @@ fn package(
 }
 
 fn paragraphs(document: &Document) -> Vec<&Paragraph> {
-    document
-        .sections
-        .iter()
-        .flat_map(|s| &s.blocks)
-        .map(|Block::Paragraph(p)| p)
-        .collect()
+    let mut out = Vec::new();
+    for section in &document.sections {
+        collect_paragraphs(&section.blocks, &mut out);
+    }
+    out
 }
 
 /// Text of a paragraph's runs, with `\t` and `\n` for tabs and breaks.
@@ -281,10 +280,7 @@ fn reports_what_it_leaves_out_or_substitutes() {
         report.substitutions,
         [("Aptos".to_string(), Family::LiberationSans)]
     );
-    assert_eq!(
-        (report.pictures, report.tables, report.footnotes),
-        (2, 1, 1)
-    );
+    assert_eq!((report.pictures, report.footnotes), (2, 1));
     assert_eq!(report.number_formats, 0);
 }
 
@@ -590,9 +586,11 @@ fn header(id: &str, text: &str) -> String {
 }
 
 fn margin_text(blocks: &[Block]) -> String {
-    blocks
-        .iter()
-        .map(|Block::Paragraph(p)| text(p))
+    let mut paragraphs = Vec::new();
+    collect_paragraphs(blocks, &mut paragraphs);
+    paragraphs
+        .into_iter()
+        .map(text)
         .collect::<Vec<_>>()
         .join("|")
 }
@@ -869,6 +867,281 @@ fn reads_hyperlinks_in_headers_through_their_own_relationships() {
             Link::Uri("https://example.org/".into())
         ]
     );
-    let Block::Paragraph(p) = &doc.sections[0].headers.default[0];
+    let Block::Paragraph(p) = &doc.sections[0].headers.default[0] else {
+        panic!("a paragraph");
+    };
     assert!(matches!(&p.inlines[0], Inline::Text(t, s) if t == "Home" && s.link == Some(1)));
+}
+
+/// The tables of the first section.
+fn tables(doc: &Document) -> Vec<&Table> {
+    doc.sections[0]
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::Table(t) => Some(t),
+            Block::Paragraph(_) => None,
+        })
+        .collect()
+}
+
+fn cell_text(cell: &Cell) -> String {
+    let mut paragraphs = Vec::new();
+    collect_paragraphs(&cell.blocks, &mut paragraphs);
+    paragraphs
+        .into_iter()
+        .map(text)
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+fn tc(props: &str, text: &str) -> String {
+    format!(r#"<w:tc><w:tcPr>{props}</w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"#)
+}
+
+const MODERN: &str = r#"<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>"#;
+
+#[test]
+fn reads_the_grid_merges_and_row_properties() {
+    let body = format!(
+        r#"<w:tbl><w:tblPr><w:tblInd w:w="360" w:type="dxa"/><w:tblCellMar><w:left w:w="72" w:type="dxa"/></w:tblCellMar></w:tblPr>
+        <w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="3000"/><w:gridCol w:w="1000"/></w:tblGrid>
+        <w:tr><w:trPr><w:tblHeader/><w:trHeight w:val="400"/></w:trPr>{}{}</w:tr>
+        <w:tr><w:trPr><w:cantSplit/><w:trHeight w:val="300" w:hRule="exact"/></w:trPr>{}{}{}</w:tr>
+        <w:tr><w:trPr><w:gridBefore w:val="1"/></w:trPr>{}{}</w:tr>
+        </w:tbl>"#,
+        tc(
+            r#"<w:gridSpan w:val="2"/><w:vAlign w:val="center"/>"#,
+            "Wide"
+        ),
+        tc(
+            r#"<w:vMerge w:val="restart"/><w:tcMar><w:top w:w="40" w:type="dxa"/></w:tcMar>"#,
+            "Tall"
+        ),
+        tc("", "A"),
+        tc("", "B"),
+        tc("<w:vMerge/>", "hidden"),
+        tc("", "C"),
+        tc(r#"<w:tcW w:w="1000" w:type="dxa"/>"#, "D"),
+    );
+    let (doc, _) = read(&package(&body, "", None, MODERN, &[])).unwrap();
+    let t = tables(&doc)[0];
+    assert_eq!(t.columns, [100.0, 150.0, 50.0]);
+    assert_eq!((t.indent, t.align), (18.0, Align::Left));
+    let [head, split, skipped] = &t.rows[..] else {
+        panic!("{:?}", t.rows)
+    };
+    assert_eq!(
+        (head.header, head.height, head.cant_split),
+        (true, RowHeight::AtLeast(20.0), false)
+    );
+    assert_eq!(
+        (split.cant_split, split.height),
+        (true, RowHeight::Exact(15.0))
+    );
+    assert_eq!(skipped.skip, 1);
+    let wide = &head.cells[0];
+    assert_eq!(
+        (wide.span, wide.valign, cell_text(wide).as_str()),
+        (2, VAlign::Center, "Wide")
+    );
+    // Table margins, with Word's default for the sides they leave out.
+    assert_eq!(
+        (wide.padding.left, wide.padding.right, wide.padding.top),
+        (3.6, 5.4, 0.0)
+    );
+    let tall = &head.cells[1];
+    assert_eq!((tall.merge, tall.padding.top), (Merge::Start, 2.0));
+    assert_eq!(split.cells[2].merge, Merge::Continue);
+    assert!(split.cells[2].blocks.is_empty());
+    assert_eq!(cell_text(&skipped.cells[0]), "C");
+}
+
+#[test]
+fn completes_a_missing_grid_and_places_legacy_tables() {
+    let body = format!(
+        r#"<w:tbl><w:tr>{}{}</w:tr></w:tbl><w:tbl><w:tblPr><w:jc w:val="center"/></w:tblPr><w:tr>{}</w:tr></w:tbl>"#,
+        tc(r#"<w:tcW w:w="1440" w:type="dxa"/>"#, "A"),
+        tc(r#"<w:tcW w:w="50" w:type="pct"/>"#, "B"),
+        tc("", "C"),
+    );
+    // No compatibility mode: a document from before Word 2013.
+    let (doc, _) = read(&docx(&body)).unwrap();
+    let t = tables(&doc);
+    assert_eq!(t[0].columns, [72.0, 72.0]);
+    // The cell text, not the border, lines up with the margin.
+    assert_eq!(t[0].indent, -5.4);
+    assert_eq!((t[1].indent, t[1].align), (0.0, Align::Center));
+}
+
+/// A table style like Word's "Grid Table 4": a grid, a bold shaded header
+/// row and banded rows.
+const GRID_STYLE: &str = r#"
+<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:tblPr><w:tblCellMar><w:left w:w="108" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>
+<w:style w:type="table" w:styleId="Grid"><w:basedOn w:val="TableNormal"/>
+  <w:pPr><w:spacing w:before="100" w:after="0"/><w:jc w:val="center"/></w:pPr>
+  <w:tblPr><w:tblStyleRowBandSize w:val="1"/><w:tblBorders>
+    <w:top w:val="single" w:sz="4" w:color="666666"/><w:left w:val="single" w:sz="4" w:color="666666"/>
+    <w:bottom w:val="single" w:sz="4" w:color="666666"/><w:right w:val="single" w:sz="4" w:color="666666"/>
+    <w:insideH w:val="single" w:sz="4" w:color="666666"/><w:insideV w:val="single" w:sz="4" w:color="666666"/>
+  </w:tblBorders></w:tblPr>
+  <w:tblStylePr w:type="firstRow"><w:rPr><w:b/><w:color w:val="FFFFFF"/></w:rPr><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="4472C4"/></w:tcPr></w:tblStylePr>
+  <w:tblStylePr w:type="band1Horz"><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="D9E2F3"/></w:tcPr></w:tblStylePr>
+  <w:tblStylePr w:type="lastRow"><w:tcPr><w:tcBorders><w:top w:val="double" w:sz="12" w:color="auto"/></w:tcBorders></w:tcPr></w:tblStylePr>
+</w:style>"#;
+
+#[test]
+fn applies_table_styles_with_their_conditional_parts() {
+    let row = |a: &str, b: &str| format!("<w:tr>{}{}</w:tr>", tc("", a), tc("", b));
+    let body = format!(
+        r#"<w:tbl><w:tblPr><w:tblStyle w:val="Grid"/><w:tblLook w:val="0420"/></w:tblPr>
+        <w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>{}{}{}
+        <w:tr>{}<w:tc><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>H</w:t></w:r></w:p></w:tc></w:tr>
+        </w:tbl>"#,
+        row("Name", "Value"),
+        row("a", "1"),
+        row("b", "2"),
+        tc(
+            r#"<w:tcBorders><w:left w:val="nil"/></w:tcBorders><w:shd w:val="clear" w:fill="FFFF00"/>"#,
+            "c"
+        ),
+    );
+    let (doc, _) = read(&package(&body, GRID_STYLE, None, MODERN, &[])).unwrap();
+    let t = tables(&doc)[0];
+    let shading: Vec<Option<[u8; 3]>> = t.rows.iter().map(|r| r.cells[1].shading).collect();
+    // The header row, then bands from the row after it; a cell's own
+    // shading wins over the style's.
+    assert_eq!(
+        shading,
+        [
+            Some([0x44, 0x72, 0xC4]),
+            Some([0xD9, 0xE2, 0xF3]),
+            None,
+            Some([0xD9, 0xE2, 0xF3])
+        ]
+    );
+    assert_eq!(t.rows[3].cells[0].shading, Some([0xFF, 0xFF, 0]));
+    let grid = Some(Border {
+        width: 0.5,
+        color: [0x66, 0x66, 0x66],
+    });
+    let first = &t.rows[0].cells[0];
+    assert_eq!(
+        (first.borders.top, first.borders.left, first.borders.bottom),
+        (grid, grid, grid)
+    );
+    assert_eq!(first.padding.left, 5.4);
+    // A cell's own borders over the table's: none on the left.
+    let own = &t.rows[3].cells[0];
+    assert_eq!((own.borders.left, own.borders.right), (None, grid));
+    // `tblLook` 0420 turns the first row on, the last row off.
+    assert_eq!(own.borders.top, grid);
+    // Header text: bold and white from the style.
+    let Block::Paragraph(p) = &first.blocks[0] else {
+        panic!("a paragraph")
+    };
+    let Inline::Text(_, style) = &p.inlines[0] else {
+        panic!("text")
+    };
+    assert!(style.face.bold && style.color == [0xFF, 0xFF, 0xFF]);
+    // Table style paragraph properties override Normal, but not another style.
+    assert_eq!((p.style.align, p.style.space_before), (Align::Center, 5.0));
+    let Block::Paragraph(h) = &t.rows[3].cells[1].blocks[0] else {
+        panic!("a paragraph")
+    };
+    assert_eq!((h.style.align, h.style.space_before), (Align::Center, 12.0));
+}
+
+#[test]
+fn ends_no_section_inside_a_table() {
+    let body = format!(
+        r#"<w:tbl><w:tr><w:tc><w:p><w:pPr>{A4}</w:pPr><w:r><w:t>In</w:t></w:r></w:p>
+        <w:tbl><w:tr>{}</w:tr></w:tbl></w:tc></w:tr></w:tbl><w:p/>"#,
+        tc("", "Nested")
+    );
+    let (doc, _) = read(&docx(&body)).unwrap();
+    assert_eq!(doc.sections.len(), 1);
+    let outer = tables(&doc)[0];
+    let cell = &outer.rows[0].cells[0];
+    assert_eq!(cell_text(cell), "In|Nested");
+    assert!(matches!(cell.blocks[1], Block::Table(_)));
+}
+
+#[test]
+fn lays_out_a_table_across_pages() {
+    let rows: String = (0..60)
+        .map(|i| {
+            format!(
+                "<w:tr>{}{}</w:tr>",
+                tc("", &format!("Item {i}")),
+                tc("", "Value")
+            )
+        })
+        .collect();
+    let body = format!(
+        r#"<w:tbl><w:tblPr><w:tblStyle w:val="Grid"/><w:tblLook w:val="04A0"/></w:tblPr>
+        <w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid>
+        <w:tr><w:trPr><w:tblHeader/></w:trPr>{}{}</w:tr>{rows}</w:tbl><w:p/>{A4}"#,
+        tc("", "Name"),
+        tc("", "Amount"),
+    );
+    let (_, out, report) = convert(&package(&body, GRID_STYLE, None, MODERN, &[]));
+    assert_eq!(out.pages, 2);
+    assert_eq!(report, Report::default());
+    tool("qpdf", &["--check"], &out.pdf);
+    if let Some(text) = tool("pdftotext", &[], &out.pdf) {
+        // The header row starts both pages.
+        assert_eq!(text.matches("Name").count(), 2, "{text}");
+        assert!(text.contains("Item 59"));
+    }
+}
+
+/// Tables as LibreOffice writes them (`tests/fixtures/generate.sh`, 11):
+/// merged cells, a shaded header row, a fixed-height row, a nested table
+/// and a long table under a repeated header. LibreOffice renders it in 3
+/// pages, breaking the long table after the same rows.
+#[test]
+fn lays_out_libreoffice_tables() {
+    let data = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../tests/fixtures/tables.docx"
+    ))
+    .unwrap();
+    let (_, out, report) = convert(&data);
+    assert_eq!((out.pages, out.missing_glyphs), (3, 0));
+    assert_eq!(report, Report::default());
+    tool("qpdf", &["--check"], &out.pdf);
+    let Some(text) = tool("pdftotext", &[], &out.pdf) else {
+        return;
+    };
+    let pages: Vec<&str> = text.split('\u{c}').collect();
+    // The long table's header row starts each page it continues on.
+    for (page, first) in [(1, "Item 21"), (2, "Item 57")] {
+        assert!(
+            pages[page].trim_start().starts_with("Item"),
+            "{}",
+            pages[page]
+        );
+        assert!(pages[page].contains(first) && pages[page].contains("Status"));
+    }
+    assert!(text.contains("Inner A") && text.contains("After the nested table"));
+}
+
+#[test]
+fn draws_automatic_text_white_on_dark_fills() {
+    let body = format!(
+        r#"<w:tbl><w:tr>{}{}{}</w:tr></w:tbl>"#,
+        tc(r#"<w:shd w:val="clear" w:fill="1F3864"/>"#, "dark"),
+        tc(r#"<w:shd w:val="clear" w:fill="D9E2F3"/>"#, "light"),
+        r#"<w:tc><w:tcPr><w:shd w:val="clear" w:fill="000000"/></w:tcPr><w:p><w:r><w:rPr><w:color w:val="FF0000"/></w:rPr><w:t>red</w:t></w:r></w:p></w:tc>"#,
+    );
+    let (doc, _) = read(&docx(&body)).unwrap();
+    let colors: Vec<[u8; 3]> = paragraphs(&doc)
+        .iter()
+        .map(|p| match &p.inlines[0] {
+            Inline::Text(_, style) => style.color,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(colors, [[0xFF; 3], [0; 3], [0xFF, 0, 0]]);
 }

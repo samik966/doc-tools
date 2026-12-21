@@ -4,15 +4,16 @@
 use crate::fonts::{family_for, font_name, FontTable, Theme};
 use crate::numbering::{Numbering, Suffix};
 use crate::styles::{twips, ParaProps, RunProps, Styles, TabKind};
+use crate::table::{cell_borders, layered, CellProps, RowProps, TableProps};
 use crate::xml::{Element, Ns};
 use crate::Report;
 use std::collections::HashMap;
 use std::rc::Rc;
 use typeset::font::{FaceId, Family};
 use typeset::model::{
-    Align, Block, Field, FieldKind, Inline, LineSpacing, Link, NumberFormat, PageNumbering,
-    PageSetup, Paragraph, ParagraphStyle, PerPage, RunStyle, Section, SectionStart, TabAlign,
-    TabStop,
+    Align, Block, Cell, Field, FieldKind, Inline, LineSpacing, Link, Merge, NumberFormat,
+    PageNumbering, PageSetup, Paragraph, ParagraphStyle, PerPage, Row, RunStyle, Section,
+    SectionStart, Sides, TabAlign, TabStop, Table, VAlign,
 };
 
 /// The largest first page number Word accepts.
@@ -31,6 +32,29 @@ pub struct Parts {
     pub hyperlinks: Hyperlinks,
     /// Even pages have their own headers and footers (`w:evenAndOddHeaders`).
     pub even_and_odd: bool,
+    /// Tables placed as before Word 2013: cell text, not the left border,
+    /// lines up with the indent.
+    pub legacy_tables: bool,
+}
+
+/// Word's default cell margins: 0.075 inch left and right.
+const CELL_MARGIN: f32 = 5.4;
+
+/// Rows of a table, or cells of a row, through the content controls and
+/// custom XML that may wrap them (§17.5).
+fn collect<'e>(parent: &'e Element, name: &str, out: &mut Vec<&'e Element>) {
+    for e in parent.elements() {
+        match (e.ns, e.name.as_str()) {
+            (Ns::W, n) if n == name => out.push(e),
+            (Ns::W, "customXml") => collect(e, name, out),
+            (Ns::W, "sdt") => {
+                if let Some(content) = e.child(Ns::W, "sdtContent") {
+                    collect(content, name, out);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// A complex field being read.
@@ -148,6 +172,11 @@ pub struct Walker<'a> {
     /// Hyperlink targets of the part being read.
     hyperlinks: &'a [(String, String)],
     next_hyperlink: usize,
+    /// Paragraph and run properties the table style gives the cell being
+    /// read, and its fill.
+    cell: (ParaProps, RunProps, Option<[u8; 3]>),
+    /// Tables the walker is inside.
+    depth: usize,
 }
 
 impl<'a> Walker<'a> {
@@ -179,6 +208,8 @@ impl<'a> Walker<'a> {
             read_margins: Vec::new(),
             hyperlinks: &parts.hyperlinks,
             next_hyperlink: 0,
+            cell: Default::default(),
+            depth: 0,
         }
     }
 
@@ -302,15 +333,15 @@ impl<'a> Walker<'a> {
                 (Ns::W, "p") => {
                     let paragraph = self.paragraph(e);
                     self.blocks.push(Block::Paragraph(paragraph));
-                    if let Some(sect) = e.child(Ns::W, "pPr").and_then(|p| p.child(Ns::W, "sectPr"))
-                    {
+                    // Sections end only in the body, never in a cell.
+                    let sect = e.child(Ns::W, "pPr").and_then(|p| p.child(Ns::W, "sectPr"));
+                    if let Some(sect) = sect.filter(|_| self.depth == 0) {
                         self.end_section(Some(sect));
                     }
                 }
                 (Ns::W, "tbl") => {
-                    // Until tables are laid out as grids, their cells read in order.
-                    self.report.tables += 1;
-                    self.cells(e);
+                    let table = self.table(e);
+                    self.blocks.push(Block::Table(table));
                 }
                 (Ns::W, "sdt") => {
                     if let Some(content) = e.child(Ns::W, "sdtContent") {
@@ -337,27 +368,146 @@ impl<'a> Walker<'a> {
         }
     }
 
-    /// The cells of a table or row, through the content controls and custom
-    /// XML that may wrap rows and cells (§17.5).
-    fn cells(&mut self, parent: &Element) {
-        for e in parent.elements() {
-            match (e.ns, e.name.as_str()) {
-                (Ns::W, "tr" | "customXml") => self.cells(e),
-                (Ns::W, "sdt") => {
-                    if let Some(content) = e.child(Ns::W, "sdtContent") {
-                        self.cells(content);
+    fn table(&mut self, tbl: &Element) -> Table {
+        let direct = tbl
+            .child(Ns::W, "tblPr")
+            .map(TableProps::parse)
+            .unwrap_or_default();
+        let style = self.styles.table(direct.style.as_deref());
+        let props = style.whole.table.overlay(&direct);
+        // Without `w:tblLook`, bands only (§17.4.56).
+        let look = props.look.unwrap_or(0);
+        let bands = (props.row_band.unwrap_or(1), props.column_band.unwrap_or(1));
+        let mut columns: Vec<f32> = tbl
+            .child(Ns::W, "tblGrid")
+            .map(|g| {
+                g.children_named(Ns::W, "gridCol")
+                    .map(|c| c.attr(Ns::W, "w").and_then(twips).unwrap_or(0.0).max(0.0))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut trs = Vec::new();
+        collect(tbl, "tr", &mut trs);
+        let rows: Vec<(RowProps, Vec<(&Element, CellProps)>)> = trs
+            .iter()
+            .map(|tr| {
+                let mut tcs = Vec::new();
+                collect(tr, "tc", &mut tcs);
+                let mut cells: Vec<(&Element, CellProps)> = Vec::with_capacity(tcs.len());
+                for tc in tcs {
+                    let mut props = tc
+                        .child(Ns::W, "tcPr")
+                        .map(CellProps::parse)
+                        .unwrap_or_default();
+                    props.span = props.span.max(1);
+                    match cells.last_mut() {
+                        // A legacy horizontal merge widens the cell it continues.
+                        Some((_, last)) if props.merged_left => last.span += props.span,
+                        _ => cells.push((tc, props)),
                     }
                 }
-                (Ns::W, "tc") => self.blocks_of(e),
-                _ => {}
+                (RowProps::parse(tr), cells)
+            })
+            .collect();
+        // Columns the grid lacks take a cell's preferred width, or an inch.
+        let needed = rows
+            .iter()
+            .map(|(row, cells)| row.skip + cells.iter().map(|(_, c)| c.span).sum::<usize>())
+            .max()
+            .unwrap_or(0);
+        while columns.len() < needed {
+            let at = columns.len();
+            let width = rows.iter().find_map(|(row, cells)| {
+                let mut column = row.skip;
+                cells.iter().find_map(|(_, c)| {
+                    let found = (column == at && c.span == 1).then_some(c.width).flatten();
+                    column += c.span;
+                    found
+                })
+            });
+            columns.push(width.filter(|w| *w > 0.0).unwrap_or(72.0));
+        }
+        let count = rows.len();
+        let mut out = Vec::with_capacity(count);
+        for (r, (row, cells)) in rows.into_iter().enumerate() {
+            let mut column = row.skip;
+            let mut row_cells = Vec::with_capacity(cells.len());
+            for (tc, own) in cells {
+                let format = style.cell(look, (r, count), (column, needed), bands);
+                let cell = format.cell.overlay(&own);
+                let span = own.span;
+                // Top, left, bottom, right.
+                let margins = layered(props.margins, cell.margins);
+                let margin = |side: usize, default: f32| {
+                    margins
+                        .get(side)
+                        .copied()
+                        .flatten()
+                        .unwrap_or(default)
+                        .max(0.0)
+                };
+                let shading = cell.shading.or(props.shading).flatten();
+                let blocks = if own.merge == Merge::Continue {
+                    Vec::new()
+                } else {
+                    let outer = (
+                        std::mem::take(&mut self.blocks),
+                        std::mem::replace(&mut self.cell, (format.para, format.run, shading)),
+                    );
+                    self.depth += 1;
+                    self.blocks_of(tc);
+                    self.depth -= 1;
+                    self.cell = outer.1;
+                    std::mem::replace(&mut self.blocks, outer.0)
+                };
+                row_cells.push(Cell {
+                    span,
+                    merge: own.merge,
+                    blocks,
+                    padding: Sides {
+                        top: margin(0, 0.0),
+                        right: margin(3, CELL_MARGIN),
+                        bottom: margin(2, 0.0),
+                        left: margin(1, CELL_MARGIN),
+                    },
+                    borders: cell_borders(
+                        &props.borders,
+                        &cell.borders,
+                        (r == 0, column == 0),
+                        (r + 1 == count, column + span >= needed),
+                    ),
+                    shading,
+                    valign: cell.valign.unwrap_or(VAlign::Top),
+                });
+                column += span;
             }
+            out.push(Row {
+                cells: row_cells,
+                skip: row.skip,
+                height: row.height,
+                header: row.header,
+                cant_split: row.cant_split,
+            });
+        }
+        let align = props.align.unwrap_or(Align::Left);
+        let mut indent = props.indent.unwrap_or(0.0);
+        // As LibreOffice does, nested tables stay where their indent puts them.
+        if self.parts.legacy_tables && align == Align::Left && self.depth == 0 {
+            let first = out.first().and_then(|r| r.cells.first());
+            indent -= first.map_or(CELL_MARGIN, |c| c.padding.left);
+        }
+        Table {
+            columns,
+            indent,
+            align,
+            rows: out,
         }
     }
 
     fn paragraph(&mut self, p: &Element) -> Paragraph {
         let ppr = p.child(Ns::W, "pPr");
         let direct = ppr.map(ParaProps::parse).unwrap_or_default();
-        let base = self.styles.paragraph(&direct);
+        let base = self.styles.paragraph(&direct, &self.cell.0);
         let list = base
             .num_id
             .clone()
@@ -368,23 +518,28 @@ impl<'a> Walker<'a> {
             .and_then(|(id, l)| self.numbering.level(id, *l))
             .cloned();
         let resolved = match &level {
-            Some(level) => self.styles.paragraph_in_list(&direct, &level.para),
+            Some(level) => self
+                .styles
+                .paragraph_in_list(&direct, &level.para, &self.cell.0),
             None => base,
         };
         let mark_direct = ppr
             .and_then(|p| p.child(Ns::W, "rPr"))
             .map(RunProps::parse)
             .unwrap_or_default();
-        let mark = self.styles.run(&direct, None, &mark_direct);
+        let mark = self.styles.run(&direct, None, &mark_direct, &self.cell.1);
         let mut inlines = Vec::new();
         if let (Some((id, l)), Some(level)) = (&list, &level) {
             if let Some(label) = self.numbering.next(id, *l) {
                 if level.unsupported {
                     self.report.number_formats += 1;
                 }
-                let mut props = self
-                    .styles
-                    .run(&direct, None, &mark_direct.overlay(&level.run));
+                let mut props = self.styles.run(
+                    &direct,
+                    None,
+                    &mark_direct.overlay(&level.run),
+                    &self.cell.1,
+                );
                 let font = font_name(props.font.as_ref(), self.theme).to_string();
                 let text = if is_symbol_font(&font) {
                     // Symbol-font bullets are drawn as their Unicode
@@ -472,7 +627,7 @@ impl<'a> Walker<'a> {
                             .and_then(|r| r.child(Ns::W, "rPr"))
                             .map(RunProps::parse)
                             .unwrap_or_default();
-                        let props = self.styles.run(para, None, &rpr);
+                        let props = self.styles.run(para, None, &rpr, &self.cell.1);
                         let live = self.fields.iter().all(|f| f.showing && !f.replaced);
                         if live && props.vanish != Some(true) {
                             out.push(Inline::Field(field, self.run_style(&props)));
@@ -513,7 +668,7 @@ impl<'a> Walker<'a> {
         let character = rpr
             .and_then(|p| p.child(Ns::W, "rStyle"))
             .and_then(Element::val);
-        let props = self.styles.run(para, character, &direct);
+        let props = self.styles.run(para, character, &direct, &self.cell.1);
         let hidden = props.vanish == Some(true);
         let mut style = self.run_style(&props);
         for e in r.elements().filter(|e| e.ns == Ns::W || e.ns == Ns::Mc) {
@@ -666,6 +821,16 @@ impl<'a> Walker<'a> {
 
     fn run_style(&mut self, props: &RunProps) -> RunStyle {
         let name = font_name(props.font.as_ref(), self.theme).to_string();
+        let background = props.highlight.flatten().or(props.shading.flatten());
+        // Automatic colour is white on a dark background (BT.601 luma).
+        let auto = match background.or(self.cell.2) {
+            Some([r, g, b])
+                if 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b) < 128_000 =>
+            {
+                [0xFF; 3]
+            }
+            _ => [0, 0, 0],
+        };
         RunStyle {
             face: FaceId {
                 family: self.family(&name),
@@ -673,11 +838,11 @@ impl<'a> Walker<'a> {
                 italic: props.italic == Some(true),
             },
             size: props.size.unwrap_or(10.0).clamp(1.0, 1638.0),
-            color: props.color.unwrap_or([0, 0, 0]),
+            color: props.color.flatten().unwrap_or(auto),
             underline: props.underline == Some(true),
             strike: props.strike == Some(true),
             baseline: props.baseline.unwrap_or(typeset::model::Baseline::Normal),
-            background: props.highlight.flatten().or(props.shading.flatten()),
+            background,
             char_spacing: props.spacing.unwrap_or(0.0),
             link: self.link,
         }

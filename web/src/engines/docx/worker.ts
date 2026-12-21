@@ -55,8 +55,6 @@ export interface ConvertReport {
   /** Characters no bundled font has, drawn as empty boxes. */
   missing: number;
   pictures: number;
-  /** Tables, shown as their cells' text in reading order. */
-  tables: number;
   equations: number;
   footnotes: number;
   /** List labels in a number format the engine lacks, written as decimal. */
@@ -76,7 +74,6 @@ function parseReport(text: string): ConvertReport {
     pages: 0,
     missing: 0,
     pictures: 0,
-    tables: 0,
     equations: 0,
     footnotes: 0,
     numberFormats: 0,

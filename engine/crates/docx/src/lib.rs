@@ -8,6 +8,7 @@ mod error;
 mod fonts;
 mod numbering;
 mod styles;
+mod table;
 mod xml;
 mod zip;
 
@@ -26,8 +27,6 @@ pub struct Report {
     /// Fonts without a metric-compatible replacement, and the family used.
     pub substitutions: Vec<(String, Family)>,
     pub pictures: usize,
-    /// Tables, shown as their cells' paragraphs in reading order.
-    pub tables: usize,
     pub equations: usize,
     pub footnotes: usize,
     /// List labels in a number format other than decimal, letters or roman
@@ -200,6 +199,16 @@ pub fn read(data: &[u8]) -> Result<(Document, Report), Error> {
         }
     }
     parts.even_and_odd = even_and_odd;
+    // Word 2013 (compatibility mode 15) moved tables to line up their borders.
+    parts.legacy_tables = settings
+        .as_ref()
+        .and_then(|s| s.child(Ns::W, "compat"))
+        .into_iter()
+        .flat_map(|c| c.children_named(Ns::W, "compatSetting"))
+        .find(|c| c.attr(Ns::W, "name") == Some("compatibilityMode"))
+        .and_then(|c| c.attr(Ns::W, "val"))
+        .and_then(styles::number)
+        .is_none_or(|mode| mode < 15.0);
     let title = package
         .related_xml("", "core-properties")?
         .and_then(|core| core.child(Ns::Dc, "title").map(Element::text))

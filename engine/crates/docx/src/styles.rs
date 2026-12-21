@@ -4,6 +4,7 @@
 //! (bold, italic, caps, …) set by both a paragraph and a character style
 //! cancel out (§17.7.3).
 
+use crate::table::{Format, Part, TableStyle};
 use crate::xml::{Element, Ns};
 use std::collections::HashMap;
 use typeset::model::{Align, Baseline, LineSpacing};
@@ -77,7 +78,7 @@ pub fn on_off(element: &Element) -> bool {
     !matches!(element.val(), Some("0" | "false" | "off"))
 }
 
-fn hex_color(value: &str) -> Option<[u8; 3]> {
+pub fn hex_color(value: &str) -> Option<[u8; 3]> {
     let v = u32::from_str_radix(value.get(..6)?, 16).ok()?;
     Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
 }
@@ -123,7 +124,8 @@ pub struct RunProps {
     pub strike: Option<bool>,
     pub vanish: Option<bool>,
     pub size: Option<f32>,
-    pub color: Option<[u8; 3]>,
+    /// `Some(None)` is automatic: black, or white on a dark background.
+    pub color: Option<Option<[u8; 3]>>,
     pub underline: Option<bool>,
     pub baseline: Option<Baseline>,
     pub highlight: Option<Option<[u8; 3]>>,
@@ -157,7 +159,7 @@ impl RunProps {
                 "strike" | "dstrike" => p.strike = Some(on_off(e)),
                 "vanish" => p.vanish = Some(on_off(e)),
                 "sz" => p.size = e.val().and_then(half_points),
-                "color" => p.color = e.val().map(|v| hex_color(v).unwrap_or([0, 0, 0])),
+                "color" => p.color = e.val().map(hex_color),
                 "u" => p.underline = Some(e.val() != Some("none")),
                 "vertAlign" => {
                     p.baseline = match e.val() {
@@ -413,6 +415,7 @@ enum Kind {
     Paragraph,
     Character,
     Numbering,
+    Table,
     Other,
 }
 
@@ -422,6 +425,8 @@ struct Style {
     based_on: Option<String>,
     para: ParaProps,
     run: RunProps,
+    /// A table style's formatting, its paragraph and run properties included.
+    table: Option<Box<TableStyle>>,
 }
 
 /// The styles part: defaults and named styles.
@@ -432,6 +437,7 @@ pub struct Styles {
     styles: HashMap<String, Style>,
     default_paragraph: Option<String>,
     default_character: Option<String>,
+    default_table: Option<String>,
 }
 
 impl Styles {
@@ -459,12 +465,14 @@ impl Styles {
                 Some("paragraph") => Kind::Paragraph,
                 Some("character") => Kind::Character,
                 Some("numbering") => Kind::Numbering,
+                Some("table") => Kind::Table,
                 _ => Kind::Other,
             };
             if matches!(style.attr(Ns::W, "default"), Some("1" | "true" | "on")) {
                 match kind {
                     Kind::Paragraph => styles.default_paragraph = Some(id.to_string()),
                     Kind::Character => styles.default_character = Some(id.to_string()),
+                    Kind::Table => styles.default_table = Some(id.to_string()),
                     Kind::Numbering | Kind::Other => {}
                 }
             }
@@ -484,6 +492,18 @@ impl Styles {
                         .child(Ns::W, "rPr")
                         .map(RunProps::parse)
                         .unwrap_or_default(),
+                    table: (kind == Kind::Table).then(|| {
+                        let parts = style
+                            .children_named(Ns::W, "tblStylePr")
+                            .filter_map(|e| {
+                                Some((Part::parse(e.attr(Ns::W, "type")?)?, Format::parse(e)))
+                            })
+                            .collect();
+                        Box::new(TableStyle {
+                            whole: Format::parse(style),
+                            parts,
+                        })
+                    }),
                 },
             );
         }
@@ -492,6 +512,17 @@ impl Styles {
 
     /// A style's properties with its `basedOn` ancestors underneath.
     fn chain(&self, id: Option<&str>, kind: Kind) -> (ParaProps, RunProps) {
+        let mut para = ParaProps::default();
+        let mut run = RunProps::default();
+        for style in self.lineage(id, kind) {
+            para = para.overlay(&style.para);
+            run = run.overlay(&style.run);
+        }
+        (para, run)
+    }
+
+    /// A style and its `basedOn` ancestors, the furthest first.
+    fn lineage(&self, id: Option<&str>, kind: Kind) -> Vec<&Style> {
         let mut ids = Vec::new();
         let mut next = id.map(str::to_string);
         while let Some(current) = next {
@@ -504,15 +535,24 @@ impl Styles {
             next = style.based_on.clone();
             ids.push(current);
         }
-        let mut para = ParaProps::default();
-        let mut run = RunProps::default();
-        for id in ids.iter().rev() {
-            if let Some(style) = self.styles.get(id) {
-                para = para.overlay(&style.para);
-                run = run.overlay(&style.run);
+        ids.iter()
+            .rev()
+            .filter_map(|id| self.styles.get(id))
+            .collect()
+    }
+
+    /// A table's style through its chain: the one it names, or the default.
+    pub fn table(&self, id: Option<&str>) -> TableStyle {
+        let id = id
+            .filter(|id| self.styles.get(*id).is_some_and(|s| s.kind == Kind::Table))
+            .or(self.default_table.as_deref());
+        let mut out = TableStyle::default();
+        for style in self.lineage(id, Kind::Table) {
+            if let Some(table) = &style.table {
+                out = out.overlay(table);
             }
         }
-        (para, run)
+        out
     }
 
     /// Numbering styles and the list each names, for `w:numStyleLink`.
@@ -533,16 +573,41 @@ impl Styles {
             .or(self.default_paragraph.as_deref())
     }
 
-    /// Paragraph properties of a paragraph with these direct properties.
-    pub fn paragraph(&self, direct: &ParaProps) -> ParaProps {
-        self.paragraph_in_list(direct, &ParaProps::default())
+    /// Paragraph properties of a paragraph with these direct properties,
+    /// in a table cell with `table` from its table style.
+    pub fn paragraph(&self, direct: &ParaProps, table: &ParaProps) -> ParaProps {
+        self.paragraph_in_list(direct, &ParaProps::default(), table)
+    }
+
+    /// The paragraph style's properties with a table style's: the table
+    /// style overrides only the document's default paragraph style, as in
+    /// Word.
+    fn with_table<T: Clone>(
+        &self,
+        id: Option<&str>,
+        style: T,
+        table: &T,
+        overlay: fn(&T, &T) -> T,
+    ) -> T {
+        if id.is_some() && id == self.default_paragraph.as_deref() {
+            overlay(&style, table)
+        } else {
+            overlay(table, &style)
+        }
     }
 
     /// As [`Styles::paragraph`], with a list level's properties: between
     /// the style and direct formatting when the paragraph itself names the
     /// list, below the style when the style does (§17.7.2).
-    pub fn paragraph_in_list(&self, direct: &ParaProps, level: &ParaProps) -> ParaProps {
-        let (style, _) = self.chain(self.paragraph_style(direct), Kind::Paragraph);
+    pub fn paragraph_in_list(
+        &self,
+        direct: &ParaProps,
+        level: &ParaProps,
+        table: &ParaProps,
+    ) -> ParaProps {
+        let id = self.paragraph_style(direct);
+        let (style, _) = self.chain(id, Kind::Paragraph);
+        let style = self.with_table(id, style, table, ParaProps::overlay);
         if direct.num_id.is_some() {
             self.para_defaults.overlay(&style).overlay(level)
         } else {
@@ -557,8 +622,11 @@ impl Styles {
         paragraph: &ParaProps,
         character_style: Option<&str>,
         direct: &RunProps,
+        table: &RunProps,
     ) -> RunProps {
-        let (_, para_run) = self.chain(self.paragraph_style(paragraph), Kind::Paragraph);
+        let id = self.paragraph_style(paragraph);
+        let (_, para_run) = self.chain(id, Kind::Paragraph);
+        let para_run = self.with_table(id, para_run, table, RunProps::overlay);
         let (_, char_run) = self.chain(
             character_style.or(self.default_character.as_deref()),
             Kind::Character,
@@ -605,15 +673,18 @@ mod tests {
     #[test]
     fn resolves_defaults_and_based_on_chains() {
         let s = styles(SHEET);
-        let normal = s.paragraph(&ParaProps::default());
+        let normal = s.paragraph(&ParaProps::default(), &ParaProps::default());
         assert_eq!(
             (normal.space_after, normal.line),
             (Some(8.0), Some(LineSpacing::Multiple(259.0 / 240.0)))
         );
-        let quote = s.paragraph(&ParaProps {
-            style: Some("Quote".into()),
-            ..ParaProps::default()
-        });
+        let quote = s.paragraph(
+            &ParaProps {
+                style: Some("Quote".into()),
+                ..ParaProps::default()
+            },
+            &ParaProps::default(),
+        );
         assert_eq!(
             (quote.align, quote.space_before, quote.space_after),
             (Some(Align::Center), Some(12.0), Some(0.0))
@@ -629,6 +700,7 @@ mod tests {
             },
             None,
             &RunProps::default(),
+            &RunProps::default(),
         );
         assert_eq!(
             (run.font, run.size, run.bold, run.color),
@@ -636,15 +708,18 @@ mod tests {
                 Some(FontRef::Major),
                 Some(16.0),
                 Some(true),
-                Some([0x2F, 0x54, 0x96])
+                Some(Some([0x2F, 0x54, 0x96]))
             )
         );
         // A style based on itself doesn't loop.
         assert_eq!(
-            s.paragraph(&ParaProps {
-                style: Some("Loop".into()),
-                ..ParaProps::default()
-            })
+            s.paragraph(
+                &ParaProps {
+                    style: Some("Loop".into()),
+                    ..ParaProps::default()
+                },
+                &ParaProps::default()
+            )
             .space_after,
             Some(8.0)
         );
@@ -658,12 +733,23 @@ mod tests {
             ..ParaProps::default()
         };
         assert_eq!(
-            s.run(&heading, Some("Strong"), &RunProps::default()).bold,
+            s.run(
+                &heading,
+                Some("Strong"),
+                &RunProps::default(),
+                &RunProps::default()
+            )
+            .bold,
             Some(false)
         );
         assert_eq!(
-            s.run(&ParaProps::default(), Some("Strong"), &RunProps::default())
-                .bold,
+            s.run(
+                &ParaProps::default(),
+                Some("Strong"),
+                &RunProps::default(),
+                &RunProps::default()
+            )
+            .bold,
             Some(true)
         );
         // Direct formatting is absolute.
@@ -671,7 +757,11 @@ mod tests {
             bold: Some(true),
             ..RunProps::default()
         };
-        assert_eq!(s.run(&heading, Some("Strong"), &direct).bold, Some(true));
+        assert_eq!(
+            s.run(&heading, Some("Strong"), &direct, &RunProps::default())
+                .bold,
+            Some(true)
+        );
     }
 
     #[test]
@@ -689,7 +779,7 @@ mod tests {
             (
                 Some(Baseline::Superscript),
                 Some(Some([0xFF, 0xFF, 0])),
-                Some([0, 0, 0]),
+                Some(None),
                 Some(-0.5)
             )
         );
