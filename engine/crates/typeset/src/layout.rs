@@ -7,9 +7,9 @@
 
 use crate::font::{FaceId, Font};
 use crate::model::{
-    Align, Baseline, Block, Document, Field, FieldKind, Inline, LineSpacing, NumberFormat,
-    PageSetup, Paragraph, ParagraphStyle, PerPage, RunStyle, Section, SectionStart, TabAlign,
-    TabStop, Table,
+    collect_paragraphs, Align, Baseline, Block, Document, Field, FieldKind, Inline, LineSpacing,
+    NumberFormat, PageSetup, Paragraph, ParagraphStyle, PerPage, RunStyle, Section, SectionStart,
+    TabAlign, TabStop, Table,
 };
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use table::Grid;
@@ -932,7 +932,7 @@ pub fn layout(document: &Document, fonts: &Fonts) -> Layout {
     // Page counts in the body are known only once it is laid out: once more.
     let mut body = Vec::new();
     for section in &document.sections {
-        crate::model::collect_paragraphs(&section.blocks, &mut body);
+        collect_paragraphs(&section.blocks, &mut body);
     }
     let counts = body.iter().any(|p| {
         p.inlines
@@ -972,20 +972,20 @@ fn totals(document: &Document, info: &[PageInfo]) -> Totals {
 }
 
 /// Consecutive paragraphs, or a table.
-enum Run<'a> {
+enum Stretch<'a> {
     Paragraphs(Vec<&'a Paragraph>),
     Table(&'a Table),
 }
 
-/// `blocks` as runs of paragraphs between tables: contextual spacing and
+/// `blocks` as stretches of paragraphs between tables: contextual spacing and
 /// keep chains work within a run.
-fn runs(blocks: &[Block]) -> Vec<Run<'_>> {
+fn stretches(blocks: &[Block]) -> Vec<Stretch<'_>> {
     let mut out = Vec::new();
     for block in blocks {
         match (block, out.last_mut()) {
-            (Block::Paragraph(p), Some(Run::Paragraphs(ps))) => ps.push(p),
-            (Block::Paragraph(p), _) => out.push(Run::Paragraphs(vec![p])),
-            (Block::Table(t), _) => out.push(Run::Table(t)),
+            (Block::Paragraph(p), Some(Stretch::Paragraphs(ps))) => ps.push(p),
+            (Block::Paragraph(p), _) => out.push(Stretch::Paragraphs(vec![p])),
+            (Block::Table(t), _) => out.push(Stretch::Table(t)),
         }
     }
     out
@@ -1004,6 +1004,15 @@ impl Piece<'_> {
             Piece::Table(grid) => grid.height(),
         }
     }
+
+    /// Height of what must fit for the piece to start: a paragraph's first
+    /// line with the space before it, a table's first rows.
+    fn first_line(&self) -> f32 {
+        match self {
+            Piece::Paragraph(m) => m.before + m.heights.first().map_or(0.0, |&(h, _)| h),
+            Piece::Table(grid) => grid.first_rows(),
+        }
+    }
 }
 
 /// Measure blocks laid out one after another in the text area of `setup`.
@@ -1015,15 +1024,15 @@ fn measure_blocks<'a>(
     values: FieldValues,
 ) -> Vec<Piece<'a>> {
     let mut pieces = Vec::new();
-    for run in runs(blocks) {
-        match run {
-            Run::Paragraphs(ps) => {
+    for stretch in stretches(blocks) {
+        match stretch {
+            Stretch::Paragraphs(ps) => {
                 for (i, p) in ps.iter().enumerate() {
                     let m = measure(fonts, layout, setup, p, spacing(&ps, i), values);
                     pieces.push(Piece::Paragraph(m));
                 }
             }
-            Run::Table(t) => {
+            Stretch::Table(t) => {
                 pieces.push(Piece::Table(Grid::measure(fonts, layout, setup, t, values)))
             }
         }
@@ -1043,7 +1052,6 @@ struct Cursor {
 /// that drawing moves on. Returns where it stopped and the height used.
 /// Page breaks inside are ignored. With `marks`, headings and anchors are
 /// recorded for the outline and links.
-#[allow(clippy::too_many_arguments)]
 fn draw_flow(
     pager: &mut Pager,
     fonts: &Fonts,
@@ -1084,7 +1092,7 @@ fn draw_flow(
                 if drawn && y + height > limit + 0.01 {
                     break;
                 }
-                grid.draw_rows(pager, fonts, layout, 0..grid.rows.len(), y, marks);
+                grid.draw(pager, fonts, layout, y, marks);
                 y += height;
                 drawn = true;
             }
@@ -1131,15 +1139,15 @@ fn pass(document: &Document, fonts: &Fonts, totals: Option<Totals>) -> (Layout, 
     for (index, section) in document.sections.iter().enumerate() {
         let heights = margin_heights(fonts, &mut layout, section);
         pager.start_section(index, section, heights);
-        let runs = runs(&section.blocks);
+        let stretches = stretches(&section.blocks);
         // A table is measured before the paragraphs ahead of it, so that a
         // heading kept with the next paragraph stays with its first rows.
         let mut next: Option<Grid> = None;
-        for (n, run) in runs.iter().enumerate() {
-            match run {
-                Run::Paragraphs(ps) => {
-                    next = match runs.get(n + 1) {
-                        Some(Run::Table(t)) => Some(Grid::measure(
+        for (n, stretch) in stretches.iter().enumerate() {
+            match stretch {
+                Stretch::Paragraphs(ps) => {
+                    next = match stretches.get(n + 1) {
+                        Some(Stretch::Table(t)) => Some(Grid::measure(
                             fonts,
                             &mut layout,
                             section.page,
@@ -1151,7 +1159,7 @@ fn pass(document: &Document, fonts: &Fonts, totals: Option<Totals>) -> (Layout, 
                     let follow = next.as_ref().map_or(0.0, Grid::first_rows);
                     flow(&mut pager, fonts, &mut layout, section.page, ps, follow);
                 }
-                Run::Table(t) => {
+                Stretch::Table(t) => {
                     let grid = next.take().unwrap_or_else(|| {
                         Grid::measure(fonts, &mut layout, section.page, t, pager.values())
                     });

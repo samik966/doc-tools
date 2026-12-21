@@ -4,7 +4,7 @@
 //! (bold, italic, caps, …) set by both a paragraph and a character style
 //! cancel out (§17.7.3).
 
-use crate::table::{Format, Part, TableStyle};
+use crate::table::TableStyle;
 use crate::xml::{Element, Ns};
 use std::collections::HashMap;
 use typeset::model::{Align, Baseline, LineSpacing};
@@ -492,18 +492,7 @@ impl Styles {
                         .child(Ns::W, "rPr")
                         .map(RunProps::parse)
                         .unwrap_or_default(),
-                    table: (kind == Kind::Table).then(|| {
-                        let parts = style
-                            .children_named(Ns::W, "tblStylePr")
-                            .filter_map(|e| {
-                                Some((Part::parse(e.attr(Ns::W, "type")?)?, Format::parse(e)))
-                            })
-                            .collect();
-                        Box::new(TableStyle {
-                            whole: Format::parse(style),
-                            parts,
-                        })
-                    }),
+                    table: (kind == Kind::Table).then(|| Box::new(TableStyle::parse(style))),
                 },
             );
         }

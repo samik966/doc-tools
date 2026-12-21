@@ -2,36 +2,36 @@
 //! rows split across pages and header rows repeated, as Word does.
 
 use super::{
-    draw_flow, measure_blocks, push_rect, Cursor, FieldValues, Fonts, Layout, Pager, Piece,
+    draw_flow, measure_blocks, push_rect, Cursor, FieldValues, Fonts, Layout, Pager, Piece, Rect,
 };
-use crate::layout::Rect;
-use crate::model::{Align, Border, Cell, Merge, PageSetup, RowHeight, Sides, Table, VAlign};
+use crate::model::{Align, Border, Cell, PageSetup, RowHeight, Sides, Table, VAlign};
 use std::ops::Range;
 
 /// A table measured for the width it is laid out in.
 pub(super) struct Grid<'a> {
-    pub(super) rows: Vec<GridRow>,
+    rows: Vec<GridRow>,
+    /// Cells in row order: those starting in row `r` are
+    /// `cells[starts[r]..starts[r + 1]]`.
     cells: Vec<GridCell<'a>>,
+    starts: Vec<usize>,
     /// Leading rows repeated at the top of each page the table continues on.
     header: usize,
 }
 
-pub(super) struct GridRow {
+struct GridRow {
     height: f32,
-    /// Neither split across pages nor stretched.
+    /// Moved to the next page rather than split, unless taller than a page.
     whole: bool,
+    /// Its height is fixed: content past it is cut off.
+    exact: bool,
 }
 
 /// A cell with its place in the grid and its measured content.
 struct GridCell<'a> {
     cell: &'a Cell,
-    /// First grid column and row, and rows covered (more than one in a
-    /// vertical merge).
-    column: usize,
+    /// First row and rows covered.
     row: usize,
     rows: usize,
-    /// The bottom border of the last cell of a vertical merge.
-    bottom: Option<Border>,
     x: f32,
     width: f32,
     /// Space around the content: the padding, and half of the top and
@@ -43,6 +43,11 @@ struct GridCell<'a> {
     /// Content height with the padding.
     height: f32,
 }
+
+/// Where boxes go in a page's rects: fills under everything drawn since
+/// the table started on the page, borders on top.
+#[derive(Clone, Copy)]
+struct Under(usize);
 
 impl<'a> Grid<'a> {
     /// Measure `table` in the text area of `setup`.
@@ -71,25 +76,13 @@ impl<'a> Grid<'a> {
         }
         let edge = |column: usize| edges.get(column).or(edges.last()).copied().unwrap_or(left);
 
-        let mut rows = Vec::with_capacity(table.rows.len());
-        let mut cells: Vec<GridCell> = Vec::new();
+        let count = table.rows.len();
+        let mut cells = Vec::new();
+        let mut starts = Vec::with_capacity(count + 1);
         for (r, row) in table.rows.iter().enumerate() {
-            let mut column = row.skip;
+            starts.push(cells.len());
             for cell in &row.cells {
-                let span = cell.span.max(1);
-                let (x0, x1) = (edge(column), edge(column + span));
-                if cell.merge == Merge::Continue {
-                    let above = cells
-                        .iter_mut()
-                        .rev()
-                        .find(|g| g.column == column && g.row + g.rows == r);
-                    if let Some(above) = above {
-                        above.rows += 1;
-                        above.bottom = cell.borders.bottom;
-                        column += span;
-                        continue;
-                    }
-                }
+                let (x0, x1) = (edge(cell.column), edge(cell.column + cell.span.max(1)));
                 let half = |b: Option<Border>| b.map_or(0.0, |b| b.width / 2.0);
                 let pad = Sides {
                     top: cell.padding.top + half(cell.borders.top),
@@ -107,10 +100,8 @@ impl<'a> Grid<'a> {
                 let height = pad.top + pieces.iter().map(Piece::height).sum::<f32>() + pad.bottom;
                 cells.push(GridCell {
                     cell,
-                    column,
                     row: r,
-                    rows: 1,
-                    bottom: cell.borders.bottom,
+                    rows: cell.rows.clamp(1, count - r),
                     x: x0,
                     width: x1 - x0,
                     pad,
@@ -118,20 +109,42 @@ impl<'a> Grid<'a> {
                     pieces,
                     height,
                 });
-                column += span;
             }
-            let tallest = cells
-                .iter()
-                .filter(|g| g.row == r && g.rows == 1)
-                .map(|g| g.height)
-                .fold(0.0, f32::max);
-            let (height, whole) = match row.height {
-                RowHeight::Auto => (tallest, row.cant_split),
-                RowHeight::AtLeast(h) => (tallest.max(h), row.cant_split),
-                RowHeight::Exact(h) => (h, true),
-            };
-            rows.push(GridRow { height, whole });
         }
+        starts.push(cells.len());
+        let mut rows: Vec<GridRow> = table
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(r, row)| {
+                let range =
+                    starts.get(r).copied().unwrap_or(0)..starts.get(r + 1).copied().unwrap_or(0);
+                let tallest = cells
+                    .get(range)
+                    .unwrap_or(&[])
+                    .iter()
+                    .filter(|g| g.rows == 1)
+                    .map(|g| g.height)
+                    .fold(0.0, f32::max);
+                match row.height {
+                    RowHeight::Auto => GridRow {
+                        height: tallest,
+                        whole: row.cant_split,
+                        exact: false,
+                    },
+                    RowHeight::AtLeast(h) => GridRow {
+                        height: tallest.max(h),
+                        whole: row.cant_split,
+                        exact: false,
+                    },
+                    RowHeight::Exact(h) => GridRow {
+                        height: h,
+                        whole: true,
+                        exact: true,
+                    },
+                }
+            })
+            .collect();
         // A merged cell taller than its rows stretches the last of them.
         for g in cells.iter().filter(|g| g.rows > 1) {
             let span = g.row..g.row + g.rows;
@@ -141,19 +154,16 @@ impl<'a> Grid<'a> {
                 .iter()
                 .map(|r| r.height)
                 .sum();
-            let exact = table
-                .rows
-                .get(span.end - 1)
-                .is_some_and(|r| matches!(r.height, RowHeight::Exact(_)));
-            if let Some(last) = rows.get_mut(span.end - 1).filter(|_| !exact) {
+            if let Some(last) = rows.get_mut(span.end - 1).filter(|r| !r.exact) {
                 last.height += (g.height - have).max(0.0);
             }
         }
         let header = table.rows.iter().take_while(|r| r.header).count();
         Grid {
-            header: if header < rows.len() { header } else { 0 },
+            header: if header < count { header } else { 0 },
             rows,
             cells,
+            starts,
         }
     }
 
@@ -161,8 +171,7 @@ impl<'a> Grid<'a> {
         self.rows.iter().map(|r| r.height).sum()
     }
 
-    /// Height of the rows that must start on the same page as the first:
-    /// the first row, or the rows a vertical merge in it spans.
+    /// Height of the rows that must start on the same page as the first.
     pub(super) fn first_rows(&self) -> f32 {
         self.rows_height(0..self.group_end(0))
     }
@@ -176,18 +185,41 @@ impl<'a> Grid<'a> {
             .sum()
     }
 
-    /// The end of the rows kept together with row `start`: vertical merges
-    /// that begin in them.
+    /// The cells that start in `rows`.
+    fn cells_in(&self, rows: Range<usize>) -> &[GridCell<'a>] {
+        let at = |r: usize| self.starts.get(r).copied().unwrap_or(0);
+        self.cells.get(at(rows.start)..at(rows.end)).unwrap_or(&[])
+    }
+
+    /// The end of the rows kept together with row `start`: the rows its
+    /// vertical merges span, and the header rows with the first row after
+    /// them, so that a header never ends a page alone.
     fn group_end(&self, start: usize) -> usize {
         let mut end = start + 1;
+        if start < self.header {
+            end = self.header + 1;
+        }
         let mut row = start;
-        while row < end {
-            for g in self.cells.iter().filter(|g| g.row == row) {
+        while row < end.min(self.rows.len()) {
+            for g in self.cells_in(row..row + 1) {
                 end = end.max(g.row + g.rows);
             }
             row += 1;
         }
         end.min(self.rows.len())
+    }
+
+    /// Draw the whole table from `top`, as content that doesn't break.
+    pub(super) fn draw(
+        &self,
+        pager: &mut Pager,
+        fonts: &Fonts,
+        layout: &mut Layout,
+        top: f32,
+        marks: bool,
+    ) {
+        let under = Under(rects_len(pager));
+        self.draw_rows(pager, fonts, layout, 0..self.rows.len(), top, marks, under);
     }
 
     /// Place the table in the body from the pager's position: rows that
@@ -196,26 +228,29 @@ impl<'a> Grid<'a> {
     pub(super) fn place(&self, pager: &mut Pager, fonts: &Fonts, layout: &mut Layout) {
         // Nothing but repeated header rows on the page yet.
         let mut fresh = pager.empty;
+        let mut under = Under(rects_len(pager));
         let mut start = 0;
         while start < self.rows.len() {
             let end = self.group_end(start);
             let height = self.rows_height(start..end);
             if pager.y + height > pager.limit() + 0.01 {
-                let row = self.rows.get(start).filter(|_| end == start + 1);
-                if let Some(row) = row.filter(|r| !r.whole) {
-                    if self.split_row(pager, fonts, layout, start, row, fresh) {
-                        start = end;
-                        fresh = false;
-                        continue;
-                    }
+                let splits = end == start + 1 && self.rows.get(start).is_some_and(|r| !r.whole);
+                // On a fresh page even a row kept whole, or the first row of
+                // a group, splits: no page would hold it.
+                if (splits || fresh)
+                    && self.split_row(pager, fonts, layout, start, fresh, &mut under)
+                {
+                    start += 1;
+                    fresh = false;
+                    continue;
                 }
                 if !fresh {
-                    self.continue_on_new_page(pager, fonts, layout, start);
+                    under = self.continue_on_new_page(pager, fonts, layout, start);
                     fresh = true;
                     continue;
                 }
             }
-            self.draw_rows(pager, fonts, layout, start..end, pager.y, true);
+            self.draw_rows(pager, fonts, layout, start..end, pager.y, true, under);
             pager.y += height;
             pager.empty = false;
             fresh = false;
@@ -224,89 +259,80 @@ impl<'a> Grid<'a> {
     }
 
     /// Start a new page and draw the header rows on it, unless the table
-    /// is still in them.
+    /// is still in them. Returns where the page's boxes go.
     fn continue_on_new_page(
         &self,
         pager: &mut Pager,
         fonts: &Fonts,
         layout: &mut Layout,
         next: usize,
-    ) {
+    ) -> Under {
         pager.new_page(true);
+        let under = Under(rects_len(pager));
         if next >= self.header {
             let rows = 0..self.header;
-            self.draw_rows(pager, fonts, layout, rows.clone(), pager.y, false);
+            self.draw_rows(pager, fonts, layout, rows.clone(), pager.y, false, under);
             pager.y += self.rows_height(rows);
         }
+        under
     }
 
     /// Split row `r` across pages, from the current position. Returns
     /// false, drawing nothing, when not even a line of it fits on a page
-    /// that already holds rows.
+    /// that already holds rows. Cells merged down from it end with it.
     fn split_row(
         &self,
         pager: &mut Pager,
         fonts: &Fonts,
         layout: &mut Layout,
         r: usize,
-        row: &GridRow,
         fresh: bool,
+        under: &mut Under,
     ) -> bool {
-        let cells: Vec<&GridCell> = self.cells.iter().filter(|g| g.row == r).collect();
+        let cells = self.cells_in(r..r + 1);
+        let min = self.rows.get(r).map_or(0.0, |row| row.height);
         let mut cursors = vec![Cursor::default(); cells.len()];
         let mut first = true;
         loop {
             let (top, limit) = (pager.y, pager.limit());
             if first && !fresh {
-                let room = cells.iter().all(|g| {
-                    let fits = first_line(g).is_some_and(|h| top + g.pad.top + h <= limit);
-                    fits || g.pieces.is_empty()
+                let room = cells.iter().all(|g| match g.pieces.first() {
+                    Some(piece) => top + g.pad.top + piece.first_line() <= limit,
+                    None => true,
                 });
                 if !room {
                     return false;
                 }
             }
-            // Boxes go under the content drawn next: highlights in cells.
-            let page = pager.pages.len().saturating_sub(1);
-            let under = pager.pages.get(page).map_or(0, |p| p.rects.len());
             let mut used: f32 = 0.0;
             let mut done = true;
             for (g, at) in cells.iter().zip(cursors.iter_mut()) {
-                let pad = g.pad;
-                let window = (*at, top + pad.top, limit - pad.bottom);
+                let window = (*at, top + g.pad.top, limit - g.pad.bottom);
                 let (next, height) =
                     draw_flow(pager, fonts, layout, &g.pieces, g.setup, window, true);
                 *at = next;
-                used = used.max(pad.top + height + pad.bottom);
+                used = used.max(g.pad.top + height + g.pad.bottom);
                 done &= next.piece >= g.pieces.len();
             }
-            let height = if done {
-                if first {
-                    used.max(row.height)
-                } else {
-                    used
-                }
-            } else {
-                limit - top
+            let height = match (done, first) {
+                (true, true) => used.max(min).min(limit - top),
+                (true, false) => used,
+                (false, _) => limit - top,
             };
-            if let Some(page) = pager.pages.get_mut(page) {
-                let mut boxes = Vec::new();
-                draw_boxes(&mut boxes, cells.iter().map(|g| (*g, top, height)));
-                let at = under.min(page.rects.len());
-                page.rects.splice(at..at, boxes);
-            }
+            draw_boxes(pager, *under, cells.iter().map(|g| (g, top, height)));
             pager.empty = false;
             if done {
                 pager.y = top + height;
                 return true;
             }
             first = false;
-            self.continue_on_new_page(pager, fonts, layout, r);
+            *under = self.continue_on_new_page(pager, fonts, layout, r);
         }
     }
 
     /// Draw `rows` whole, the first at `top`.
-    pub(super) fn draw_rows(
+    #[allow(clippy::too_many_arguments)]
+    fn draw_rows(
         &self,
         pager: &mut Pager,
         fonts: &Fonts,
@@ -314,8 +340,9 @@ impl<'a> Grid<'a> {
         rows: Range<usize>,
         top: f32,
         marks: bool,
+        under: Under,
     ) {
-        // The top of each row in the range.
+        // The top of each row in the range, and of the end of the last.
         let mut tops = Vec::with_capacity(rows.len() + 1);
         let mut y = top;
         for row in self.rows.get(rows.clone()).unwrap_or(&[]) {
@@ -324,9 +351,8 @@ impl<'a> Grid<'a> {
         }
         tops.push(y);
         let placed: Vec<(&GridCell, f32, f32)> = self
-            .cells
+            .cells_in(rows.clone())
             .iter()
-            .filter(|g| rows.contains(&g.row))
             .map(|g| {
                 let first = g.row - rows.start;
                 let last = (first + g.rows).min(tops.len() - 1);
@@ -334,41 +360,51 @@ impl<'a> Grid<'a> {
                 (g, y0, tops.get(last).copied().unwrap_or(y0) - y0)
             })
             .collect();
-        let page = pager.pages.len().saturating_sub(1);
-        if let Some(page) = pager.pages.get_mut(page) {
-            draw_boxes(&mut page.rects, placed.iter().copied());
-        }
+        draw_boxes(pager, under, placed.iter().copied());
         for (g, y0, height) in placed {
-            let pad = g.pad;
             let slack = (height - g.height).max(0.0);
             let offset = match g.cell.valign {
                 VAlign::Top => 0.0,
                 VAlign::Center => slack / 2.0,
                 VAlign::Bottom => slack,
             };
-            let window = (Cursor::default(), y0 + pad.top + offset, f32::INFINITY);
+            // Content past a row of fixed height is cut off, a line at a time.
+            let exact = self.rows.get(g.row + g.rows - 1).is_some_and(|r| r.exact);
+            let limit = if exact {
+                y0 + height - g.pad.bottom
+            } else {
+                f32::INFINITY
+            };
+            let window = (Cursor::default(), y0 + g.pad.top + offset, limit);
             draw_flow(pager, fonts, layout, &g.pieces, g.setup, window, marks);
         }
     }
 }
 
-/// Height of a cell's first line, space before included.
-fn first_line(g: &GridCell) -> Option<f32> {
-    match g.pieces.first()? {
-        Piece::Paragraph(m) => Some(m.before + m.heights.first().map_or(0.0, |&(h, _)| h)),
-        Piece::Table(grid) => Some(grid.first_rows()),
-    }
+/// How far back a border drawn twice along a shared edge is looked for:
+/// the rects of a row of 16 cells.
+const SHARED_EDGE_WINDOW: usize = 64;
+
+fn rects_len(pager: &Pager) -> usize {
+    pager.pages.last().map_or(0, |p| p.rects.len())
 }
 
-/// Draw cells' shading, then their borders, each as `(cell, top, height)`.
+/// Draw cells' fills under what the table drew on the page so far, so that
+/// a row's fill never covers the border of the row above, and their
+/// borders on top; each cell as `(cell, top, height)`.
 fn draw_boxes<'g, 'a: 'g>(
-    rects: &mut Vec<Rect>,
-    cells: impl Iterator<Item = (&'g GridCell<'a>, f32, f32)> + Clone,
+    pager: &mut Pager,
+    Under(under): Under,
+    cells: impl Iterator<Item = (&'g GridCell<'a>, f32, f32)>,
 ) {
-    for (g, y, height) in cells.clone() {
+    let Some(page) = pager.pages.last_mut() else {
+        return;
+    };
+    let mut fills = Vec::new();
+    for (g, y, height) in cells {
         if let Some(color) = g.cell.shading {
             push_rect(
-                rects,
+                &mut fills,
                 Rect {
                     x: g.x,
                     y,
@@ -378,48 +414,38 @@ fn draw_boxes<'g, 'a: 'g>(
                 },
             );
         }
-    }
-    for (g, y, height) in cells {
         let b = g.cell.borders;
         let (x0, x1, y1) = (g.x, g.x + g.width, y + height);
         // Lines centred on the edges; horizontal ones reach over the corners.
-        if let Some(t) = b.top {
-            line(
-                rects,
-                t,
-                x0 - t.width / 2.0,
-                y - t.width / 2.0,
-                g.width + t.width,
-                t.width,
-            );
-        }
-        if let Some(t) = g.bottom {
-            line(
-                rects,
-                t,
-                x0 - t.width / 2.0,
-                y1 - t.width / 2.0,
-                g.width + t.width,
-                t.width,
-            );
-        }
-        if let Some(t) = b.left {
-            line(rects, t, x0 - t.width / 2.0, y, t.width, height);
-        }
-        if let Some(t) = b.right {
-            line(rects, t, x1 - t.width / 2.0, y, t.width, height);
-        }
+        let mut line = |border: Option<Border>, x: f32, y: f32, horizontal: bool| {
+            if let Some(Border { width, color }) = border {
+                let (w, h) = if horizontal {
+                    (g.width + width, width)
+                } else {
+                    (width, height)
+                };
+                let rect = Rect {
+                    x: x - width / 2.0,
+                    y: y - if horizontal { width / 2.0 } else { 0.0 },
+                    width: w,
+                    height: h,
+                    color,
+                };
+                // Neighbours share an edge: the cell before, or the one above,
+                // drew it a few rects back.
+                let recent = page.rects.len().saturating_sub(SHARED_EDGE_WINDOW);
+                if !page.rects.get(recent..).is_some_and(|r| r.contains(&rect)) {
+                    page.rects.push(rect);
+                }
+            }
+        };
+        line(b.top, x0, y, true);
+        line(b.bottom, x0, y1, true);
+        line(b.left, x0, y, false);
+        line(b.right, x1, y, false);
     }
-}
-
-fn line(rects: &mut Vec<Rect>, border: Border, x: f32, y: f32, width: f32, height: f32) {
-    rects.push(Rect {
-        x,
-        y,
-        width,
-        height,
-        color: border.color,
-    });
+    let at = under.min(page.rects.len());
+    page.rects.splice(at..at, fills);
 }
 
 #[cfg(test)]
@@ -433,8 +459,7 @@ mod tests {
     use super::super::layout;
     use crate::layout::{Fonts, Layout};
     use crate::model::{
-        Align, Block, Border, Cell, Document, Merge, ParagraphStyle, Row, RowHeight, Sides, Table,
-        VAlign,
+        Align, Block, Border, Cell, Document, ParagraphStyle, Row, RowHeight, Sides, Table, VAlign,
     };
     use crate::test_util::{body, document, font, paragraph};
 
@@ -460,8 +485,9 @@ mod tests {
             color: [0, 0, 0],
         });
         Cell {
+            column: 0,
             span: 1,
-            merge: Merge::None,
+            rows: 1,
             blocks: vec![Block::Paragraph(paragraph(text, ParagraphStyle::default()))],
             padding: Sides {
                 top: 0.0,
@@ -480,10 +506,15 @@ mod tests {
         }
     }
 
-    fn row(cells: Vec<Cell>) -> Row {
+    /// A row of `cells` side by side from the first column.
+    fn row(mut cells: Vec<Cell>) -> Row {
+        let mut column = 0;
+        for cell in &mut cells {
+            cell.column = column;
+            column += cell.span;
+        }
         Row {
             cells,
-            skip: 0,
             height: RowHeight::Auto,
             header: false,
             cant_split: false,
@@ -538,9 +569,10 @@ mod tests {
         let t = table(&[100.0, 200.0], vec![row(vec![cell("A"), cell("B")])]);
         let laid = laid(vec![Block::Table(t)]);
         assert_eq!(starts(&laid, 0), vec![72.0 + PAD, 172.0 + PAD]);
-        // Four borders a cell, the top and bottom across the corners.
+        // Four borders a cell, the top and bottom across the corners; the
+        // edge the cells share is drawn once.
         let rects = &laid.pages[0].rects;
-        assert_eq!(rects.len(), 8);
+        assert_eq!(rects.len(), 7);
         let top = rects[0];
         assert_eq!(
             (top.x, top.y, top.width, top.height),
@@ -597,7 +629,7 @@ mod tests {
         let mut wide = cell(&"word ".repeat(20));
         wide.span = 2;
         let mut skipped = row(vec![cell("C")]);
-        skipped.skip = 1;
+        skipped.cells[0].column = 1;
         let t = table(&[100.0, 200.0], vec![row(vec![wide]), skipped]);
         let laid = laid(vec![Block::Table(t)]);
         let lines = lines(&laid, 0);
@@ -608,46 +640,116 @@ mod tests {
 
     #[test]
     fn merges_cells_down_rows() {
-        let mut start = cell(&LOREM.repeat(2));
-        start.merge = Merge::Start;
-        let mut cont = cell("ignored");
-        cont.merge = Merge::Continue;
+        let mut merged = cell(&LOREM.repeat(2));
+        merged.rows = 2;
+        let mut two = row(vec![cell("2")]);
+        two.cells[0].column = 1;
         let t = table(
             &[100.0, 200.0],
             vec![
-                row(vec![start, cell("1")]),
-                row(vec![cont, cell("2")]),
+                row(vec![merged, cell("1")]),
+                two,
                 row(vec![cell("x"), cell("3")]),
             ],
         );
         let laid = laid(vec![Block::Table(t)]);
         let page = &laid.pages[0];
-        let merged_lines = page.runs.iter().filter(|r| r.x < 172.0).count();
-        // The merged cell's text pushes the second row down to fit it; the
-        // third row starts below it.
-        let x = page
+        let merged_lines = page
             .runs
             .iter()
-            .find(|r| (r.x - 77.4).abs() < 0.01 && r.y > 72.0 + merged_lines as f32 * LINE - 1.0);
-        let three = page
+            .filter(|r| r.x < 172.0 && r.y < 160.0)
+            .count();
+        let right: Vec<f32> = page
             .runs
             .iter()
-            .find(|r| r.x > 172.0 && r.y > 72.0 + 2.0 * LINE)
-            .unwrap();
+            .filter(|r| r.x > 172.0)
+            .map(|r| r.y)
+            .collect();
         assert!(merged_lines > 4);
-        assert!(x.is_some());
+        // The first row stays one line tall; the last merged row grows to
+        // fit the merged text, and the third row starts below it.
+        assert!((right[1] - right[0] - ROW).abs() < 0.01, "{right:?}");
         assert!(
-            three.y > 72.0 + (merged_lines - 1) as f32 * LINE,
-            "{three:?}"
+            right[2] > BASELINE + (merged_lines - 1) as f32 * LINE,
+            "{right:?}"
         );
-        // No borders between the merged rows: the first column has one
-        // top and one bottom line for rows 1 and 2.
-        let tops = page
+        // No border between the merged rows: the first column has a top
+        // line, one under the merged rows (shared with row 3) and a bottom.
+        let lines = page
             .rects
             .iter()
             .filter(|r| r.x < 100.0 && r.height < 1.0)
             .count();
-        assert_eq!(tops, 4);
+        assert_eq!(lines, 3);
+    }
+
+    #[test]
+    fn cuts_off_content_past_an_exact_height() {
+        let mut fixed = row(vec![cell(&LOREM.repeat(3))]);
+        fixed.height = RowHeight::Exact(30.0);
+        let laid = laid(vec![Block::Table(table(
+            &[100.0],
+            vec![fixed, row(vec![cell("next")])],
+        ))]);
+        let page = &laid.pages[0];
+        // Two lines fit in 30 pt; the next row's text follows the row.
+        assert_eq!(page.runs.iter().filter(|r| r.y < 102.0).count(), 2);
+        assert!(page.runs.last().unwrap().y > 102.0);
+    }
+
+    #[test]
+    fn splits_what_no_page_holds_whole() {
+        let mut whole = row(vec![cell(&LOREM.repeat(90))]);
+        whole.cant_split = true;
+        let mut merged = cell(&LOREM.repeat(90));
+        merged.rows = 2;
+        let mut second = row(vec![cell("b")]);
+        second.cells[0].column = 1;
+        for rows in [vec![whole], vec![row(vec![merged, cell("a")]), second]] {
+            let laid = laid(vec![Block::Table(table(&[150.0, 150.0], rows))]);
+            assert!(laid.pages.len() >= 2);
+            for page in &laid.pages {
+                assert!(page.runs.iter().all(|r| r.y <= 720.0));
+            }
+        }
+    }
+
+    #[test]
+    fn keeps_header_rows_with_the_first_row() {
+        let filler = paragraph(&LOREM.repeat(44), ParagraphStyle::default());
+        let mut head = row(vec![cell("Head")]);
+        head.header = true;
+        let t = table(
+            &[200.0],
+            vec![
+                head,
+                row(vec![cell(&LOREM.repeat(4))]),
+                row(vec![cell("c")]),
+            ],
+        );
+        let laid = laid(vec![Block::Paragraph(filler), Block::Table(t)]);
+        // The header doesn't stay behind alone: page 1 holds no table.
+        assert!(laid.pages[0].rects.is_empty());
+        assert_eq!(laid.pages.len(), 2);
+    }
+
+    #[test]
+    fn paints_fills_under_the_borders_above() {
+        let mut lower = cell("B");
+        lower.shading = Some([0, 0, 255]);
+        lower.borders.top = None;
+        let laid = laid(vec![Block::Table(table(
+            &[100.0],
+            vec![row(vec![cell("A")]), row(vec![lower])],
+        ))]);
+        let rects = &laid.pages[0].rects;
+        let fill = rects.iter().position(|r| r.color == [0, 0, 255]).unwrap();
+        // The first row's bottom border reaches into the second row and is
+        // painted after its fill.
+        let border = rects
+            .iter()
+            .rposition(|r| r.color == [0, 0, 0] && (r.y - (71.75 + ROW)).abs() < 0.01);
+        assert!(border.is_some_and(|b| b > fill), "{rects:?}");
     }
 
     #[test]

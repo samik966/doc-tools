@@ -258,16 +258,16 @@ pub struct Table {
     pub columns: Vec<f32>,
     /// From the left edge of the text area to the table's left edge.
     pub indent: f32,
-    /// Placement in the text area; `Left` uses `indent`.
+    /// Placement in the text area; `Left` uses `indent`, and `Justify`
+    /// counts as `Left`.
     pub align: Align,
     pub rows: Vec<Row>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
+    /// The cells that start in this row, left to right.
     pub cells: Vec<Cell>,
-    /// Grid columns left empty before the first cell.
-    pub skip: usize,
     pub height: RowHeight,
     /// Repeated at the top of each page the table continues on (leading
     /// rows only).
@@ -285,25 +285,17 @@ pub enum RowHeight {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cell {
-    /// Grid columns covered.
+    /// The first grid column covered, and how many columns and rows.
+    pub column: usize,
     pub span: usize,
-    pub merge: Merge,
+    pub rows: usize,
     pub blocks: Vec<Block>,
     /// Space between the cell's edges and its content.
     pub padding: Sides<f32>,
+    /// Borders on the cell's outer edges: the bottom one on its last row.
     pub borders: Sides<Option<Border>>,
     pub shading: Option<[u8; 3]>,
     pub valign: VAlign,
-}
-
-/// A cell's part in a vertical merge: it starts one, or continues the one
-/// above (its content is ignored).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Merge {
-    #[default]
-    None,
-    Start,
-    Continue,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

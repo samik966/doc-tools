@@ -10,7 +10,7 @@ use crate::zip::tests::zip;
 use std::path::PathBuf;
 use typeset::model::{
     collect_paragraphs, Align, Block, Border, Cell, Field, FieldKind, Inline, LineSpacing, Link,
-    Merge, NumberFormat, Paragraph, RowHeight, SectionStart, TabAlign, Table, VAlign,
+    NumberFormat, Paragraph, RowHeight, SectionStart, TabAlign, Table, VAlign,
 };
 
 const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006""#;
@@ -939,7 +939,7 @@ fn reads_the_grid_merges_and_row_properties() {
         (split.cant_split, split.height),
         (true, RowHeight::Exact(15.0))
     );
-    assert_eq!(skipped.skip, 1);
+    assert_eq!(skipped.cells[0].column, 1);
     let wide = &head.cells[0];
     assert_eq!(
         (wide.span, wide.valign, cell_text(wide).as_str()),
@@ -951,9 +951,10 @@ fn reads_the_grid_merges_and_row_properties() {
         (3.6, 5.4, 0.0)
     );
     let tall = &head.cells[1];
-    assert_eq!((tall.merge, tall.padding.top), (Merge::Start, 2.0));
-    assert_eq!(split.cells[2].merge, Merge::Continue);
-    assert!(split.cells[2].blocks.is_empty());
+    // The merged cell covers both rows; the cell continuing it is gone.
+    assert_eq!((tall.column, tall.rows, tall.padding.top), (2, 2, 2.0));
+    assert_eq!(split.cells.len(), 2);
+    assert_eq!(skipped.cells[1].column, 2);
     assert_eq!(cell_text(&skipped.cells[0]), "C");
 }
 
@@ -1144,4 +1145,68 @@ fn draws_automatic_text_white_on_dark_fills() {
         })
         .collect();
     assert_eq!(colors, [[0xFF; 3], [0; 3], [0xFF, 0, 0]]);
+}
+
+#[test]
+fn resolves_edges_and_style_parts_by_each_cells_place() {
+    let style = r#"
+<w:style w:type="table" w:styleId="Head"><w:tblPr><w:tblBorders>
+    <w:right w:val="single" w:sz="12" w:color="0000FF"/><w:insideV w:val="nil"/>
+  </w:tblBorders></w:tblPr>
+  <w:tblStylePr w:type="firstRow"><w:tcPr><w:tcBorders>
+    <w:left w:val="single" w:sz="8" w:color="00FF00"/><w:right w:val="single" w:sz="8" w:color="00FF00"/><w:insideV w:val="nil"/>
+  </w:tcBorders></w:tcPr></w:tblStylePr>
+  <w:tblStylePr w:type="lastCol"><w:tcPr><w:shd w:val="clear" w:fill="FF0000"/></w:tcPr></w:tblStylePr>
+</w:style>"#;
+    let body = format!(
+        r#"<w:tbl><w:tblPr><w:tblStyle w:val="Head"/><w:tblLook w:val="0120"/></w:tblPr>
+        <w:tblGrid><w:gridCol w:w="1000"/><w:gridCol w:w="1000"/><w:gridCol w:w="1000"/></w:tblGrid>
+        <w:tr>{}{}{}</w:tr>
+        <w:tr>{}{}</w:tr>
+        <w:tr>{}{}</w:tr>
+        <w:tr>{}<w:tc><w:tcPr><w:tcBorders><w:left w:val="single" w:sz="24" w:color="FF0000"/></w:tcBorders><w:shd w:val="pct25" w:color="auto" w:fill="auto"/></w:tcPr><w:p/></w:tc></w:tr>
+        </w:tbl>"#,
+        tc("", "a"),
+        tc("", "b"),
+        tc("", "c"),
+        tc("", "d"),
+        tc(r#"<w:gridSpan w:val="2"/>"#, "e"),
+        tc("", "f"),
+        tc("", "g"),
+        tc(
+            r#"<w:gridSpan w:val="2"/><w:tcBorders><w:right w:val="single" w:sz="4" w:color="000000"/></w:tcBorders>"#,
+            "h"
+        ),
+    );
+    let (doc, _) = read(&package(&body, style, None, MODERN, &[])).unwrap();
+    let t = tables(&doc)[0];
+    let green = Some(Border {
+        width: 1.0,
+        color: [0, 0xFF, 0],
+    });
+    let blue = Some(Border {
+        width: 1.5,
+        color: [0, 0, 0xFF],
+    });
+    // The header row's part borders frame the row, with none between its cells.
+    let head = &t.rows[0].cells;
+    assert_eq!((head[0].borders.left, head[0].borders.right), (green, None));
+    assert_eq!((head[1].borders.left, head[1].borders.right), (None, None));
+    assert_eq!(head[2].borders.right, green);
+    // A last cell spanning two columns is the last column, and has the
+    // table's right edge; so does the last cell of a row that ends early.
+    let e = &t.rows[1].cells[1];
+    assert_eq!((e.shading, e.borders.right), (Some([0xFF, 0, 0]), blue));
+    assert_eq!(t.rows[2].cells[1].borders.right, blue);
+    // A shared edge is drawn once, with the stronger border on both sides.
+    let [h, i] = &t.rows[3].cells[..] else {
+        panic!()
+    };
+    let red = Some(Border {
+        width: 3.0,
+        color: [0xFF, 0, 0],
+    });
+    assert_eq!((h.borders.right, i.borders.left), (red, red));
+    // A 25% pattern shows as its tint.
+    assert_eq!(i.shading, Some([0xBF, 0xBF, 0xBF]));
 }
