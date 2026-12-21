@@ -50,12 +50,31 @@ impl Section {
         }
     }
 
-    /// The body's blocks, then the headers' and footers'.
-    pub fn all_blocks(&self) -> impl Iterator<Item = &Block> {
-        self.blocks
-            .iter()
-            .chain(self.headers.all().flat_map(|b| b.iter()))
-            .chain(self.footers.all().flat_map(|b| b.iter()))
+    /// Every paragraph: the body's, then the headers' and footers', with
+    /// those in table cells.
+    pub fn paragraphs(&self) -> Vec<&Paragraph> {
+        let mut out = Vec::new();
+        let parts = std::iter::once(&self.blocks[..])
+            .chain(self.headers.all().map(|b| &b[..]))
+            .chain(self.footers.all().map(|b| &b[..]));
+        for blocks in parts {
+            collect_paragraphs(blocks, &mut out);
+        }
+        out
+    }
+}
+
+/// The paragraphs of `blocks`, those in table cells included.
+pub fn collect_paragraphs<'a>(blocks: &'a [Block], out: &mut Vec<&'a Paragraph>) {
+    for block in blocks {
+        match block {
+            Block::Paragraph(p) => out.push(p),
+            Block::Table(t) => {
+                for cell in t.rows.iter().flat_map(|r| &r.cells) {
+                    collect_paragraphs(&cell.blocks, out);
+                }
+            }
+        }
     }
 }
 
@@ -229,6 +248,76 @@ impl Default for PageSetup {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {
     Paragraph(Paragraph),
+    Table(Table),
+}
+
+/// A table: rows of cells on a grid of columns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Table {
+    /// Width of each grid column.
+    pub columns: Vec<f32>,
+    /// From the left edge of the text area to the table's left edge.
+    pub indent: f32,
+    /// Placement in the text area; `Left` uses `indent`, and `Justify`
+    /// counts as `Left`.
+    pub align: Align,
+    pub rows: Vec<Row>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    /// The cells that start in this row, left to right.
+    pub cells: Vec<Cell>,
+    pub height: RowHeight,
+    /// Repeated at the top of each page the table continues on (leading
+    /// rows only).
+    pub header: bool,
+    /// Moved whole to the next page rather than split.
+    pub cant_split: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RowHeight {
+    Auto,
+    AtLeast(f32),
+    Exact(f32),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cell {
+    /// The first grid column covered, and how many columns and rows.
+    pub column: usize,
+    pub span: usize,
+    pub rows: usize,
+    pub blocks: Vec<Block>,
+    /// Space between the cell's edges and its content.
+    pub padding: Sides<f32>,
+    /// Borders on the cell's outer edges: the bottom one on its last row.
+    pub borders: Sides<Option<Border>>,
+    pub shading: Option<[u8; 3]>,
+    pub valign: VAlign,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VAlign {
+    Top,
+    Center,
+    Bottom,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Sides<T> {
+    pub top: T,
+    pub right: T,
+    pub bottom: T,
+    pub left: T,
+}
+
+/// A line along a cell edge, centred on it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Border {
+    pub width: f32,
+    pub color: [u8; 3],
 }
 
 /// A paragraph: inline content with paragraph formatting.

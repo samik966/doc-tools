@@ -15,7 +15,7 @@ pub use error::Error;
 pub use layout::{layout, Fonts, Layout};
 
 use font::FaceId;
-use model::{Block, Document, Inline};
+use model::{Document, Inline, Section};
 use std::collections::BTreeSet;
 
 /// The font files a document needs, as (face, extended) pairs: the
@@ -24,11 +24,7 @@ use std::collections::BTreeSet;
 pub fn fonts_needed(document: &Document) -> Vec<(FaceId, bool)> {
     let mut basic = BTreeSet::new();
     let mut extended = BTreeSet::new();
-    let paragraphs = document
-        .sections
-        .iter()
-        .flat_map(|s| s.all_blocks())
-        .map(|Block::Paragraph(p)| p);
+    let paragraphs = document.sections.iter().flat_map(Section::paragraphs);
     for paragraph in paragraphs {
         basic.insert(paragraph.mark.face);
         for inline in &paragraph.inlines {

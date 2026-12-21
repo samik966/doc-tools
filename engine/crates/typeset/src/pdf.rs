@@ -376,16 +376,24 @@ fn write_outline(
 /// A page's content stream: backgrounds and lines first, then the text.
 fn content(page: &Page, names: &BTreeMap<FaceId, (String, Ref)>) -> Vec<u8> {
     let mut content = Content::new();
-    for rect in &page.rects {
-        let (r, g, b) = rgb(rect.color);
-        content.set_fill_rgb(r, g, b);
+    // Rects of one colour in a row are filled together.
+    let mut rects = page.rects.iter().peekable();
+    let mut previous = None;
+    while let Some(rect) = rects.next() {
+        if previous != Some(rect.color) {
+            let (r, g, b) = rgb(rect.color);
+            content.set_fill_rgb(r, g, b);
+            previous = Some(rect.color);
+        }
         content.rect(
             rect.x,
             page.height - rect.y - rect.height,
             rect.width,
             rect.height,
         );
-        content.fill_nonzero();
+        if rects.peek().is_none_or(|next| next.color != rect.color) {
+            content.fill_nonzero();
+        }
     }
     if !page.runs.is_empty() {
         content.begin_text();
