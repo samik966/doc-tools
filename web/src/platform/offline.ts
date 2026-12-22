@@ -24,19 +24,32 @@ async function register(): Promise<void> {
   const base = import.meta.env.BASE_URL;
   const sw = navigator.serviceWorker;
   const registration = await sw.register(`${base}sw.js`, { scope: base });
+  if (!sw.controller) {
+    // First install: what the page loaded before the worker took it, such as
+    // the home picture or a tool opened at once, is stored too.
+    sw.addEventListener(
+      'controllerchange',
+      () => {
+        const loaded = performance.getEntriesByType('resource').map((entry) => entry.name);
+        sw.controller?.postMessage({ loaded });
+      },
+      { once: true },
+    );
+  }
   const offer = (worker: ServiceWorker | null) => {
     // With no controller this is the first install, not an update.
     if (!worker || !sw.controller) return;
     waiting = worker;
     for (const listener of listeners) listener();
   };
-  offer(registration.waiting);
-  registration.addEventListener('updatefound', () => {
-    const worker = registration.installing;
+  const watch = (worker: ServiceWorker | null) =>
     worker?.addEventListener('statechange', () => {
       if (worker.state === 'installed') offer(worker);
     });
-  });
+  offer(registration.waiting);
+  // The browser's own update check at navigation may be installing one already.
+  watch(registration.installing);
+  registration.addEventListener('updatefound', () => watch(registration.installing));
   // An open tab, or an installed app, may stay up for days: look for a release on return.
   let checked = Date.now();
   document.addEventListener('visibilitychange', () => {
@@ -46,6 +59,9 @@ async function register(): Promise<void> {
   });
 }
 
+/** Whether a service worker controls the page, storing what it fetches for offline use. */
+export const storesOffline = () => navigator.serviceWorker?.controller != null;
+
 /** Whether a new release is waiting. For `useSyncExternalStore`. */
 export const updateReady = () => waiting !== undefined;
 
@@ -54,9 +70,17 @@ export function onUpdateReady(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-/** Switch to the waiting release and reload. */
+/**
+ * Switch to the waiting release and reload. With several tabs open, another
+ * may have switched already: then the release is active and this tab only
+ * reloads.
+ */
 export function applyUpdate(): void {
   if (!waiting) return;
+  if (waiting.state === 'activating' || waiting.state === 'activated') {
+    location.reload();
+    return;
+  }
   navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), {
     once: true,
   });

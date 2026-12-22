@@ -55,7 +55,11 @@ export function offline(): Plugin {
         }
         for (const f of ['manifest.webmanifest', ...icons])
           hash.update(f).update(readFileSync(`${config.publicDir}/${f}`));
-        const build: Build = { version: hash.digest('hex').slice(0, 12), shell, assets };
+        const html = bundle['index.html'];
+        const page = createHash('sha256')
+          .update(html?.type === 'asset' ? html.source : '')
+          .digest('hex');
+        const build: Build = { version: hash.digest('hex').slice(0, 12), page, shell, assets };
         sw.code = `const BUILD=${JSON.stringify(build)};\n${sw.code}`;
       },
     },
