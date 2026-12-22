@@ -359,3 +359,50 @@ open(sys.argv[1], "w").write(f'''<?xml version="1.0" encoding="UTF-8"?>
 PY
 soffice --headless --convert-to 'docx:MS Word 2007 XML' --outdir "$tmp" "$tmp/pictures.fodt" >/dev/null
 cp "$tmp/pictures.docx" pictures.docx
+
+# 13. notes.docx: footnotes and endnotes as LibreOffice writes them: notes on
+#     several pages, one long enough to continue onto the next page, one in
+#     a table cell, and endnotes numbered i, ii.
+python3 - "$tmp/notes.fodt" <<'PY'
+import sys
+def note(text, cls="footnote"):
+    return (f'<text:note text:note-class="{cls}"><text:note-citation>0</text:note-citation>'
+            f'<text:note-body><text:p text:style-name="Note">{text}</text:p></text:note-body></text:note>')
+words = "Synthetic filler text about nothing in particular, long enough to wrap. " * 5
+paras = []
+for i in range(14):
+    n = note(f"A short note on paragraph {i + 1}.") if i % 3 == 0 else ""
+    paras.append(f'<text:p text:style-name="Body">{words}{n}</text:p>')
+long = " ".join([f"A long note, sentence {k}, that runs over many lines." for k in range(60)])
+paras.insert(9, f'<text:p text:style-name="Body">{words}{note(long)}</text:p>')
+table = ('<table:table table:name="T"><table:table-column table:number-columns-repeated="2"/>'
+         f'<table:table-row><table:table-cell office:value-type="string"><text:p>Cell with a note{note("A note in a table.")}</text:p></table:table-cell>'
+         '<table:table-cell office:value-type="string"><text:p>Plain cell</text:p></table:table-cell></table:table-row></table:table>')
+paras.insert(4, table)
+paras.append(f'<text:p text:style-name="Body">The end{note("First endnote.", "endnote")} of it{note("Second endnote.", "endnote")}.</text:p>')
+open(sys.argv[1], "w").write(f'''<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+ xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+ xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+ xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+ xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
+ xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+ office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">
+<office:font-face-decls><style:font-face style:name="Calibri" svg:font-family="Calibri"/></office:font-face-decls>
+<office:styles>
+ <style:default-style style:family="paragraph"><style:text-properties style:font-name="Calibri" fo:font-size="11pt"/></style:default-style>
+ <style:style style:name="Body" style:family="paragraph"><style:paragraph-properties fo:margin-bottom="0.2cm"/></style:style>
+ <style:style style:name="Note" style:family="paragraph"><style:text-properties fo:font-size="10pt"/></style:style>
+ <text:notes-configuration text:note-class="footnote" style:num-format="1" text:start-value="0" text:footnotes-position="page" text:start-numbering-at="document"/>
+ <text:notes-configuration text:note-class="endnote" style:num-format="i" text:start-value="0"/>
+</office:styles>
+<office:automatic-styles>
+ <style:page-layout style:name="A4"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm" fo:margin-top="2cm" fo:margin-bottom="2cm" fo:margin-left="2.5cm" fo:margin-right="2.5cm"/></style:page-layout>
+</office:automatic-styles>
+<office:master-styles><style:master-page style:name="Standard" style:page-layout-name="A4"/></office:master-styles>
+<office:body><office:text>
+{"".join(paras)}
+</office:text></office:body></office:document>''')
+PY
+soffice --headless --convert-to 'docx:MS Word 2007 XML' --outdir "$tmp" "$tmp/notes.fodt" >/dev/null
+cp "$tmp/notes.docx" notes.docx

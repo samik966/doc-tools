@@ -253,6 +253,7 @@ impl<'a> Grid<'a> {
             self.draw_rows(pager, fonts, layout, start..end, pager.y, true, under);
             pager.y += height;
             pager.empty = false;
+            pager.commit_notes(pager.y);
             fresh = false;
             start = end;
         }
@@ -321,6 +322,7 @@ impl<'a> Grid<'a> {
             };
             draw_boxes(pager, *under, cells.iter().map(|g| (g, top, height)));
             pager.empty = false;
+            pager.commit_notes(top + height);
             if done {
                 pager.y = top + height;
                 return true;

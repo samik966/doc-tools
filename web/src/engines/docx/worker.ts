@@ -58,6 +58,7 @@ export interface ConvertReport {
   /** Pictures left out: charts, shapes, or images no decoder reads (EMF, WMF). */
   pictures: number;
   equations: number;
+  /** Footnote and endnote references whose note the file lacks. */
   footnotes: number;
   /** List labels in a number format the engine lacks, written as decimal. */
   numberFormats: number;

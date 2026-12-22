@@ -3,6 +3,7 @@
 
 use crate::drawing::{self, Drawn, Place};
 use crate::fonts::{family_for, font_name, FontTable, Theme};
+use crate::notes::NoteNumbering;
 use crate::numbering::{Numbering, Suffix};
 use crate::styles::{twips, ParaProps, RunProps, Styles, TabKind};
 use crate::table::{self, CellStyle};
@@ -42,6 +43,21 @@ pub struct Parts {
     /// Tables placed as before Word 2013: cell text, not the left border,
     /// lines up with the indent.
     pub legacy_tables: bool,
+    /// The footnotes and endnotes parts, with their own relationships.
+    pub notes: [Option<(Element, Rels)>; 2],
+    /// How footnotes and endnotes are numbered.
+    pub note_numbering: [NoteNumbering; 2],
+}
+
+/// What the body holds, read into the model.
+pub struct Body {
+    pub sections: Vec<Section>,
+    pub links: Vec<Link>,
+    pub report: Report,
+    /// Image parts used, by picture image index.
+    pub images: Vec<String>,
+    pub footnotes: Vec<Vec<Block>>,
+    pub endnotes: Vec<Block>,
 }
 
 /// A complex field being read.
@@ -168,6 +184,12 @@ pub struct Walker<'a> {
     cell: CellStyle,
     /// Tables the walker is inside.
     depth: usize,
+    footnotes: Vec<Vec<Block>>,
+    endnotes: Vec<Block>,
+    /// Footnotes and endnotes numbered so far, in the section.
+    note_count: [u32; 2],
+    /// The mark of the note being read.
+    note_mark: Option<String>,
 }
 
 impl<'a> Walker<'a> {
@@ -201,14 +223,17 @@ impl<'a> Walker<'a> {
             next_hyperlink: 0,
             images: Vec::new(),
             wrapped: Vec::new(),
+            footnotes: Vec::new(),
+            endnotes: Vec::new(),
+            note_count: [0; 2],
+            note_mark: None,
             cell: Default::default(),
             depth: 0,
         }
     }
 
-    /// Walk the body; returns the sections, the links they use, what was
-    /// left out, and the image parts pictures use, by image index.
-    pub fn body(mut self, body: &Element) -> (Vec<Section>, Vec<Link>, Report, Vec<String>) {
+    /// Walk the body.
+    pub fn body(mut self, body: &Element) -> Body {
         self.blocks_of(body);
         // The body's own sectPr describes the last section. A section break
         // in the last paragraph leaves it empty: nothing to lay out.
@@ -216,7 +241,14 @@ impl<'a> Walker<'a> {
             let last = body.child(Ns::W, "sectPr");
             self.end_section(last);
         }
-        (self.sections, self.links, self.report, self.images)
+        Body {
+            sections: self.sections,
+            links: self.links,
+            report: self.report,
+            images: self.images,
+            footnotes: self.footnotes,
+            endnotes: self.endnotes,
+        }
     }
 
     fn end_section(&mut self, sect: Option<&Element>) {
@@ -225,6 +257,11 @@ impl<'a> Walker<'a> {
         section.headers = self.margins(sect, "headerReference", title_page, true);
         section.footers = self.margins(sect, "footerReference", title_page, false);
         self.sections.push(section);
+        for (count, numbering) in self.note_count.iter_mut().zip(self.parts.note_numbering) {
+            if numbering.each_section {
+                *count = 0;
+            }
+        }
     }
 
     /// A section's headers or footers: its own references, else those in effect.
@@ -282,21 +319,84 @@ impl<'a> Walker<'a> {
         let Some((_, root, rels)) = parts.margins.iter().find(|(i, ..)| i == id) else {
             return Rc::default();
         };
-        // The part is read on its own: nothing open in the body carries over.
-        let body = (
+        let blocks: Rc<[Block]> = self.part_blocks(root, rels).into();
+        self.read_margins.push((id.to_string(), blocks.clone()));
+        blocks
+    }
+
+    /// The blocks of `root`, in a part with relationships `rels`, read on
+    /// their own: nothing open where the walker is carries over.
+    fn part_blocks(&mut self, root: &Element, rels: &'a Rels) -> Vec<Block> {
+        let outer = (
             std::mem::take(&mut self.blocks),
             std::mem::take(&mut self.anchors),
             std::mem::take(&mut self.fields),
             self.link.take(),
             std::mem::replace(&mut self.rels, rels),
             std::mem::take(&mut self.next_hyperlink),
+            std::mem::take(&mut self.wrapped),
+            std::mem::take(&mut self.cell),
         );
         self.blocks_of(root);
-        let blocks: Rc<[Block]> = std::mem::replace(&mut self.blocks, body.0).into();
-        (self.anchors, self.fields, self.link) = (body.1, body.2, body.3);
-        (self.rels, self.next_hyperlink) = (body.4, body.5);
-        self.read_margins.push((id.to_string(), blocks.clone()));
+        let blocks = std::mem::replace(&mut self.blocks, outer.0);
+        (self.anchors, self.fields, self.link) = (outer.1, outer.2, outer.3);
+        (self.rels, self.next_hyperlink) = (outer.4, outer.5);
+        (self.wrapped, self.cell) = (outer.6, outer.7);
         blocks
+    }
+
+    /// A footnote or endnote reference in a run with `style`: the note is
+    /// read here, numbered in order. A footnote's mark refers to it; an
+    /// endnote's links to it at the end of the document.
+    fn note(&mut self, e: &Element, style: &RunStyle, out: &mut Vec<Inline>) {
+        let endnote = e.name == "endnoteReference";
+        let parts = self.parts;
+        let ([foot, end], [foot_numbering, end_numbering]) = (&parts.notes, parts.note_numbering);
+        let [foot_count, end_count] = &mut self.note_count;
+        let (part, numbering, count, tag) = if endnote {
+            (end, end_numbering, end_count, "endnote")
+        } else {
+            (foot, foot_numbering, foot_count, "footnote")
+        };
+        let found = part.as_ref().and_then(|(root, rels)| {
+            let id = e.attr(Ns::W, "id")?;
+            let note = root
+                .children_named(Ns::W, tag)
+                .find(|n| n.attr(Ns::W, "id") == Some(id))?;
+            Some((note, rels))
+        });
+        let Some((note, rels)) = found else {
+            self.report.footnotes += 1;
+            return;
+        };
+        // A custom mark is the run text that follows.
+        let custom = e
+            .attr(Ns::W, "customMarkFollows")
+            .is_some_and(|v| matches!(v, "1" | "true" | "on"));
+        let mark = if custom {
+            String::new()
+        } else {
+            *count += 1;
+            numbering.mark(*count)
+        };
+        let outer = self.note_mark.replace(mark.clone());
+        let mut blocks = self.part_blocks(note, rels);
+        self.note_mark = outer;
+        if !endnote {
+            out.push(Inline::Note(self.footnotes.len(), mark, style.clone()));
+            self.footnotes.push(blocks);
+            return;
+        }
+        let anchor = format!("_Endnote{}", self.endnotes.len());
+        if let Some(Block::Paragraph(first)) = blocks.first_mut() {
+            first.anchors.push(anchor.clone());
+            if !mark.is_empty() {
+                let mut style = style.clone();
+                style.link = Some(self.link_index(Link::Anchor(anchor)));
+                out.push(Inline::Text(mark, style));
+            }
+        }
+        self.endnotes.extend(blocks);
     }
 
     /// The external target of relationship `id` of the part being read,
@@ -571,8 +671,13 @@ impl<'a> Walker<'a> {
                 continue; // field instructions, or a result shown live instead
             }
             match e.name.as_str() {
-                "footnoteReference" | "endnoteReference" => self.report.footnotes += 1,
                 _ if hidden => {}
+                "footnoteReference" | "endnoteReference" => self.note(e, &style, out),
+                "footnoteRef" | "endnoteRef" => {
+                    if let Some(mark) = self.note_mark.clone() {
+                        out.push(Inline::Text(mark, style.clone()));
+                    }
+                }
                 "drawing" | "pict" | "object" => self.drawn(drawing::read(e), &style, out),
                 "AlternateContent" => self.alternate_drawn(e, &style, out),
                 "t" => self.text(&e.text(), &props, &style, out),

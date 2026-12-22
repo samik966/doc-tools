@@ -44,6 +44,17 @@ test('draws pictures, decoding a PNG with transparency in the browser', async ({
   expect(pdf + inflated(pdf)).toContain('/SMask');
 });
 
+test('places footnotes and endnotes', async ({ page }) => {
+  await page.goto('./#/word-to-pdf');
+  await opened(page, 'Word to PDF');
+  await page.locator('input[type=file]').setInputFiles(fixture('notes.docx'));
+  await page.getByRole('button', { name: 'Convert to PDF' }).click();
+  const result = page.getByRole('region', { name: 'Result' });
+  // A long footnote continues onto the second page, the endnotes follow the text there.
+  await expect(result).toContainText('2 pages');
+  await expect(result).not.toContainText('left out');
+});
+
 /** The object streams' contents, inflated. */
 function inflated(pdf: string): string {
   const parts: string[] = [];

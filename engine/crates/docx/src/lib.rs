@@ -7,6 +7,7 @@ mod document;
 mod drawing;
 mod error;
 mod fonts;
+mod notes;
 mod numbering;
 mod styles;
 mod table;
@@ -29,6 +30,7 @@ pub struct Report {
     pub substitutions: Vec<(String, Family)>,
     pub pictures: usize,
     pub equations: usize,
+    /// Footnote and endnote references whose note the file lacks.
     pub footnotes: usize,
     /// List labels in a number format other than decimal, letters or roman
     /// numerals, written as decimal.
@@ -204,6 +206,25 @@ pub fn read(data: &[u8]) -> Result<(Document, Report), Error> {
             }
         }
     }
+    // Footnotes and endnotes; a damaged part leaves its notes out.
+    for (slot, kind) in parts.notes.iter_mut().zip(["footnotes", "endnotes"]) {
+        if let Some(rel) = rels.iter().find(|r| !r.external && r.kind == kind) {
+            if let Ok(Some(root)) = package.xml(&rel.target) {
+                *slot = Some((root, package.rels(&rel.target).unwrap_or_default()));
+            }
+        }
+    }
+    for (numbering, (endnote, pr)) in parts
+        .note_numbering
+        .iter_mut()
+        .zip([(false, "footnotePr"), (true, "endnotePr")])
+    {
+        let defaults = notes::NoteNumbering::new(endnote);
+        *numbering = match settings.as_ref().and_then(|s| s.child(Ns::W, pr)) {
+            Some(pr) => defaults.parse(pr),
+            None => defaults,
+        };
+    }
     parts.rels = rels_of(&rels);
     parts.even_and_odd = even_and_odd;
     // Word 2013 (compatibility mode 15) moved tables to line up their borders.
@@ -224,12 +245,12 @@ pub fn read(data: &[u8]) -> Result<(Document, Report), Error> {
     let numbering = part("numbering")?
         .map(|n| numbering::Numbering::parse(&n, styles.numbering_styles()))
         .unwrap_or_default();
-    let (sections, links, report, images) =
+    let body =
         document::Walker::new(&styles, &theme, &font_table, numbering, tab_stop, &parts).body(body);
     // A missing or damaged image part is left out where drawn; one that
     // inflates past the limits fails the document, as any part does.
-    let mut data = Vec::with_capacity(images.len());
-    for name in &images {
+    let mut data = Vec::with_capacity(body.images.len());
+    for name in &body.images {
         data.push(ImageData::Encoded(match package.archive.read(name) {
             Ok(part) => part.unwrap_or_default(),
             Err(Error::TooLarge) => return Err(Error::TooLarge),
@@ -239,12 +260,14 @@ pub fn read(data: &[u8]) -> Result<(Document, Report), Error> {
     let images = data;
     Ok((
         Document {
-            sections,
+            sections: body.sections,
             title,
-            links,
+            links: body.links,
             images,
+            footnotes: body.footnotes,
+            endnotes: body.endnotes,
         },
-        report,
+        body.report,
     ))
 }
 

@@ -95,6 +95,8 @@ pub fn document(paragraphs: Vec<Paragraph>) -> Document {
         title: None,
         links: Vec::new(),
         images: Vec::new(),
+        footnotes: Vec::new(),
+        endnotes: Vec::new(),
     }
 }
 

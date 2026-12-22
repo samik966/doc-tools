@@ -19,10 +19,14 @@ export function describeDifferences(report: ConvertReport): string[] {
       `${count(report.pictures, 'picture is', 'pictures are')} left out: charts, shapes and some image formats (EMF, WMF) aren't supported.`,
     );
   }
-  const left: string[] = [];
-  if (report.equations) left.push(count(report.equations, 'equation', 'equations'));
-  if (report.footnotes) left.push(count(report.footnotes, 'footnote', 'footnotes'));
-  if (left.length) notes.push(`Not included yet: ${joinList(left)}.`);
+  if (report.equations) {
+    notes.push(`Not included yet: ${count(report.equations, 'equation', 'equations')}.`);
+  }
+  if (report.footnotes) {
+    notes.push(
+      `${count(report.footnotes, 'note is', 'notes are')} left out: the file doesn't hold ${report.footnotes === 1 ? 'its' : 'their'} text.`,
+    );
+  }
   if (report.numberFormats) {
     notes.push(
       `${count(report.numberFormats, 'list number uses', 'list numbers use')} a numbering style that isn't supported and ${report.numberFormats === 1 ? 'shows' : 'show'} as 1, 2, 3.`,
@@ -34,9 +38,4 @@ export function describeDifferences(report: ConvertReport): string[] {
     );
   }
   return notes;
-}
-
-function joinList(items: string[]): string {
-  if (items.length < 2) return items.join('');
-  return `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
 }
