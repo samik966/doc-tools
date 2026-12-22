@@ -1,7 +1,7 @@
 //! WebAssembly surface of the PDF engine. Argument and error conversion only:
 //! all logic lives in `pdf-ops`.
 //!
-//! Error contract (parsed by `web/src/engines/pdf/client.ts`): the JS `Error`
+//! Error contract (parsed by `EngineError.from` in `web/src/platform/errors.ts`): the JS `Error`
 //! message is `"<code>: <message>"`, where `<code>` is `pdf_ops::Error::code()`.
 
 use pdf_ops::{Error, Files};

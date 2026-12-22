@@ -33,8 +33,9 @@ doc-tools/
 │  ├─ crates/<domain>/       pdf-ops: merge.rs, split.rs, … (one module per operation);
 │  │                         pdf-render: page rendering; typeset: fonts, line breaking,
 │  │                         pagination, PDF output; docx: reads Word documents into typeset;
-│  │                         pdf-image: JPEG and PNG embedding (Images to PDF, Word to PDF)
-│  └─ wasm/<engine>/         pdf, render, docx: one wasm module each, built separately
+│  │                         pdf-image: JPEG and PNG embedding (Images to PDF, Word to PDF);
+│  │                         pdf-docx: reads a PDF's text into a Word document
+│  └─ wasm/<engine>/         pdf, render, docx, pdf-docx: one wasm module each, built separately
 ├─ web/                      Vite + React app
 │  └─ src/
 │     ├─ app/                shell: App, ErrorBoundary, routes.ts, hooks/ (useRoute),

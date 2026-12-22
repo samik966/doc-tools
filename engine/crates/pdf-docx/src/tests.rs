@@ -1,0 +1,223 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use super::*;
+
+fn fixture(name: &str) -> Vec<u8> {
+    std::fs::read(format!(
+        "{}/../../../tests/fixtures/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
+}
+
+fn part(converted: &Converted, name: &str) -> String {
+    let (_, data) = converted.parts.iter().find(|p| p.0 == name).unwrap();
+    String::from_utf8(data.clone()).unwrap()
+}
+
+/// The paragraphs of `document.xml`: style and text.
+fn paragraphs(doc: &str) -> Vec<(String, String)> {
+    doc.split("<w:p>")
+        .skip(1)
+        .map(|p| {
+            let style = p
+                .split("<w:pStyle w:val=\"")
+                .nth(1)
+                .and_then(|s| s.split('"').next())
+                .unwrap_or("")
+                .to_string();
+            let text = p
+                .split("<w:t xml:space=\"preserve\">")
+                .skip(1)
+                .filter_map(|t| t.split('<').next())
+                .collect();
+            (style, text)
+        })
+        .collect()
+}
+
+#[test]
+fn converts_an_article() {
+    let c = convert(fixture("article.pdf")).unwrap();
+    assert_eq!(
+        c.report,
+        Report {
+            pages: 2,
+            ..Report::default()
+        }
+    );
+    let doc = part(&c, "word/document.xml");
+    let ps = paragraphs(&doc);
+    let headings: Vec<(&str, &str)> = ps
+        .iter()
+        .filter(|p| !p.0.is_empty())
+        .map(|p| (p.0.as_str(), p.1.as_str()))
+        .collect();
+    assert_eq!(
+        headings,
+        [
+            ("Heading1", "Converting a Document"),
+            ("Heading2", "Introduction"),
+            ("Heading2", "Two Columns"),
+            ("Heading3", "Second Page"),
+        ]
+    );
+    // Nine paragraphs: the two-column one is read down the left column and
+    // on into the right, not across.
+    assert_eq!(ps.len(), 9);
+    let body = |i: usize| ps[i].1.as_str();
+    assert!(
+        body(5).starts_with("Synthetic body text")
+            && body(5).ends_with("ends somewhere in the middle."),
+        "{}",
+        body(5)
+    );
+    assert_eq!(body(5).matches("Synthetic").count(), 4);
+    assert!(doc.contains(r#"<w:b/><w:bCs/></w:rPr><w:t xml:space="preserve">bold</w:t>"#));
+    assert!(doc.contains(r#"<w:i/><w:iCs/></w:rPr><w:t xml:space="preserve">italic </w:t>"#));
+    assert!(doc.contains(r#"<w:color w:val="C00000"/></w:rPr><w:t xml:space="preserve">red</w:t>"#));
+    // Second page, justified body, A4.
+    assert_eq!(doc.matches("<w:pageBreakBefore/>").count(), 1);
+    // Body paragraphs justified, the one across both columns included; the title centred.
+    assert_eq!(doc.matches(r#"<w:jc w:val="both"/>"#).count(), 5);
+    assert_eq!(doc.matches(r#"<w:jc w:val="center"/>"#).count(), 1);
+    assert!(!doc.contains(r#"<w:jc w:val="right"/>"#));
+    assert!(doc.contains(r#"<w:pgSz w:w="11906" w:h="16838"/>"#));
+    let styles = part(&c, "word/styles.xml");
+    assert!(
+        styles.contains(r#"w:ascii="Liberation Serif""#)
+            && styles.contains(r#"<w:sz w:val="22"/>"#)
+    );
+    assert!(styles.contains(r#"<w:outlineLvl w:val="0"/>"#));
+}
+
+#[test]
+fn reads_every_fixture() {
+    for name in [
+        "text-2p.pdf",
+        "inherited-3p.pdf",
+        "xref-stream.pdf",
+        "broken-xref.pdf",
+        "uncompressed.pdf",
+        "encrypted-owner.pdf",
+    ] {
+        let c = convert(fixture(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let ps = paragraphs(&part(&c, "word/document.xml"));
+        let text: String = ps.iter().map(|p| p.1.as_str()).collect();
+        assert!(c.report.pages >= 2, "{name}");
+        if name == "inherited-3p.pdf" {
+            // Shown a quarter turn round on a 300 × 200 page, read as its
+            // text stands.
+            assert_eq!(
+                (c.report.turned, text.as_str()),
+                (0, "Inherited page 1Inherited page 2Inherited page 3")
+            );
+            assert!(part(&c, "word/document.xml")
+                .contains(r#"<w:pgSz w:w="6000" w:h="4000" w:orient="landscape"/>"#));
+        } else {
+            assert!(
+                text.starts_with("Fixture page one") && text.contains("Ünïcödé"),
+                "{name}: {text}"
+            );
+        }
+    }
+    assert_eq!(
+        convert(fixture("encrypted-user.pdf")).err(),
+        Some(Error::PasswordRequired)
+    );
+    assert_eq!(
+        convert(b"not a pdf".to_vec()).err(),
+        Some(Error::InvalidPdf)
+    );
+}
+
+/// A PDF of objects `bodies` (numbered from 1, the catalog first), with a
+/// cross-reference table.
+fn pdf(bodies: &[String]) -> Vec<u8> {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, body) in bodies.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", bodies.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            bodies.len() + 1
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+fn stream(dict: &str, content: &str) -> String {
+    format!(
+        "<< {dict} /Length {} >>\nstream\n{content}\nendstream",
+        content.len()
+    )
+}
+
+#[test]
+fn stops_forms_drawn_over_and_over() {
+    // Forms 5 to 12 each draw the next ten times; the last shows text:
+    // 10⁸ strings from a file of a few kilobytes.
+    let mut bodies = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+         /Resources << /XObject << /X 5 0 R >> >> >>"
+            .to_string(),
+        stream("", "/X Do"),
+    ];
+    for n in 5..13 {
+        let content = if n == 12 {
+            "BT /F 12 Tf 72 700 Td (aaaa) Tj ET".to_string()
+        } else {
+            "/X Do ".repeat(10)
+        };
+        bodies.push(stream(
+            &format!(
+                "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /XObject << /X {} 0 R >> \
+                 /Font << /F 13 0 R >> >>",
+                n + 1
+            ),
+            &content,
+        ));
+    }
+    bodies.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string());
+    assert_eq!(convert(pdf(&bodies)).err(), Some(Error::TooLarge));
+}
+
+#[test]
+fn writes_separation_text_black_and_drops_text_off_the_page() {
+    let bodies = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /CropBox [0 0 300 792] \
+         /Contents 4 0 R /Resources << /Font << /F 5 0 R >> \
+         /ColorSpace << /CS0 [/Separation /Black /DeviceCMYK 6 0 R] >> >> >>"
+            .to_string(),
+        stream(
+            "",
+            "BT /F 12 Tf /CS0 cs 1 scn 72 700 Td (Shown) Tj 400 0 Td (Cut off) Tj ET",
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1 >>".to_string(),
+    ];
+    let c = convert(pdf(&bodies)).unwrap();
+    let doc = part(&c, "word/document.xml");
+    let ps = paragraphs(&doc);
+    assert_eq!(ps.len(), 1);
+    assert_eq!(ps[0].1, "Shown");
+    assert!(!doc.contains("w:color"), "{doc}");
+}

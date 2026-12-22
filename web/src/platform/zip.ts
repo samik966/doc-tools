@@ -1,8 +1,10 @@
 /**
  * Minimal ZIP writer (APPNOTE 6.3.x): entries are stored uncompressed, which
- * suits PDFs (already compressed) and keeps this tiny. Without ZIP64, an
- * archive holds at most 65,535 entries and 4 GiB.
+ * suits PDFs (already compressed) and keeps this tiny, or deflated by the
+ * browser for text such as a Word document's XML. Without ZIP64, an archive
+ * holds at most 65,535 entries and 4 GiB.
  */
+import { deflateRaw } from './deflate';
 import { EngineError } from './errors';
 
 export interface ZipEntry {
@@ -45,6 +47,8 @@ interface Member {
   name: string;
   size: number;
   crc: number;
+  /** Bytes in the archive, when deflated (method 8); stored otherwise. */
+  packed?: number;
 }
 
 /**
@@ -55,7 +59,7 @@ function layout(members: Member[], date: Date): { headers: Uint8Array[]; central
   const encoder = new TextEncoder();
   const [time, day] = dosDateTime(date);
   const files = members.map((m) => ({ ...m, nameBytes: encoder.encode(m.name) }));
-  const localSize = files.reduce((n, f) => n + 30 + f.nameBytes.length + f.size, 0);
+  const localSize = files.reduce((n, f) => n + 30 + f.nameBytes.length + (f.packed ?? f.size), 0);
   const centralSize = files.reduce((n, f) => n + 46 + f.nameBytes.length, 0);
   if (files.length > 0xffff) {
     throw new EngineError(
@@ -89,15 +93,15 @@ function layout(members: Member[], date: Date): { headers: Uint8Array[]; central
       },
     };
   };
-  // version needed 2.0, flag bit 11 = UTF-8 names, method 0 = stored
+  // version needed 2.0, flag bit 11 = UTF-8 names, method 0 = stored or 8 = deflated
   const common = (w: ReturnType<typeof writer>, f: (typeof files)[number]) => {
     w.u16(20);
     w.u16(0x0800);
-    w.u16(0);
+    w.u16(f.packed === undefined ? 0 : 8);
     w.u16(time);
     w.u16(day);
     w.u32(f.crc);
-    w.u32(f.size);
+    w.u32(f.packed ?? f.size);
     w.u32(f.size);
     w.u16(f.nameBytes.length);
     w.u16(0);
@@ -111,7 +115,7 @@ function layout(members: Member[], date: Date): { headers: Uint8Array[]; central
     common(w, f);
     w.bytes(f.nameBytes);
     offsets.push(offset);
-    offset += w.out.length + f.size;
+    offset += w.out.length + (f.packed ?? f.size);
     return w.out;
   });
   const w = writer(centralSize + 22);
@@ -137,22 +141,43 @@ function layout(members: Member[], date: Date): { headers: Uint8Array[]; central
   return { headers, central: w.out };
 }
 
-/** Build a ZIP archive in memory. Names are stored as UTF-8. */
-export function zip(entries: ZipEntry[], date = new Date()): Uint8Array {
-  const members = entries.map((e) => ({ name: e.name, size: e.data.length, crc: crc32(e.data) }));
+/** Members and their bytes in the archive, laid out in one buffer. */
+function write(members: Member[], data: Uint8Array[], date: Date): Uint8Array {
   const { headers, central } = layout(members, date);
-  const size = headers.reduce((n, h, i) => n + h.length + (entries[i]?.data.length ?? 0), 0);
+  const size = headers.reduce((n, h, i) => n + h.length + (data[i]?.length ?? 0), 0);
   const out = new Uint8Array(size + central.length);
   let pos = 0;
   headers.forEach((header, i) => {
     out.set(header, pos);
     pos += header.length;
-    const data = entries[i]?.data ?? new Uint8Array();
-    out.set(data, pos);
-    pos += data.length;
+    const bytes = data[i] ?? new Uint8Array();
+    out.set(bytes, pos);
+    pos += bytes.length;
   });
   out.set(central, pos);
   return out;
+}
+
+/** Build a ZIP archive in memory. Names are stored as UTF-8. */
+export function zip(entries: ZipEntry[], date = new Date()): Uint8Array {
+  const members = entries.map((e) => ({ name: e.name, size: e.data.length, crc: crc32(e.data) }));
+  return write(
+    members,
+    entries.map((e) => e.data),
+    date,
+  );
+}
+
+/** Build a ZIP archive in memory with every entry deflated. */
+export async function zipDeflated(entries: ZipEntry[], date = new Date()): Promise<Uint8Array> {
+  const packed = await Promise.all(entries.map((e) => deflateRaw(e.data)));
+  const members = entries.map((e, i) => ({
+    name: e.name,
+    size: e.data.length,
+    crc: crc32(e.data),
+    packed: packed[i]?.length ?? 0,
+  }));
+  return write(members, packed, date);
 }
 
 /**

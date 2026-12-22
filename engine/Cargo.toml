@@ -29,6 +29,7 @@ pdf-ops = { path = "crates/pdf-ops" }
 pdf-render = { path = "crates/pdf-render" }
 typeset = { path = "crates/typeset" }
 docx = { path = "crates/docx" }
+pdf-docx = { path = "crates/pdf-docx" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { crc32, zip, zipBlobs } from './zip';
+import { crc32, zip, zipBlobs, zipDeflated } from './zip';
 
 const text = (s: string) => new TextEncoder().encode(s);
 
@@ -57,5 +57,23 @@ describe('zip', () => {
     );
     expect(blob.type).toBe('application/zip');
     expect(new Uint8Array(await blob.arrayBuffer())).toEqual(zip(entries, date));
+  });
+
+  it('deflates entries, keeping the original size and checksum', async () => {
+    const data = text('abc'.repeat(100));
+    const archive = await zipDeflated([{ name: 'a.xml', data }]);
+    const view = new DataView(archive.buffer);
+    expect(view.getUint16(8, true)).toBe(8);
+    expect(view.getUint32(14, true)).toBe(crc32(data));
+    const packed = view.getUint32(18, true);
+    expect(packed).toBeLessThan(300);
+    expect(view.getUint32(22, true)).toBe(300);
+    const body = archive.subarray(35, 35 + packed);
+    const back = new Blob([body as Uint8Array<ArrayBuffer>])
+      .stream()
+      .pipeThrough(new DecompressionStream('deflate-raw'));
+    expect(new Uint8Array(await new Response(back).arrayBuffer())).toEqual(data);
+    // The central directory starts right after the data.
+    expect(view.getUint32(archive.length - 22 + 16, true)).toBe(35 + packed);
   });
 });

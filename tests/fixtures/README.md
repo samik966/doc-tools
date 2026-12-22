@@ -12,6 +12,7 @@ Regenerate them all with `./generate.sh` (needs python3, qpdf, LibreOffice).
 | `encrypted-owner.pdf` | AES-256, owner password only (opens without a password) |
 | `encrypted-user.pdf` | AES-256, user password `user-secret` (must be rejected with a clear error) |
 | `encrypted-legacy.pdf` | AES-128 (revision 4), user password `5µm`, stored in PDFDocEncoding |
+| `article.pdf` | PDF written by LibreOffice: a centred title, headings at three sizes, justified paragraphs with bold, italic and red words, a two-column section whose paragraph runs on from the first column into the second, and a page break; A4, 2 pages |
 | `report.docx` | Word document written by LibreOffice: headings, Calibri/Cambria, justified text, a page break, A4; 4 pages |
 | `lists.docx` | Word document written by LibreOffice: a contents page with dot leaders on right tabs, nested numbered and bulleted lists, headings kept with the next paragraph, soft hyphens; 5 pages |
 | `headers.docx` | Word document written by LibreOffice: title-page, even and odd headers, `PAGE of NUMPAGES` footers, contents entries linking to bookmarks, web and mail links, an odd-page appendix numbered in roman; 5 pages |

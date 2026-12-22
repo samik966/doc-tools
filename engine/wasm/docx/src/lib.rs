@@ -1,7 +1,7 @@
 //! WebAssembly surface of the Word engine. Argument and error conversion
 //! only: all logic lives in `docx` and `typeset`.
 //!
-//! Error contract (parsed by `web/src/engines/docx/client.ts`): the JS
+//! Error contract (parsed by `EngineError.from` in `web/src/platform/errors.ts`): the JS
 //! `Error` message is `"<code>: <message>"`, where `<code>` is `docx::Error::code()`.
 
 use docx::Error;

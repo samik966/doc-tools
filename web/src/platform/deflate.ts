@@ -1,6 +1,11 @@
 /** zlib (RFC 1950) compression, as PDF's FlateDecode expects. */
-export async function deflate(data: Uint8Array): Promise<Uint8Array> {
-  const { readable, writable } = new CompressionStream('deflate');
+export const deflate = (data: Uint8Array) => compress(data, 'deflate');
+
+/** Raw DEFLATE (RFC 1951), as ZIP stores it. */
+export const deflateRaw = (data: Uint8Array) => compress(data, 'deflate-raw');
+
+async function compress(data: Uint8Array, format: CompressionFormat): Promise<Uint8Array> {
+  const { readable, writable } = new CompressionStream(format);
   const writer = writable.getWriter();
   // Written while the output is read, so backpressure can't stall it.
   const written = writer.write(data as Uint8Array<ArrayBuffer>).then(() => writer.close());

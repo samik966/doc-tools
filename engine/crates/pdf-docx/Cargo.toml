@@ -1,0 +1,13 @@
+[package]
+name = "pdf-docx"
+version = "0.1.0"
+description = "Reads the text of a PDF into paragraphs and writes it as a Word document. Pure Rust: no wasm, no I/O."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+hayro-syntax.workspace = true
+
+[lints]
+workspace = true
