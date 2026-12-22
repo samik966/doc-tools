@@ -3,6 +3,7 @@
  * The worker, its WASM module and the fonts a document needs load on the first call.
  */
 
+import { storesOffline } from '@/platform/offline';
 import { createWorkerClient } from '@/platform/worker-rpc';
 import type { ConvertReport, ConvertResult, DocxWorkerApi } from './worker';
 
@@ -15,11 +16,19 @@ const client = createWorkerClient<DocxWorkerApi>(
   { idleMs: 60_000 },
 );
 
+/** The fonts for offline use are fetched once per page load. */
+let fontsStored = false;
+
 /**
  * Convert a Word document (.docx) to PDF with real, selectable text. Streams
  * are left uncompressed: pass the result through the PDF engine's
  * `compress`. The buffer is transferred.
  */
-export function convert(file: ArrayBuffer): Promise<ConvertResult> {
-  return client.call('convert', [file], [file]);
+export async function convert(file: ArrayBuffer): Promise<ConvertResult> {
+  const result = await client.call('convert', [file], [file]);
+  if (!fontsStored && storesOffline()) {
+    fontsStored = true;
+    void client.call('storeFonts', []).catch(() => undefined);
+  }
+  return result;
 }
