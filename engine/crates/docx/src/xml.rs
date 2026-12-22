@@ -24,8 +24,14 @@ pub enum Ns {
     R,
     /// Package relationships (`.rels` parts).
     Rel,
-    /// DrawingML main (themes).
+    /// DrawingML main (themes, picture content).
     A,
+    /// DrawingML placement in a Word document (`wp:inline`, `wp:anchor`).
+    Wp,
+    /// DrawingML pictures (`pic:pic`).
+    Pic,
+    /// VML, the drawing markup before DrawingML (`v:shape`, `v:imagedata`).
+    V,
     /// Office Math.
     M,
     /// Markup compatibility (`mc:AlternateContent`).
@@ -46,6 +52,11 @@ fn namespace(uri: &str) -> Ns {
         "http://schemas.openxmlformats.org/package/2006/relationships" => Ns::Rel,
         "http://schemas.openxmlformats.org/drawingml/2006/main"
         | "http://purl.oclc.org/ooxml/drawingml/main" => Ns::A,
+        "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+        | "http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing" => Ns::Wp,
+        "http://schemas.openxmlformats.org/drawingml/2006/picture"
+        | "http://purl.oclc.org/ooxml/drawingml/picture" => Ns::Pic,
+        "urn:schemas-microsoft-com:vml" => Ns::V,
         "http://schemas.openxmlformats.org/officeDocument/2006/math"
         | "http://purl.oclc.org/ooxml/officeDocument/math" => Ns::M,
         "http://schemas.openxmlformats.org/markup-compatibility/2006" => Ns::Mc,

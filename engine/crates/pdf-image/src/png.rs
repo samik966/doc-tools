@@ -107,7 +107,7 @@ pub fn parse(data: &[u8]) -> Option<Png<'_>> {
                     icc = body.get(name + 2..).filter(|p| !p.is_empty());
                 }
             }
-            b"eXIf" => orientation = super::jpeg::exif_orientation(body).unwrap_or(1),
+            b"eXIf" => orientation = crate::jpeg::exif_orientation(body).unwrap_or(1),
             b"IEND" => break,
             _ => {}
         }
@@ -142,7 +142,7 @@ pub fn parse(data: &[u8]) -> Option<Png<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_util::fixture;
+    use crate::tests::fixture;
 
     #[test]
     fn reads_embeddable_pngs() {

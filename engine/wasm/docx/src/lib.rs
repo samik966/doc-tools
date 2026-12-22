@@ -6,6 +6,7 @@
 
 use docx::Error;
 use std::fmt::Write;
+use typeset::model::ImageData;
 use wasm_bindgen::prelude::*;
 
 fn to_js(error: Error) -> JsError {
@@ -20,6 +21,7 @@ pub struct Conversion {
     report: docx::Report,
     pages: usize,
     missing: usize,
+    missing_images: usize,
 }
 
 #[wasm_bindgen]
@@ -32,7 +34,48 @@ impl Conversion {
             report,
             pages: 0,
             missing: 0,
+            missing_images: 0,
         })
+    }
+
+    /// Indexes of the images PDF can't hold as they are (GIF, BMP, PNG
+    /// with transparency, …): decode each one's `image` and pass the result
+    /// to `decoded`. Those left as they are aren't drawn.
+    pub fn undecoded(&self) -> Vec<u32> {
+        self.document
+            .undecoded()
+            .into_iter()
+            .filter_map(|i| u32::try_from(i).ok())
+            .collect()
+    }
+
+    /// The file of image `index`, as stored in the document. Taken out:
+    /// pass the decoded result to `decoded`, or the image isn't drawn.
+    pub fn image(&mut self, index: u32) -> Vec<u8> {
+        match self.document.images.get_mut(index as usize) {
+            Some(ImageData::Encoded(data)) => std::mem::take(data),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Replace image `index` with decoded 8-bit RGB and optional alpha,
+    /// each zlib-compressed.
+    pub fn decoded(
+        &mut self,
+        index: u32,
+        width: u32,
+        height: u32,
+        rgb: Vec<u8>,
+        alpha: Option<Vec<u8>>,
+    ) {
+        if let Some(image) = self.document.images.get_mut(index as usize) {
+            *image = ImageData::Samples {
+                width,
+                height,
+                rgb,
+                alpha,
+            };
+        }
     }
 
     /// Names of the font files the document needs, one per line, e.g.
@@ -61,7 +104,11 @@ impl Conversion {
         }
         let rendered =
             typeset::render(&self.document, &files).map_err(|e| to_js(Error::Typeset(e)))?;
-        (self.pages, self.missing) = (rendered.pages, rendered.missing_glyphs);
+        (self.pages, self.missing, self.missing_images) = (
+            rendered.pages,
+            rendered.missing_glyphs,
+            rendered.missing_images,
+        );
         Ok(rendered.pdf)
     }
 
@@ -76,7 +123,7 @@ impl Conversion {
         for (key, count) in [
             ("pages", self.pages),
             ("missing", self.missing),
-            ("pictures", report.pictures),
+            ("pictures", report.pictures + self.missing_images),
             ("equations", report.equations),
             ("footnotes", report.footnotes),
             ("numberFormats", report.number_formats),

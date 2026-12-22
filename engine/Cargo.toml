@@ -24,6 +24,7 @@ sha2 = { version = "=0.11.3", default-features = false }
 quick-xml = { version = "=0.42.0", default-features = false }
 unicode-linebreak = { version = "=0.1.5", default-features = false }
 wasm-bindgen = { version = "=0.2.130", default-features = false, features = ["std"] }
+pdf-image = { path = "crates/pdf-image" }
 pdf-ops = { path = "crates/pdf-ops" }
 pdf-render = { path = "crates/pdf-render" }
 typeset = { path = "crates/typeset" }

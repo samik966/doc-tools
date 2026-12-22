@@ -27,6 +27,23 @@ test('converts a Word document to a PDF with real text', async ({ page }) => {
   expect(objects).toContain('/Count 4');
 });
 
+test('draws pictures, decoding a PNG with transparency in the browser', async ({ page }) => {
+  await page.goto('./#/word-to-pdf');
+  await opened(page, 'Word to PDF');
+  await page.locator('input[type=file]').setInputFiles(fixture('pictures.docx'));
+  await page.getByRole('button', { name: 'Convert to PDF' }).click();
+  const result = page.getByRole('region', { name: 'Result' });
+  await expect(result).toContainText('1 page');
+  // Every picture is drawn: none reported as left out.
+  await expect(result).not.toContainText('left out');
+  const download = page.waitForEvent('download');
+  await result.getByRole('button', { name: 'Download' }).click();
+  const pdf = (await readFile(await (await download).path())).toString('latin1');
+  // Five image files, each written once; the transparent one with a soft mask.
+  expect(pdf.match(/\/Subtype\s*\/Image/g)?.length ?? 0).toBeGreaterThanOrEqual(5);
+  expect(pdf + inflated(pdf)).toContain('/SMask');
+});
+
 /** The object streams' contents, inflated. */
 function inflated(pdf: string): string {
   const parts: string[] = [];

@@ -309,3 +309,53 @@ open(sys.argv[1], "w").write(f'''<?xml version="1.0" encoding="UTF-8"?>
 PY
 soffice --headless --convert-to 'docx:MS Word 2007 XML' --outdir "$tmp" "$tmp/tables.fodt" >/dev/null
 cp "$tmp/tables.docx" tables.docx
+
+# 12. pictures.docx: pictures as LibreOffice writes them: in the line (one
+#     cropped), a picture text wraps around, one behind the text at a fixed
+#     place on the page, a PNG with transparency (decoded before embedding)
+#     and a logo in the header. Uses the images of section 7.
+python3 - "$tmp/pictures.fodt" <<'PY'
+import base64, sys
+def frame(image, width, height, anchor="as-char", style="Inline", extra=""):
+  data = base64.b64encode(open(image, "rb").read()).decode()
+  return (f'<draw:frame draw:style-name="{style}" text:anchor-type="{anchor}" svg:width="{width}" svg:height="{height}"{extra}>'
+          f'<draw:image><office:binary-data>{data}</office:binary-data></draw:image></draw:frame>')
+words = "Synthetic filler text that runs beside and below the pictures. " * 6
+open(sys.argv[1], "w").write(f'''<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+ xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+ xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+ xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+ xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
+ xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+ office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">
+<office:font-face-decls><style:font-face style:name="Calibri" svg:font-family="Calibri"/></office:font-face-decls>
+<office:styles>
+ <style:default-style style:family="paragraph"><style:text-properties style:font-name="Calibri" fo:font-size="11pt"/></style:default-style>
+ <style:style style:name="Body" style:family="paragraph"><style:paragraph-properties fo:margin-bottom="0.2cm"/></style:style>
+ <style:style style:name="Head1" style:family="paragraph" style:default-outline-level="1"><style:paragraph-properties fo:margin-top="0.4cm" fo:margin-bottom="0.2cm" fo:keep-with-next="always"/>
+  <style:text-properties fo:font-size="14pt" fo:font-weight="bold"/></style:style>
+</office:styles>
+<office:automatic-styles>
+ <style:style style:name="Inline" style:family="graphic"><style:graphic-properties style:vertical-pos="top" style:vertical-rel="baseline"/></style:style>
+ <style:style style:name="Crop" style:family="graphic"><style:graphic-properties style:vertical-pos="top" style:vertical-rel="baseline" fo:clip="rect(0cm, 0cm, 0cm, 0.2cm)"/></style:style>
+ <style:style style:name="Wrap" style:family="graphic"><style:graphic-properties style:wrap="parallel" style:horizontal-pos="center" style:horizontal-rel="paragraph" style:vertical-pos="top" style:vertical-rel="paragraph" fo:margin-top="0.2cm" fo:margin-bottom="0.2cm"/></style:style>
+ <style:style style:name="Behind" style:family="graphic"><style:graphic-properties style:wrap="run-through" style:run-through="background" style:horizontal-pos="from-left" style:horizontal-rel="page" style:vertical-pos="from-top" style:vertical-rel="page"/></style:style>
+ <style:page-layout style:name="A4"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm" fo:margin-top="2cm" fo:margin-bottom="2cm" fo:margin-left="2.5cm" fo:margin-right="2.5cm"/>
+  <style:header-style><style:header-footer-properties fo:min-height="0cm" fo:margin-bottom="0.3cm"/></style:header-style></style:page-layout>
+</office:automatic-styles>
+<office:master-styles><style:master-page style:name="Standard" style:page-layout-name="A4">
+ <style:header><text:p text:style-name="Body">{frame("photo-exif6.jpg", "0.8cm", "1.6cm")} Header with a logo</text:p></style:header>
+</style:master-page></office:master-styles>
+<office:body><office:text>
+{frame("rgb.png", "4cm", "8cm", "page", "Behind", ' text:anchor-page-number="1" svg:x="14cm" svg:y="12cm"')}
+<text:h text:style-name="Head1" text:outline-level="1">Pictures in the line</text:h>
+<text:p text:style-name="Body">Before {frame("gray.jpg", "2cm", "2cm")} between {frame("gray.jpg", "1.5cm", "2cm", style="Crop")} and after a transparent one {frame("rgba.png", "2cm", "2cm")} at the end.</text:p>
+<text:h text:style-name="Head1" text:outline-level="1">A picture text wraps around</text:h>
+<text:p text:style-name="Body">{frame("palette.png", "6cm", "4cm", "paragraph", "Wrap")}{words}</text:p>
+<text:h text:style-name="Head1" text:outline-level="1">Behind the text</text:h>
+<text:p text:style-name="Body">{words}</text:p>
+</office:text></office:body></office:document>''')
+PY
+soffice --headless --convert-to 'docx:MS Word 2007 XML' --outdir "$tmp" "$tmp/pictures.fodt" >/dev/null
+cp "$tmp/pictures.docx" pictures.docx

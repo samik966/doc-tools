@@ -32,8 +32,8 @@ pub fn fonts_needed(document: &Document) -> Vec<(FaceId, bool)> {
                 Inline::Text(text, style) => (text.as_str(), style),
                 Inline::Tab(style) => ("", style),
                 // Digits and Latin letters (roman numerals): the basic file.
-                Inline::Field(_, style) => ("", style),
-                Inline::LineBreak | Inline::PageBreak => continue,
+                Inline::Field(_, style) | Inline::Picture(_, style) => ("", style),
+                Inline::LineBreak | Inline::PageBreak | Inline::Float(..) => continue,
             };
             basic.insert(style.face);
             for ch in text.chars() {
@@ -59,6 +59,8 @@ pub struct Rendered {
     pub pages: usize,
     /// Characters none of the fonts has, drawn as empty boxes.
     pub missing_glyphs: usize,
+    /// Pictures left out: their images are in a format PDF can't hold.
+    pub missing_images: usize,
 }
 
 /// Typeset a document with the fonts from [`fonts_needed`], in that order.
@@ -73,11 +75,18 @@ pub fn render(document: &Document, fonts: &[&[u8]]) -> Result<Rendered, Error> {
         loaded.insert(face, font::Font::parse(data).ok_or(Error::BadFont(name))?);
     }
     let laid = layout(document, &loaded);
-    let pdf = pdf::write(&laid, &loaded, document.title.as_deref(), &document.links)?;
+    let (pdf, missing_images) = pdf::write(
+        &laid,
+        &loaded,
+        document.title.as_deref(),
+        &document.links,
+        &document.images,
+    )?;
     Ok(Rendered {
         pdf,
         pages: laid.pages.len(),
         missing_glyphs: laid.missing,
+        missing_images,
     })
 }
 
@@ -155,6 +164,80 @@ mod tests {
                 "liberation-serif-regular-ext"
             ]
         );
+    }
+
+    fn fixture(name: &str) -> Vec<u8> {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../tests/fixtures")
+            .join(name);
+        std::fs::read(path).unwrap()
+    }
+
+    #[test]
+    fn writes_each_image_once_and_counts_those_pdf_cant_hold() {
+        use crate::model::{HFrom, ImageData, Offset, Picture, Position, Sides, VFrom};
+        let picture = |image| Picture {
+            image,
+            width: 40.0,
+            height: 20.0,
+            crop: Sides::default(),
+        };
+        let cropped = Picture {
+            crop: Sides {
+                left: 0.25,
+                ..Sides::default()
+            },
+            ..picture(0)
+        };
+        let corner = Position {
+            x: Offset::End,
+            x_from: HFrom::Page,
+            y: Offset::At(10.0),
+            y_from: VFrom::Page,
+            behind: true,
+        };
+        let mut doc = document(vec![Paragraph {
+            style: ParagraphStyle::default(),
+            inlines: vec![
+                Inline::Text("Logo ".into(), body()),
+                Inline::Picture(picture(0), body()),
+                Inline::Picture(cropped, body()),
+                Inline::Picture(picture(1), body()),
+                Inline::Picture(picture(1), body()),
+                Inline::Float(picture(0), corner, None),
+            ],
+            mark: body(),
+            outline: None,
+            anchors: Vec::new(),
+        }]);
+        doc.images = vec![
+            ImageData::Encoded(fixture("gray.jpg")),
+            ImageData::Encoded(fixture("rgba.png")),
+        ];
+        let fonts = fonts_for(&doc);
+        let refs: Vec<&[u8]> = fonts.iter().map(Vec::as_slice).collect();
+        let out = render(&doc, &refs).unwrap();
+        assert_eq!(out.missing_images, 1, "the PNG with alpha, drawn twice");
+        run_on_pdf("qpdf", &["--check"], &out.pdf);
+        let jpeg = fixture("gray.jpg");
+        let copies = out
+            .pdf
+            .windows(jpeg.len())
+            .filter(|w| *w == jpeg.as_slice())
+            .count();
+        assert_eq!(copies, 1);
+        let text = String::from_utf8_lossy(&out.pdf);
+        assert_eq!(text.matches("/Im0 Do").count(), 3);
+        assert!(!text.contains("/Im1"));
+        // The float is drawn first, behind the text, at the page's right edge.
+        let first = text.find("/Im0 Do").unwrap();
+        assert!(
+            text[..first].contains("40 0 0 20 572 762 cm"),
+            "{}",
+            &text[..first]
+        );
+        // The crop clips a box 40 wide out of an image scaled to 53.3.
+        assert!(text.contains("53.333"), "{text}");
     }
 
     #[test]

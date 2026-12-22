@@ -6,6 +6,7 @@
  */
 import { concat } from '@/platform/concat';
 import { EngineError } from '@/platform/errors';
+import { imageSamples } from '@/platform/image-samples';
 import { exposeWorker } from '@/platform/worker-rpc';
 import init, * as wasm from './pkg/docx.js';
 
@@ -54,6 +55,7 @@ export interface ConvertReport {
   pages: number;
   /** Characters no bundled font has, drawn as empty boxes. */
   missing: number;
+  /** Pictures left out: charts, shapes, or images no decoder reads (EMF, WMF). */
   pictures: number;
   equations: number;
   footnotes: number;
@@ -89,13 +91,29 @@ function parseReport(text: string): ConvertReport {
   return report;
 }
 
+/**
+ * Decode, with the browser's own decoders, the images PDF can't hold as
+ * they are. One the browser can't read either is left out and reported.
+ */
+async function decodeImages(conversion: wasm.Conversion): Promise<void> {
+  for (const index of conversion.undecoded()) {
+    try {
+      const { width, height, rgb, alpha } = await imageSamples(conversion.image(index));
+      conversion.decoded(index, width, height, rgb, alpha);
+    } catch {
+      // Not a format this browser decodes.
+    }
+  }
+}
+
 const api = {
   async convert(file: ArrayBuffer): Promise<ConvertResult> {
     await load();
     const conversion = new wasm.Conversion(new Uint8Array(file));
     try {
       const names = conversion.fonts().split('\n').filter(Boolean);
-      const fonts = concat(await Promise.all(names.map(font)));
+      const [files] = await Promise.all([Promise.all(names.map(font)), decodeImages(conversion)]);
+      const fonts = concat(files);
       // The PDF comes out in its own, exactly sized buffer: transferable as is.
       const data = conversion.render(fonts.data, fonts.lengths);
       return { data, report: parseReport(conversion.report()) };
