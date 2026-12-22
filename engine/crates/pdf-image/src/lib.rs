@@ -104,7 +104,11 @@ pub fn write(out: &mut impl Sink, id: Ref, image: &Image<'_>) -> Option<Info> {
             let icc = p
                 .icc
                 .map(|z| write_icc(out, z, n, Some(Filter::FlateDecode)));
-            let stream: Vec<u8> = p.idat.concat();
+            // Most files hold one IDAT chunk: used in place.
+            let stream = match p.idat[..] {
+                [one] => std::borrow::Cow::Borrowed(one),
+                _ => std::borrow::Cow::Owned(p.idat.concat()),
+            };
             let mut x = out.pdf().image_xobject(id, &stream);
             x.filter(Filter::FlateDecode);
             x.width(width).height(height);

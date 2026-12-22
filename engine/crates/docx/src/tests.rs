@@ -977,7 +977,8 @@ fn reads_pictures_in_the_line_floating_and_wrapped() {
                 y: Offset::At(10.0),
                 y_from: VFrom::Paragraph,
                 behind: true,
-            }
+            },
+            None
         )
     );
     // Wrapped: a line of its own above its paragraph, as tall as the picture.
@@ -988,9 +989,93 @@ fn reads_pictures_in_the_line_floating_and_wrapped() {
     );
     assert!(matches!(
         ps[1].inlines[0],
-        Inline::Float(p, Position { x: Offset::Center, x_from: HFrom::Margin, .. }) if p.image == 1
+        Inline::Float(p, Position { x: Offset::Center, x_from: HFrom::Margin, .. }, None) if p.image == 1
     ));
     assert!(matches!(ps[2].inlines[1], Inline::Picture(p, _) if p == picture(0, (72.0, 36.0))));
+}
+
+#[test]
+fn places_pictures_by_margin_bands_simple_positions_and_fallbacks() {
+    use typeset::model::{HFrom, Offset, Position, VFrom};
+    let linked = drawing(
+        r#"anchor behindDoc="0""#,
+        r#"<wp:positionH relativeFrom="rightMargin"><wp:align>center</wp:align></wp:positionH><wp:positionV relativeFrom="bottomMargin"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:wrapNone/>"#,
+        "rIdImg",
+        "",
+    )
+    .replace(
+        r#"name="Picture"/>"#,
+        r#"name="Picture"><a:hlinkClick xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" r:id="rId4"/></wp:docPr>"#,
+    );
+    // Word 2010 writes relative positions with a fallback.
+    let relative = drawing(
+        r#"anchor behindDoc="1""#,
+        r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="wp14"><wp:positionH relativeFrom="margin"><wp14:pctPosHOffset xmlns:wp14="http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing">10000</wp14:pctPosHOffset></wp:positionH></mc:Choice><mc:Fallback><wp:positionH relativeFrom="page"><wp:posOffset>254000</wp:posOffset></wp:positionH></mc:Fallback></mc:AlternateContent><wp:positionV relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:wrapNone/>"#,
+        "rIdImg",
+        "",
+    );
+    let simple = drawing(
+        r#"anchor simplePos="1" behindDoc="1""#,
+        r#"<wp:simplePos x="127000" y="254000"/><wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:wrapNone/>"#,
+        "rIdImg",
+        r#"<a:srcRect l="25%"/>"#,
+    );
+    let wrapped = drawing(
+        r#"anchor behindDoc="0""#,
+        r#"<wp:positionH relativeFrom="column"><wp:align>left</wp:align></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:wrapTopAndBottom/>"#,
+        "rIdImg",
+        "",
+    );
+    let vml = r#"<w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="width:96;height:48"><v:imagedata r:id="rIdImg"/></v:shape></w:pict></w:r>"#;
+    let body = format!(
+        r#"<w:p {WP}>{linked}{relative}{simple}{vml}</w:p><w:p {WP}><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>Heading</w:t></w:r>{wrapped}</w:p>"#
+    );
+    let file = package(
+        &body,
+        "",
+        None,
+        "",
+        &[("rIdImg", "image", "media/image1.jpeg", "JPEG")],
+    );
+    let (doc, report) = read(&file).unwrap();
+    assert_eq!(report.pictures, 0);
+    let ps = paragraphs(&doc);
+    let floats: Vec<_> = ps[0]
+        .inlines
+        .iter()
+        .filter_map(|i| match i {
+            Inline::Float(p, pos, link) => Some((p, *pos, link.map(|l| &doc.links[l]))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        floats[0].1,
+        Position {
+            x: Offset::Center,
+            x_from: HFrom::RightMargin,
+            y: Offset::At(0.0),
+            y_from: VFrom::BottomMargin,
+            behind: false,
+        }
+    );
+    assert_eq!(floats[0].2, Some(&Link::Uri("https://example.com".into())));
+    assert_eq!(
+        (floats[1].1.x, floats[1].1.x_from),
+        (Offset::At(20.0), HFrom::Page)
+    );
+    let corner = floats[2].1;
+    assert_eq!(
+        (corner.x, corner.x_from, corner.y, corner.y_from),
+        (Offset::At(10.0), HFrom::Page, Offset::At(20.0), VFrom::Page)
+    );
+    assert_eq!(floats[2].0.crop.left, 0.25, "a Strict percentage");
+    assert!(
+        matches!(ps[0].inlines[3], Inline::Picture(p, _) if (p.width, p.height) == (72.0, 36.0))
+    );
+    // A page break before the paragraph comes before its wrapped picture.
+    assert_eq!(text(ps[1]), "*");
+    assert!(ps[1].style.page_break_before);
+    assert!(!ps[2].style.page_break_before);
 }
 
 /// The tables of the first section.
@@ -1275,7 +1360,7 @@ fn draws_libreoffice_pictures() {
     let all = paragraphs(&doc);
     let inlines: Vec<&Inline> = all.iter().flat_map(|p| &p.inlines).collect();
     let behind = inlines.iter().find_map(|i| match i {
-        Inline::Float(p, pos) if pos.behind => Some((p, pos)),
+        Inline::Float(p, pos, _) if pos.behind => Some((p, pos)),
         _ => None,
     });
     let (picture, position) = behind.expect("the picture behind the text");
@@ -1292,7 +1377,7 @@ fn draws_libreoffice_pictures() {
     assert_eq!(cropped, 1);
     let wrapped = all
         .iter()
-        .find(|p| matches!(p.inlines[..], [Inline::Float(_, pos)] if pos.x == Offset::Center))
+        .find(|p| matches!(p.inlines[..], [Inline::Float(_, pos, _)] if pos.x == Offset::Center))
         .expect("the wrapped picture on a line of its own");
     assert!(matches!(wrapped.style.line, LineSpacing::Exact(h) if (h - 113.35).abs() < 0.1));
     tool("qpdf", &["--check"], &out.pdf);

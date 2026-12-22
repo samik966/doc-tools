@@ -5,7 +5,7 @@
 //! a line of its own, aligned as placed: text doesn't flow beside it. One
 //! behind or in front of the text keeps its position on the page.
 
-use crate::styles::{number, universal};
+use crate::styles::{decimal, number, universal};
 use crate::xml::{Element, Ns};
 use typeset::model::{HFrom, Offset, Picture, Position, Sides, VFrom};
 
@@ -37,13 +37,24 @@ pub enum Place {
     Float(Position),
 }
 
-/// What a `w:drawing`, `w:pict` or `w:object` holds.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Content<'a> {
-    Picture(Drawn<'a>),
-    /// Something drawn that isn't a picture (a chart, a shape, a text box),
-    /// or a picture linked from outside the document.
-    Other,
+/// The picture a `w:drawing`, `w:pict` or `w:object` holds; `None` for
+/// anything else drawn (a chart, a shape, a text box).
+pub fn read(e: &Element) -> Option<Drawn<'_>> {
+    if e.is(Ns::W, "drawing") {
+        drawing(e)
+    } else {
+        vml(e)
+    }
+}
+
+/// `e`'s child `name`, or the one in the fallback of an `mc:AlternateContent`
+/// child, as Word 2010 writes `wp14` positions.
+fn child_or_fallback<'e>(e: &'e Element, ns: Ns, name: &str) -> Option<&'e Element> {
+    e.child(ns, name).or_else(|| {
+        e.children_named(Ns::Mc, "AlternateContent")
+            .filter_map(|a| a.child(Ns::Mc, "Fallback"))
+            .find_map(|f| f.child(ns, name))
+    })
 }
 
 fn emu(value: Option<&str>) -> Option<f32> {
@@ -51,7 +62,7 @@ fn emu(value: Option<&str>) -> Option<f32> {
 }
 
 /// A `w:drawing`.
-pub fn drawing(e: &Element) -> Option<Content<'_>> {
+fn drawing(e: &Element) -> Option<Drawn<'_>> {
     let frame = e
         .elements()
         .find(|c| c.is(Ns::Wp, "inline") || c.is(Ns::Wp, "anchor"))?;
@@ -65,20 +76,19 @@ pub fn drawing(e: &Element) -> Option<Content<'_>> {
         .and_then(|g| g.child(Ns::A, "graphicData"))
         .and_then(|d| d.child(Ns::Pic, "pic"));
     let fill = pic.and_then(|p| p.child(Ns::Pic, "blipFill"));
-    let Some(image) = fill
+    let image = fill
         .and_then(|f| f.child(Ns::A, "blip"))
-        .and_then(|b| b.attr(Ns::R, "embed"))
-    else {
-        return Some(Content::Other);
-    };
+        .and_then(|b| b.attr(Ns::R, "embed"))?;
     let crop = fill
         .and_then(|f| f.child(Ns::A, "srcRect"))
         .map(|r| {
-            // Thousandths of a percent of the image.
+            // Thousandths of a percent of the image; a percentage in Strict.
             let side = |name| {
                 r.attr(Ns::None, name)
-                    .and_then(number)
-                    .map_or(0.0, |v| v / 100_000.0)
+                    .map_or(0.0, |v| match v.strip_suffix('%') {
+                        Some(percent) => decimal(percent).map_or(0.0, |p| p / 100.0),
+                        None => number(v).map_or(0.0, |v| v / 100_000.0),
+                    })
             };
             Sides {
                 top: side("t"),
@@ -97,7 +107,7 @@ pub fn drawing(e: &Element) -> Option<Content<'_>> {
     } else {
         anchor(frame)
     };
-    Some(Content::Picture(Drawn {
+    Some(Drawn {
         image,
         picture: Picture {
             image: 0,
@@ -107,13 +117,13 @@ pub fn drawing(e: &Element) -> Option<Content<'_>> {
         },
         place,
         link,
-    }))
+    })
 }
 
 /// Where a `wp:anchor` puts its picture.
 fn anchor(frame: &Element) -> Place {
     let axis = |name: &str| {
-        let p = frame.child(Ns::Wp, name);
+        let p = child_or_fallback(frame, Ns::Wp, name);
         let from = p
             .and_then(|p| p.attr(Ns::None, "relativeFrom"))
             .unwrap_or("");
@@ -131,12 +141,31 @@ fn anchor(frame: &Element) -> Place {
             .unwrap_or(Offset::At(0.0));
         (from, offset)
     };
-    let (h_from, x) = axis("positionH");
-    let (v_from, y) = axis("positionV");
-    let x_from = match h_from {
-        "page" | "leftMargin" => HFrom::Page,
+    let (h_from, mut x) = axis("positionH");
+    let (v_from, mut y) = axis("positionV");
+    // Inside and outside are taken as on an odd page: left and right.
+    let mut x_from = match h_from {
+        "page" => HFrom::Page,
+        "leftMargin" | "insideMargin" => HFrom::LeftMargin,
+        "rightMargin" | "outsideMargin" => HFrom::RightMargin,
         _ => HFrom::Margin,
     };
+    let mut y_from = match v_from {
+        "page" => VFrom::Page,
+        "topMargin" | "insideMargin" => VFrom::TopMargin,
+        "bottomMargin" | "outsideMargin" => VFrom::BottomMargin,
+        "margin" => VFrom::Margin,
+        "line" => VFrom::Line,
+        _ => VFrom::Paragraph,
+    };
+    // A simple position is the picture's corner on the page.
+    let simple = frame
+        .attr(Ns::None, "simplePos")
+        .is_some_and(|b| b == "1" || b == "true");
+    if let Some(corner) = frame.child(Ns::Wp, "simplePos").filter(|_| simple) {
+        let at = |name| Offset::At(emu(corner.attr(Ns::None, name)).unwrap_or(0.0));
+        (x, x_from, y, y_from) = (at("x"), HFrom::Page, at("y"), VFrom::Page);
+    }
     let wraps = ["wrapSquare", "wrapTight", "wrapThrough", "wrapTopAndBottom"]
         .iter()
         .any(|w| frame.child(Ns::Wp, w).is_some());
@@ -148,12 +177,6 @@ fn anchor(frame: &Element) -> Place {
             space: (space("distT"), space("distB")),
         };
     }
-    let y_from = match v_from {
-        "page" | "topMargin" => VFrom::Page,
-        "margin" => VFrom::Margin,
-        "line" => VFrom::Line,
-        _ => VFrom::Paragraph,
-    };
     Place::Float(Position {
         x,
         x_from,
@@ -167,18 +190,12 @@ fn anchor(frame: &Element) -> Place {
 
 /// A `w:pict` or `w:object`: a VML shape filled with an image, drawn in
 /// the line at the size its style gives.
-pub fn vml(e: &Element) -> Option<Content<'_>> {
+fn vml(e: &Element) -> Option<Drawn<'_>> {
     // The shape filled with an image, past any shape type it uses.
-    let found = e
+    let (shape, image) = e
         .elements()
         .filter(|c| c.ns == Ns::V)
-        .find_map(|c| Some((c, c.child(Ns::V, "imagedata")?.attr(Ns::R, "id")?)));
-    let Some((shape, image)) = found else {
-        return e
-            .elements()
-            .any(|c| c.ns == Ns::V)
-            .then_some(Content::Other);
-    };
+        .find_map(|c| Some((c, c.child(Ns::V, "imagedata")?.attr(Ns::R, "id")?)))?;
     let style = shape.attr(Ns::None, "style").unwrap_or("");
     let length = |key: &str| {
         style.split(';').find_map(|part| {
@@ -186,15 +203,14 @@ pub fn vml(e: &Element) -> Option<Content<'_>> {
             if k.trim() != key {
                 return None;
             }
+            // CSS lengths; a bare number is in pixels, 0.75 pt each.
             let v = v.trim();
-            match v.strip_suffix("px") {
-                Some(px) => universal(&format!("{px}pt")).map(|pt| pt * 0.75),
-                None => universal(v),
-            }
+            let px = v.strip_suffix("px").unwrap_or(v);
+            decimal(px).map(|px| px * 0.75).or_else(|| universal(v))
         })
     };
     let (width, height) = (length("width")?, length("height")?);
-    Some(Content::Picture(Drawn {
+    Some(Drawn {
         image,
         picture: Picture {
             image: 0,
@@ -204,5 +220,5 @@ pub fn vml(e: &Element) -> Option<Content<'_>> {
         },
         place: Place::Inline,
         link: None,
-    }))
+    })
 }

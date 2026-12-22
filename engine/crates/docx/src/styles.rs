@@ -36,7 +36,7 @@ pub fn universal(value: &str) -> Option<f32> {
 }
 
 /// `-12.5` and the like, without float parsing (which costs ~15 KB of wasm).
-fn decimal(value: &str) -> Option<f32> {
+pub fn decimal(value: &str) -> Option<f32> {
     let (negative, value) = match value.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, value),

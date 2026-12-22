@@ -226,20 +226,17 @@ pub fn read(data: &[u8]) -> Result<(Document, Report), Error> {
         .unwrap_or_default();
     let (sections, links, report, images) =
         document::Walker::new(&styles, &theme, &font_table, numbering, tab_stop, &parts).body(body);
-    // A missing or unreadable image part is left out where drawn.
-    let images = images
-        .iter()
-        .map(|name| {
-            ImageData::Encoded(
-                package
-                    .archive
-                    .read(name)
-                    .ok()
-                    .flatten()
-                    .unwrap_or_default(),
-            )
-        })
-        .collect();
+    // A missing or damaged image part is left out where drawn; one that
+    // inflates past the limits fails the document, as any part does.
+    let mut data = Vec::with_capacity(images.len());
+    for name in &images {
+        data.push(ImageData::Encoded(match package.archive.read(name) {
+            Ok(part) => part.unwrap_or_default(),
+            Err(Error::TooLarge) => return Err(Error::TooLarge),
+            Err(_) => Vec::new(),
+        }));
+    }
+    let images = data;
     Ok((
         Document {
             sections,

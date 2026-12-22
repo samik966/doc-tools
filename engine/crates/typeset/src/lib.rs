@@ -203,7 +203,8 @@ mod tests {
                 Inline::Picture(picture(0), body()),
                 Inline::Picture(cropped, body()),
                 Inline::Picture(picture(1), body()),
-                Inline::Float(picture(0), corner),
+                Inline::Picture(picture(1), body()),
+                Inline::Float(picture(0), corner, None),
             ],
             mark: body(),
             outline: None,
@@ -216,7 +217,7 @@ mod tests {
         let fonts = fonts_for(&doc);
         let refs: Vec<&[u8]> = fonts.iter().map(Vec::as_slice).collect();
         let out = render(&doc, &refs).unwrap();
-        assert_eq!(out.missing_images, 1, "the PNG with alpha");
+        assert_eq!(out.missing_images, 1, "the PNG with alpha, drawn twice");
         run_on_pdf("qpdf", &["--check"], &out.pdf);
         let jpeg = fixture("gray.jpg");
         let copies = out

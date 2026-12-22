@@ -63,21 +63,10 @@ fn write_images(
     }
     let mut written = Vec::with_capacity(images.len());
     for (index, image) in images.iter().enumerate() {
-        let image = match used.get(index).is_some_and(|&u| u).then_some(image) {
-            Some(ImageData::Encoded(data)) => Some(pdf_image::Image::Encoded(data)),
-            Some(ImageData::Samples {
-                width,
-                height,
-                rgb,
-                alpha,
-            }) => Some(pdf_image::Image::Samples {
-                width: *width,
-                height: *height,
-                rgb,
-                alpha: alpha.as_deref(),
-            }),
-            None => None,
-        };
+        let image = used
+            .get(index)
+            .is_some_and(|&u| u)
+            .then(|| image.as_image());
         written.push(image.and_then(|image| {
             let id = ids.next();
             let mut sink = ImageSink { pdf, ids };
@@ -117,8 +106,8 @@ fn rgb([r, g, b]: [u8; 3]) -> (f32, f32, f32) {
     )
 }
 
-/// Write the pages as a PDF. Also returns how many pictures weren't drawn,
-/// their images being ones PDF can't hold.
+/// Write the pages as a PDF. Also returns how many images weren't drawn,
+/// being ones PDF can't hold.
 pub fn write(
     layout: &Layout,
     fonts: &Fonts,
@@ -126,7 +115,9 @@ pub fn write(
     links: &[Link],
     images: &[ImageData],
 ) -> Result<(Vec<u8>, usize), Error> {
-    let mut pdf = Pdf::new();
+    // Images are most of a large PDF: room for them up front saves regrowing.
+    let image_bytes: usize = images.iter().map(ImageData::size).sum();
+    let mut pdf = Pdf::with_capacity(image_bytes + (1 << 20));
     let mut ids = Ids(0);
     let catalog = ids.next();
     let tree = ids.next();
@@ -216,12 +207,19 @@ pub fn write(
     }
 
     let written = write_images(&mut pdf, &mut ids, layout, images);
-    let missing = layout
-        .pages
-        .iter()
-        .flat_map(|p| &p.images)
-        .filter(|i| written.get(i.picture.image).is_none_or(Option::is_none))
-        .count();
+    // Each image drawn but not written counts once, however often it's drawn.
+    let mut left_out = vec![false; images.len()];
+    for placed in layout.pages.iter().flat_map(|p| &p.images) {
+        if written
+            .get(placed.picture.image)
+            .is_none_or(Option::is_none)
+        {
+            if let Some(l) = left_out.get_mut(placed.picture.image) {
+                *l = true;
+            }
+        }
+    }
+    let missing = left_out.iter().filter(|&&l| l).count();
 
     let page_ids: Vec<(Ref, Ref)> = layout
         .pages
@@ -563,9 +561,10 @@ fn draw_image(content: &mut Content, page_height: f32, placed: &PlacedImage, ima
     content.restore_state();
 }
 
-/// The EXIF orientation to draw an image with in a `w` × `h` box: none
-/// for a quarter turn when the box has the stored, unturned shape, as when
-/// the writer already applied it.
+/// The EXIF orientation to draw an image with in a `w` × `h` box. A
+/// heuristic: none for a quarter turn when the box has the stored, unturned
+/// shape, a sign the writer ignored it. Images decoded by the browser come
+/// already turned, orientation 1.
 fn orientation(info: pdf_image::Info, w: f32, h: f32) -> u8 {
     let o = info.orientation;
     if o < 5 || info.height == 0 || h <= 0.0 {

@@ -20,7 +20,8 @@ pub struct Document {
 /// An image file's content.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImageData {
-    /// A JPEG or PNG file. One PDF can't hold as is isn't drawn.
+    /// The file as stored: drawn if it is a JPEG or PNG that PDF can hold
+    /// as is (see [`Document::undecoded`]), left out otherwise.
     Encoded(Vec<u8>),
     /// Decoded 8-bit RGB and optional alpha, each zlib-compressed.
     Samples {
@@ -29,6 +30,49 @@ pub enum ImageData {
         rgb: Vec<u8>,
         alpha: Option<Vec<u8>>,
     },
+}
+
+impl ImageData {
+    pub fn as_image(&self) -> pdf_image::Image<'_> {
+        match self {
+            ImageData::Encoded(data) => pdf_image::Image::Encoded(data),
+            ImageData::Samples {
+                width,
+                height,
+                rgb,
+                alpha,
+            } => pdf_image::Image::Samples {
+                width: *width,
+                height: *height,
+                rgb,
+                alpha: alpha.as_deref(),
+            },
+        }
+    }
+
+    /// Bytes held.
+    pub fn size(&self) -> usize {
+        match self {
+            ImageData::Encoded(data) => data.len(),
+            ImageData::Samples { rgb, alpha, .. } => rgb.len() + alpha.as_ref().map_or(0, Vec::len),
+        }
+    }
+}
+
+impl Document {
+    /// Indexes of the images PDF can't hold as they are (GIF, BMP, PNG with
+    /// transparency, …), to be decoded into [`ImageData::Samples`]. Empty
+    /// files, from missing parts, are left out.
+    pub fn undecoded(&self) -> Vec<usize> {
+        self.images
+            .iter()
+            .enumerate()
+            .filter(|(_, image)| {
+                matches!(image, ImageData::Encoded(data) if !data.is_empty() && !pdf_image::can_embed(data))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
 }
 
 /// A picture as placed: an image drawn into a box, possibly cropped.
@@ -69,6 +113,10 @@ pub enum HFrom {
     Page,
     /// The text area between the left and right margins.
     Margin,
+    /// The band between the page's left edge and the text area.
+    LeftMargin,
+    /// The band between the text area and the page's right edge.
+    RightMargin,
 }
 
 /// What a picture is positioned against vertically.
@@ -77,6 +125,10 @@ pub enum VFrom {
     Page,
     /// The text area between the top and bottom margins.
     Margin,
+    /// The band between the page's top edge and the text area.
+    TopMargin,
+    /// The band between the text area and the page's bottom edge.
+    BottomMargin,
     /// The top of the paragraph holding it, on the page.
     Paragraph,
     /// The top of the line holding it.
@@ -501,8 +553,9 @@ pub enum Inline {
     Field(Field, RunStyle),
     /// A picture in the line, its bottom on the baseline.
     Picture(Picture, RunStyle),
-    /// A picture at a fixed place on the page, drawn where its line is.
-    Float(Picture, Position),
+    /// A picture at a fixed place on the page, drawn where its line is,
+    /// with a link over it: an index into [`Document::links`].
+    Float(Picture, Position, Option<usize>),
 }
 
 /// A field whose value depends on where it lands.

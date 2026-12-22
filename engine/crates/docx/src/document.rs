@@ -1,7 +1,7 @@
 //! Walks `word/document.xml` and builds the typeset model, resolving every
 //! paragraph's and run's formatting.
 
-use crate::drawing::{self, Content, Place};
+use crate::drawing::{self, Drawn, Place};
 use crate::fonts::{family_for, font_name, FontTable, Theme};
 use crate::numbering::{Numbering, Suffix};
 use crate::styles::{twips, ParaProps, RunProps, Styles, TabKind};
@@ -161,8 +161,9 @@ pub struct Walker<'a> {
     next_hyperlink: usize,
     /// Image parts used, by picture image index.
     pub images: Vec<String>,
-    /// Pictures text wraps around, waiting to go above their paragraph.
-    lines: Vec<Paragraph>,
+    /// Pictures text wraps around, each a paragraph of its own waiting to
+    /// go above the paragraph that holds it.
+    wrapped: Vec<Paragraph>,
     /// What the table style gives the cell being read.
     cell: CellStyle,
     /// Tables the walker is inside.
@@ -199,7 +200,7 @@ impl<'a> Walker<'a> {
             rels: &parts.rels,
             next_hyperlink: 0,
             images: Vec::new(),
-            lines: Vec::new(),
+            wrapped: Vec::new(),
             cell: Default::default(),
             depth: 0,
         }
@@ -324,9 +325,15 @@ impl<'a> Walker<'a> {
         for e in parent.elements() {
             match (e.ns, e.name.as_str()) {
                 (Ns::W, "p") => {
-                    let paragraph = self.paragraph(e);
-                    let lines = std::mem::take(&mut self.lines);
-                    self.blocks.extend(lines.into_iter().map(Block::Paragraph));
+                    let mut paragraph = self.paragraph(e);
+                    let mut wrapped = std::mem::take(&mut self.wrapped);
+                    // A page break before the paragraph comes before its pictures.
+                    if let Some(first) = wrapped.first_mut() {
+                        first.style.page_break_before = paragraph.style.page_break_before;
+                        paragraph.style.page_break_before = false;
+                    }
+                    self.blocks
+                        .extend(wrapped.into_iter().map(Block::Paragraph));
                     self.blocks.push(Block::Paragraph(paragraph));
                     // Sections end only in the body, never in a cell.
                     let sect = e.child(Ns::W, "pPr").and_then(|p| p.child(Ns::W, "sectPr"));
@@ -566,7 +573,7 @@ impl<'a> Walker<'a> {
             match e.name.as_str() {
                 "footnoteReference" | "endnoteReference" => self.report.footnotes += 1,
                 _ if hidden => {}
-                "drawing" | "pict" | "object" => self.drawn(e, &style, out),
+                "drawing" | "pict" | "object" => self.drawn(drawing::read(e), &style, out),
                 "AlternateContent" => self.alternate_drawn(e, &style, out),
                 "t" => self.text(&e.text(), &props, &style, out),
                 "tab" | "ptab" => out.push(Inline::Tab(style.clone())),
@@ -605,16 +612,14 @@ impl<'a> Walker<'a> {
             .flat_map(Element::elements)
             .filter(drawable)
             .collect();
-        match choice {
-            Some(d)
-                if fallback.is_empty()
-                    || matches!(drawing::drawing(d), Some(Content::Picture(_))) =>
-            {
-                self.drawn(d, style, out);
+        let chosen = choice.map(drawing::read);
+        match chosen {
+            Some(picture) if fallback.is_empty() || picture.is_some() => {
+                self.drawn(picture, style, out);
             }
             _ => {
                 for f in fallback {
-                    self.drawn(f, style, out);
+                    self.drawn(drawing::read(f), style, out);
                 }
             }
         }
@@ -622,22 +627,16 @@ impl<'a> Walker<'a> {
 
     /// A picture in a run with `style`: into the line, or above the
     /// paragraph as a line of its own; anything else drawn is reported.
-    fn drawn(&mut self, e: &Element, style: &RunStyle, out: &mut Vec<Inline>) {
-        let content = if e.is(Ns::W, "drawing") {
-            drawing::drawing(e)
-        } else {
-            drawing::vml(e)
-        };
+    /// `None` is something drawn that isn't a picture.
+    fn drawn(&mut self, drawn: Option<Drawn>, style: &RunStyle, out: &mut Vec<Inline>) {
         let rels = self.rels;
-        let found = match content {
-            Some(Content::Picture(d)) => rels
-                .images
+        let found = drawn.and_then(|d| {
+            rels.images
                 .iter()
                 .find(|(id, _)| id == d.image)
                 .and_then(|(_, name)| name.as_ref())
-                .map(|name| (d, name)),
-            _ => None,
-        };
+                .map(|name| (d, name))
+        });
         let Some((drawn, name)) = found else {
             self.report.pictures += 1;
             return;
@@ -658,9 +657,10 @@ impl<'a> Walker<'a> {
         if let Some(uri) = drawn.link.and_then(|id| self.hyperlink(id)) {
             style.link = Some(self.link_index(Link::Uri(uri.to_string())));
         }
+        let link = style.link;
         match drawn.place {
             Place::Inline => out.push(Inline::Picture(picture, style)),
-            Place::Float(position) => out.push(Inline::Float(picture, position)),
+            Place::Float(position) => out.push(Inline::Float(picture, position, link)),
             Place::Line { x, x_from, space } => {
                 let position = Position {
                     x,
@@ -670,7 +670,7 @@ impl<'a> Walker<'a> {
                     behind: false,
                 };
                 // One line exactly the picture's height, which is drawn at its top.
-                self.lines.push(Paragraph {
+                self.wrapped.push(Paragraph {
                     style: ParagraphStyle {
                         space_before: space.0,
                         space_after: space.1,
@@ -678,7 +678,7 @@ impl<'a> Walker<'a> {
                         keep_next: true,
                         ..ParagraphStyle::default()
                     },
-                    inlines: vec![Inline::Float(picture, position)],
+                    inlines: vec![Inline::Float(picture, position, link)],
                     mark: style,
                     outline: None,
                     anchors: Vec::new(),

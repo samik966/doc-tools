@@ -178,7 +178,6 @@ name = "docx-wasm"
 version = "0.1.0"
 dependencies = [
  "docx",
- "pdf-image",
  "typeset",
  "wasm-bindgen",
 ]

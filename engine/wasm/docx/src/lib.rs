@@ -43,20 +43,17 @@ impl Conversion {
     /// to `decoded`. Those left as they are aren't drawn.
     pub fn undecoded(&self) -> Vec<u32> {
         self.document
-            .images
-            .iter()
-            .enumerate()
-            .filter(|(_, image)| {
-                matches!(image, ImageData::Encoded(data) if !pdf_image::can_embed(data))
-            })
-            .filter_map(|(i, _)| u32::try_from(i).ok())
+            .undecoded()
+            .into_iter()
+            .filter_map(|i| u32::try_from(i).ok())
             .collect()
     }
 
-    /// The file of image `index`, as stored in the document.
-    pub fn image(&self, index: u32) -> Vec<u8> {
-        match self.document.images.get(index as usize) {
-            Some(ImageData::Encoded(data)) => data.clone(),
+    /// The file of image `index`, as stored in the document. Taken out:
+    /// pass the decoded result to `decoded`, or the image isn't drawn.
+    pub fn image(&mut self, index: u32) -> Vec<u8> {
+        match self.document.images.get_mut(index as usize) {
+            Some(ImageData::Encoded(data)) => std::mem::take(data),
             _ => Vec::new(),
         }
     }

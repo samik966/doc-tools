@@ -13,7 +13,6 @@ crate-type = ["cdylib"]
 [dependencies]
 docx.workspace = true
 typeset.workspace = true
-pdf-image.workspace = true
 wasm-bindgen.workspace = true
 
 [lints]

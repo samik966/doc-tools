@@ -257,7 +257,7 @@ fn metrics(fonts: &Fonts, style: &RunStyle) -> (f32, f32) {
 }
 
 /// A picture outside the text flow, drawn with the line holding item `at`.
-type Floating<'a> = (usize, &'a Picture, &'a Position);
+type Floating<'a> = (usize, &'a Picture, &'a Position, Option<usize>);
 
 /// Measure a paragraph's characters and find its break opportunities; also
 /// the paragraph's floating pictures.
@@ -280,8 +280,8 @@ fn items<'a>(
             Inline::Field(_, s) => ("0", s),
             // Breaks are allowed on both sides (UAX #14 class CB).
             Inline::Picture(_, s) => ("\u{FFFC}", s),
-            Inline::Float(picture, position) => {
-                floats.push((items.len(), picture, position));
+            Inline::Float(picture, position, link) => {
+                floats.push((items.len(), picture, position, *link));
                 continue;
             }
         };
@@ -1106,6 +1106,8 @@ fn draw_flow(
                 if at.line == 0 {
                     y += m.before;
                 }
+                // The paragraph's top on this page.
+                let top = y;
                 while let (Some(line), Some(&(height, baseline))) =
                     (m.lines.get(at.line), m.heights.get(at.line))
                 {
@@ -1115,7 +1117,7 @@ fn draw_flow(
                     if at.line == 0 && marks {
                         mark(layout, m.paragraph, pager.pages.len().saturating_sub(1), y);
                     }
-                    emit_line(pager, fonts, &mut layout.text, m, line, y + baseline);
+                    emit_line(pager, fonts, &mut layout.text, m, line, (y + baseline, top));
                     y += height;
                     at.line += 1;
                     drawn = true;
@@ -1378,6 +1380,8 @@ fn place_paragraph(
         if count == 0 && pager.empty {
             count = fit.max(1); // a line taller than the page still goes somewhere
         }
+        // The paragraph's top on this page.
+        let paragraph_top = pager.y;
         for line_index in index..index + count {
             let (Some(line), Some(&(height, baseline))) =
                 (lines.get(line_index), heights.get(line_index))
@@ -1388,7 +1392,7 @@ fn place_paragraph(
             if line_index == 0 {
                 start = Some((pager.pages.len().saturating_sub(1), top));
             }
-            emit_line(pager, fonts, text, m, line, top + baseline);
+            emit_line(pager, fonts, text, m, line, (top + baseline, paragraph_top));
             pager.y += height;
             pager.empty = false;
             if line.page_break {
@@ -1470,7 +1474,7 @@ fn emit_line(
     text: &mut GlyphText,
     m: &Measured,
     line: &Line,
-    baseline: f32,
+    (baseline, paragraph_top): (f32, f32),
 ) {
     let style = &m.paragraph.style;
     let setup = pager.setup;
@@ -1617,12 +1621,18 @@ fn emit_line(
         }
     }
     page.runs.extend(current.take());
-    place_floats(page, setup, m, line, baseline);
+    place_floats(page, setup, m, line, (baseline, paragraph_top));
 }
 
 /// Place the floating pictures anchored in `line`, which has its baseline
-/// at `baseline`.
-fn place_floats(page: &mut Page, setup: PageSetup, m: &Measured, line: &Line, baseline: f32) {
+/// at `baseline`, in a paragraph whose top on this page is `paragraph_top`.
+fn place_floats(
+    page: &mut Page,
+    setup: PageSetup,
+    m: &Measured,
+    line: &Line,
+    (baseline, paragraph_top): (f32, f32),
+) {
     let in_line = |at: usize| line.start <= at && (at < line.end || line.last);
     if !m.floats.iter().any(|&(at, ..)| in_line(at)) {
         return;
@@ -1633,26 +1643,40 @@ fn place_floats(page: &mut Page, setup: PageSetup, m: &Measured, line: &Line, ba
         .position(|l| l.start == line.start)
         .unwrap_or(0);
     let line_top = baseline - m.heights.get(index).map_or(0.0, |&(_, b)| b);
-    // The paragraph's top on this page, as far as its earlier lines reach.
-    let above: f32 = m.heights.iter().take(index).map(|&(h, _)| h).sum();
-    let paragraph_top = (line_top - above).max(0.0);
-    for &(_, picture, position) in m.floats.iter().filter(|&&(at, ..)| in_line(at)) {
+    for &(_, picture, position, link) in m.floats.iter().filter(|&&(at, ..)| in_line(at)) {
         let (left, width) = match position.x_from {
             HFrom::Page => (0.0, setup.width),
             HFrom::Margin => (setup.left, setup.width - setup.left - setup.right),
+            HFrom::LeftMargin => (0.0, setup.left),
+            HFrom::RightMargin => (setup.width - setup.right, setup.right),
         };
         let (top, height) = match position.y_from {
             VFrom::Page => (0.0, setup.height),
             VFrom::Margin => (setup.top, setup.height - setup.top - setup.bottom),
+            VFrom::TopMargin => (0.0, setup.top),
+            VFrom::BottomMargin => (setup.height - setup.bottom, setup.bottom),
             VFrom::Paragraph => (paragraph_top, 0.0),
             VFrom::Line => (line_top, 0.0),
         };
+        let (x, y) = (
+            offset(position.x, left, width, picture.width),
+            offset(position.y, top, height, picture.height),
+        );
         page.images.push(PlacedImage {
-            x: offset(position.x, left, width, picture.width),
-            y: offset(position.y, top, height, picture.height),
+            x,
+            y,
             picture: *picture,
             behind: position.behind,
         });
+        if let Some(link) = link {
+            page.links.push(LinkArea {
+                x,
+                y,
+                width: picture.width,
+                height: picture.height,
+                link,
+            });
+        }
     }
 }
 
@@ -1898,9 +1922,9 @@ mod tests {
         let plain = document(vec![paragraph("Text", ParagraphStyle::default())]);
         let p = Paragraph {
             inlines: vec![
-                Inline::Float(picture, at(VFrom::Paragraph)),
+                Inline::Float(picture, at(VFrom::Paragraph), None),
                 Inline::Text("Text".into(), body()),
-                Inline::Float(picture, at(VFrom::Margin)),
+                Inline::Float(picture, at(VFrom::Margin), None),
             ],
             ..paragraph("", ParagraphStyle::default())
         };
@@ -1909,6 +1933,77 @@ mod tests {
         assert_eq!(page.runs, layout(&plain, &fonts).pages[0].runs);
         let xs: Vec<(f32, f32)> = page.images.iter().map(|i| (i.x, i.y)).collect();
         assert_eq!(xs, [(256.0, 77.0), (256.0, 77.0)]);
+    }
+
+    #[test]
+    fn floats_in_the_margins_carry_their_links() {
+        use crate::model::{HFrom, Offset, Picture, Position, Sides, VFrom};
+        let fonts = fonts();
+        let picture = Picture {
+            image: 0,
+            width: 40.0,
+            height: 20.0,
+            crop: Sides::default(),
+        };
+        let corner = Position {
+            x: Offset::Center,
+            x_from: HFrom::RightMargin,
+            y: Offset::End,
+            y_from: VFrom::BottomMargin,
+            behind: false,
+        };
+        let p = Paragraph {
+            inlines: vec![Inline::Float(picture, corner, Some(0))],
+            ..paragraph("", ParagraphStyle::default())
+        };
+        let laid = layout(&document(vec![p]), &fonts);
+        let page = &laid.pages[0];
+        // Centred in the 72 pt right margin, at the page's foot.
+        assert_eq!((page.images[0].x, page.images[0].y), (556.0, 772.0));
+        let link = page.links[0];
+        assert_eq!(
+            (link.x, link.y, link.width, link.height, link.link),
+            (556.0, 772.0, 40.0, 20.0, 0)
+        );
+    }
+
+    #[test]
+    fn a_float_by_its_paragraph_goes_by_the_part_on_its_page() {
+        use crate::model::{HFrom, Offset, Picture, Position, Sides, VFrom};
+        let fonts = fonts();
+        let picture = Picture {
+            image: 0,
+            width: 40.0,
+            height: 20.0,
+            crop: Sides::default(),
+        };
+        let position = Position {
+            x: Offset::Start,
+            x_from: HFrom::Margin,
+            y: Offset::At(5.0),
+            y_from: VFrom::Paragraph,
+            behind: false,
+        };
+        let spacer = ParagraphStyle {
+            space_before: 600.0,
+            ..ParagraphStyle::default()
+        };
+        // Starts at the foot of page 1; the picture is in its last line, on page 2.
+        let long = Paragraph {
+            inlines: vec![
+                Inline::Text("word ".repeat(200), body()),
+                Inline::Float(picture, position, None),
+            ],
+            ..paragraph("", ParagraphStyle::default())
+        };
+        let laid = layout(&document(vec![paragraph("x", spacer), long]), &fonts);
+        assert!(
+            laid.pages[0].runs.len() > 1,
+            "the paragraph starts on page 1"
+        );
+        assert!(laid.pages[0].images.is_empty());
+        let image = laid.pages[1].images[0];
+        assert_eq!((image.x, image.y), (72.0, 77.0));
     }
 
     #[test]
