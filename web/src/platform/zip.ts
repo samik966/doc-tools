@@ -10,6 +10,8 @@ import { EngineError } from './errors';
 export interface ZipEntry {
   name: string;
   data: Uint8Array;
+  /** Stored as is by `zipDeflated`, for data already compressed (JPEG). */
+  store?: boolean;
 }
 
 /** An entry whose data stays in a Blob (e.g. from `convertToBlob`). */
@@ -168,15 +170,19 @@ export function zip(entries: ZipEntry[], date = new Date()): Uint8Array {
   );
 }
 
-/** Build a ZIP archive in memory with every entry deflated. */
+/** Build a ZIP archive in memory with every entry deflated, but those to `store`. */
 export async function zipDeflated(entries: ZipEntry[], date = new Date()): Promise<Uint8Array> {
-  const packed = await Promise.all(entries.map((e) => deflateRaw(e.data)));
-  const members = entries.map((e, i) => ({
-    name: e.name,
-    size: e.data.length,
-    crc: crc32(e.data),
-    packed: packed[i]?.length ?? 0,
-  }));
+  const packed = await Promise.all(
+    entries.map((e) => (e.store ? Promise.resolve(e.data) : deflateRaw(e.data))),
+  );
+  const members = entries.map(
+    (e, i): Member => ({
+      name: e.name,
+      size: e.data.length,
+      crc: crc32(e.data),
+      ...(e.store ? {} : { packed: packed[i]?.length ?? 0 }),
+    }),
+  );
   return write(members, packed, date);
 }
 

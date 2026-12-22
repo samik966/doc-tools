@@ -14,15 +14,20 @@
 //!
 //! Tables are taken out before step 2: drawn ones by their lines (see
 //! `table`), borderless ones as rows of text aligned in columns. Their
-//! cells' lines become paragraphs the same way.
+//! cells' lines become paragraphs the same way. Headers and footers leave
+//! the pages first, and pictures go into the order as tables do.
 
 mod lists;
+mod margins;
+mod pictures;
 mod tables;
 
 use crate::table;
 pub use crate::table::{Border, GridCell};
-use crate::text::{Glyph, PageText};
+use crate::text::{Glyph, PageText, View};
 use lists::{lists, Marker};
+pub use margins::{Field, Margin, MarginLine, Margins, Piece};
+use pictures::Pic;
 use tables::{borderless, cut, draft, outer, Draft, Item};
 
 /// Horizontal alignment, as `w:jc` writes it.
@@ -44,6 +49,18 @@ pub struct Run {
     pub bold: bool,
     pub italic: bool,
     pub color: [u8; 3],
+    /// The link it is in, from 1; 0 for none.
+    pub link: u32,
+}
+
+/// A picture as the document shows it: its index in the document's
+/// pictures, and its size in points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Figure {
+    pub image: usize,
+    pub view: View,
+    pub width: f32,
+    pub height: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +86,8 @@ pub struct Paragraph {
     /// A right tab stop with a dot leader, from the text area's left edge,
     /// in points; the text holds the tab.
     pub tab: Option<f32>,
+    /// Pictures side by side, in a paragraph of their own.
+    pub figures: Vec<Figure>,
     /// Its dominant size, for heading levels.
     size: f32,
     /// The bullet or number it starts with, before lists are settled.
@@ -141,6 +160,7 @@ pub struct Flow {
     pub setups: Vec<Setup>,
     pub blocks: Vec<Block>,
     pub lists: Vec<List>,
+    pub margins: Margins,
 }
 
 impl Flow {
@@ -650,13 +670,14 @@ impl Context<'_> {
                     // A space takes the style of the text before it.
                     let same = runs.last().is_some_and(|r| {
                         g.ch == ' '
-                            || (r.font, r.size, r.bold, r.italic, r.color)
+                            || (r.font, r.size, r.bold, r.italic, r.color, r.link)
                                 == (
                                     style.font,
                                     style.size,
                                     style.bold,
                                     style.italic,
                                     style.color,
+                                    style.link,
                                 )
                     });
                     if !same {
@@ -688,6 +709,7 @@ impl Context<'_> {
             bold: self.is_bold(g),
             italic: self.styles.get(usize::from(g.font)).is_some_and(|s| s.1),
             color: g.color,
+            link: g.link,
         }
     }
 
@@ -798,6 +820,7 @@ impl Context<'_> {
             page,
             list: None,
             tab,
+            figures: Vec::new(),
             size,
             marker,
         })
@@ -817,12 +840,30 @@ fn median(mut values: Vec<f32>) -> Option<f32> {
 /// The blocks of `pages` in reading order, the setup of each page, and
 /// the lists. Finding drawn tables spends `work`; out of it, no more are
 /// found, and the caller fails the conversion.
-pub fn reflow(pages: &[PageText], styles: &Styles, work: &mut usize) -> Flow {
+pub fn reflow(
+    pages: &[PageText],
+    styles: &Styles,
+    work: &mut usize,
+    read: &mut dyn FnMut(usize) -> bool,
+) -> Flow {
     let cx = Context { pages, styles };
     let mut items: Vec<Item> = Vec::new();
     let mut areas = Vec::with_capacity(pages.len());
-    for (n, page) in pages.iter().enumerate() {
-        let mut frags = fragments(n, &page.glyphs);
+    let all: Vec<Vec<Fragment>> = pages
+        .iter()
+        .enumerate()
+        .map(|(n, p)| fragments(n, &p.glyphs))
+        .collect();
+    let found = margins::find(&cx, &all, pages, read);
+    for (n, (page, frags)) in pages.iter().zip(all).enumerate() {
+        let skip = found.frags.get(n).map_or(&[][..], Vec::as_slice);
+        let mut frags: Vec<Fragment> = frags
+            .into_iter()
+            .zip(skip.iter().copied().chain(std::iter::repeat(false)))
+            .filter_map(|(f, s)| (!s).then_some(f))
+            .collect();
+        let skip = found.pics.get(n).map_or(&[][..], Vec::as_slice);
+        let pics = pictures::keep(page, n, &frags, skip, work, read);
         let grids = if frags.len() > MAX_FRAGMENTS {
             Vec::new()
         } else {
@@ -850,11 +891,27 @@ pub fn reflow(pages: &[PageText], styles: &Styles, work: &mut usize) -> Flow {
                 None => rest.push(*f),
             }
         }
-        let drafts: Vec<Draft> = grids
+        let mut drafts: Vec<Draft> = grids
             .into_iter()
             .zip(owned)
             .filter_map(|(grid, cells)| draft(&frags, n, grid, cells))
             .collect();
+        // Pictures in a table go to its cells; the rest are ordered.
+        let mut loose: Vec<Pic> = Vec::new();
+        for p in pics {
+            let (x, y) = ((p.x0 + p.x1) / 2.0, (p.top + p.bottom) / 2.0);
+            if !drafts.iter_mut().any(|d| d.take(p, x, y)) {
+                loose.push(p);
+            }
+        }
+        for p in &loose {
+            area = (
+                area.0.min(p.x0),
+                area.1.max(p.x1),
+                area.2.min(p.top),
+                area.3.max(p.bottom),
+            );
+        }
         for d in &drafts {
             let (x0, x1) = (
                 d.xs.first().copied().unwrap_or(area.0),
@@ -878,8 +935,9 @@ pub fn reflow(pages: &[PageText], styles: &Styles, work: &mut usize) -> Flow {
         } else {
             xy_cut(&rest, frame)
         };
-        // Each table goes after the last block above it in its column;
-        // failing that, before the first in its column, or the first below.
+        // Each table or picture goes after the last block above it in its
+        // column; failing that, before the first in its column, or the
+        // first below.
         let spans: Vec<(f32, f32, f32)> = blocks
             .iter()
             .map(|(block, _)| {
@@ -891,37 +949,42 @@ pub fn reflow(pages: &[PageText], styles: &Styles, work: &mut usize) -> Flow {
                     })
             })
             .collect();
-        let mut placed: Vec<(usize, Draft)> = drafts
+        let place = |x0: f32, x1: f32, top: f32| {
+            let over = |s: &(f32, f32, f32)| s.1 < x1 && x0 < s.2;
+            let after = spans
+                .iter()
+                .rposition(|s| over(s) && s.0 < top)
+                .map(|i| i + 1);
+            after
+                .or_else(|| spans.iter().position(over))
+                .or_else(|| spans.iter().position(|s| s.0 > top))
+                .unwrap_or(spans.len())
+        };
+        let mut placed: Vec<(usize, f32, Item)> = drafts
             .into_iter()
             .map(|d| {
-                let (x0, x1) = (
-                    d.xs.first().copied().unwrap_or(0.0),
-                    d.xs.last().copied().unwrap_or(0.0),
-                );
-                let over = |s: &(f32, f32, f32)| s.1 < x1 && x0 < s.2;
-                let after = spans
-                    .iter()
-                    .rposition(|s| over(s) && s.0 < d.top)
-                    .map(|i| i + 1);
-                let at = after
-                    .or_else(|| spans.iter().position(over))
-                    .or_else(|| spans.iter().position(|s| s.0 > d.top))
-                    .unwrap_or(spans.len());
-                (at, d)
+                let x0 = d.xs.first().copied().unwrap_or(0.0);
+                let x1 = d.xs.last().copied().unwrap_or(0.0);
+                (place(x0, x1, d.top), d.top, Item::Table(d))
             })
+            .chain(
+                loose
+                    .into_iter()
+                    .map(|p| (place(p.x0, p.x1, p.top), p.top, Item::Picture(p))),
+            )
             .collect();
-        placed.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.top.total_cmp(&b.1.top)));
+        placed.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
         let mut placed = placed.into_iter().peekable();
         let mut here: Vec<Item> = Vec::new();
         for (n, (block, frame)) in blocks.into_iter().enumerate() {
-            while let Some((_, d)) = placed.next_if(|p| p.0 <= n) {
-                here.push(Item::Table(d));
+            while let Some((_, _, item)) = placed.next_if(|p| p.0 <= n) {
+                here.push(item);
             }
             let mut lines_out = Vec::new();
             lines(&rest, &block, frame, &mut lines_out);
             here.extend(lines_out.into_iter().map(Item::Line));
         }
-        here.extend(placed.map(|p| Item::Table(p.1)));
+        here.extend(placed.map(|p| p.2));
         for item in borderless(&cx, here) {
             match item {
                 Item::Table(d) => cx.push_table(&mut items, d),
@@ -930,11 +993,30 @@ pub fn reflow(pages: &[PageText], styles: &Styles, work: &mut usize) -> Flow {
         }
     }
     let setups = setups(pages, &areas);
-    // Paragraphs: runs of lines that continue each other; tables between.
+    // Paragraphs: runs of lines that continue each other; tables and
+    // pictures, side by side in one paragraph, between.
     let mut blocks: Vec<Block> = Vec::new();
     let mut group: Vec<Line> = Vec::new();
+    let mut pics: Vec<Pic> = Vec::new();
     let mut last: Option<(usize, f32)> = None; // page and baseline of the last line
+    let text_area = |page: usize| {
+        let s = setups.get(page).copied().unwrap_or(DEFAULT);
+        (s.left, s.width - s.right, s.height - s.top - s.bottom)
+    };
     for item in items {
+        if !matches!(item, Item::Line(_)) && !group.is_empty() {
+            let p = cx.paragraph(&std::mem::take(&mut group), &setups, &mut last, false);
+            blocks.extend(p.map(Block::Paragraph));
+        }
+        let beside = |p: &Pic| {
+            pics.last()
+                .is_some_and(|q| q.page == p.page && p.top < q.bottom && q.top < p.bottom)
+        };
+        if !matches!(&item, Item::Picture(p) if beside(p)) && !pics.is_empty() {
+            let at = text_area(pics.first().map_or(0, |p| p.page));
+            let p = cx.figure(&std::mem::take(&mut pics), at, &mut last, false);
+            blocks.extend(p.map(Block::Paragraph));
+        }
         match item {
             Item::Line(line) => {
                 if !group.is_empty() && !cx.continues(&group, &line) {
@@ -943,13 +1025,8 @@ pub fn reflow(pages: &[PageText], styles: &Styles, work: &mut usize) -> Flow {
                 }
                 group.push(line);
             }
-            Item::Table(d) => {
-                if !group.is_empty() {
-                    let p = cx.paragraph(&std::mem::take(&mut group), &setups, &mut last, false);
-                    blocks.extend(p.map(Block::Paragraph));
-                }
-                blocks.push(Block::Table(cx.table(d, &setups, &mut last)));
-            }
+            Item::Table(d) => blocks.push(Block::Table(cx.table(d, &setups, &mut last))),
+            Item::Picture(p) => pics.push(p),
         }
     }
     if !group.is_empty() {
@@ -958,12 +1035,18 @@ pub fn reflow(pages: &[PageText], styles: &Styles, work: &mut usize) -> Flow {
                 .map(Block::Paragraph),
         );
     }
+    if !pics.is_empty() {
+        let at = text_area(pics.first().map_or(0, |p| p.page));
+        blocks.extend(cx.figure(&pics, at, &mut last, false).map(Block::Paragraph));
+    }
     let lists = lists(&mut blocks);
     headings(&mut blocks);
+    let margins = cx.margins(&found, &setups);
     Flow {
         setups,
         blocks,
         lists,
+        margins,
     }
 }
 
@@ -1083,6 +1166,7 @@ fn headings(blocks: &mut [Block]) {
             .is_some_and(|r| r.text.ends_with(['.', ',', ';']));
         p.list.is_none()
             && p.tab.is_none()
+            && !p.runs.is_empty()
             && text <= 200
             && !ends
             && (p.size >= 1.15 * body || (bold && p.size >= 0.95 * body && text <= 120))
@@ -1186,6 +1270,7 @@ mod tests {
                     font: 0,
                     color: [0, 0, 0],
                     heavy: false,
+                    link: 0,
                 });
             }
         }
@@ -1203,7 +1288,7 @@ mod tests {
 
     fn flow(pages: &[PageText]) -> Flow {
         let mut work = usize::MAX;
-        reflow(pages, &[(false, false, false)], &mut work)
+        reflow(pages, &[(false, false, false)], &mut work, &mut |_| true)
     }
 
     fn reflowed(pages: &[PageText]) -> Vec<Paragraph> {
@@ -1352,6 +1437,7 @@ mod tests {
                 font: 0,
                 color: [0, 0, 0],
                 heavy: false,
+                link: 0,
             });
         }
         lines

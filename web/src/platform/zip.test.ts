@@ -76,4 +76,13 @@ describe('zip', () => {
     // The central directory starts right after the data.
     expect(view.getUint32(archive.length - 22 + 16, true)).toBe(35 + packed);
   });
+
+  it('stores entries marked to store', async () => {
+    const data = text('abc'.repeat(100));
+    const archive = await zipDeflated([{ name: 'a.jpg', data, store: true }]);
+    const view = new DataView(archive.buffer);
+    expect(view.getUint16(8, true)).toBe(0);
+    expect(view.getUint32(18, true)).toBe(300);
+    expect(archive.subarray(35, 335)).toEqual(data);
+  });
 });

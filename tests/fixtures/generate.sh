@@ -467,3 +467,11 @@ cp "$tmp/article.pdf" article.pdf
 soffice --headless --convert-to pdf --outdir "$tmp" lists.docx tables.docx >/dev/null
 cp "$tmp/lists.pdf" lists.pdf
 cp "$tmp/tables.pdf" tables.pdf
+
+# 16. headers.pdf and pictures.pdf: headers.docx and pictures.docx as
+#     LibreOffice prints them, for PDF → Word: a title page, odd and even
+#     headers, "Page N of M" footers and web and mail links; pictures in
+#     the line, beside text, behind text and with transparency.
+soffice --headless --convert-to pdf --outdir "$tmp" headers.docx pictures.docx >/dev/null
+cp "$tmp/headers.pdf" headers.pdf
+cp "$tmp/pictures.pdf" pictures.pdf

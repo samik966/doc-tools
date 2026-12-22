@@ -158,6 +158,65 @@ fn converts_lists_and_contents() {
 }
 
 #[test]
+fn carries_headers_footers_and_links() {
+    let c = convert(fixture("headers.pdf")).unwrap();
+    let names: Vec<&str> = c.parts.iter().map(|p| p.0.as_str()).collect();
+    for n in [
+        "word/header1.xml",
+        "word/header3.xml",
+        "word/footer1.xml",
+        "word/footer3.xml",
+    ] {
+        assert!(names.contains(&n), "{n}: {names:?}");
+    }
+    let doc = part(&c, "word/document.xml");
+    // A title page, with odd and even pages' own headers.
+    assert!(doc.contains("<w:titlePg/>"));
+    assert!(doc.contains(r#"<w:headerReference w:type="even" r:id="rIdHeaderEven"/>"#));
+    assert!(part(&c, "word/settings.xml").contains("<w:evenAndOddHeaders/>"));
+    assert!(part(&c, "word/header3.xml").contains("Synthetic report, even page"));
+    // The odd pages' header moves between page styles and is found on
+    // odd pages only, so it must keep one height to count: it stays text.
+    assert!(!part(&c, "word/header1.xml").contains("Synthetic"));
+    // "Page N of M" as fields, out of the body.
+    let footer = part(&c, "word/footer1.xml");
+    assert!(footer.contains(r#"w:instr=" PAGE ""#) && footer.contains(r#"w:instr=" NUMPAGES ""#));
+    let text: String = paragraphs(&doc).iter().map(|p| p.1.clone()).collect();
+    assert!(!text.contains("Page 2 of 5") && !text.contains("even page"));
+    // Web and mail links; the contents' links within the document are text.
+    let rels = part(&c, "word/_rels/document.xml.rels");
+    assert!(rels.contains(r#"Target="https://example.com/" TargetMode="External""#));
+    assert!(rels.contains(r#"Target="mailto:someone@example.com" TargetMode="External""#));
+    assert_eq!(doc.matches("<w:hyperlink ").count(), 2);
+    assert!(part(&c, "[Content_Types].xml").contains("header+xml"));
+}
+
+#[test]
+fn carries_pictures() {
+    let c = convert(fixture("pictures.pdf")).unwrap();
+    let media: Vec<&str> = c
+        .parts
+        .iter()
+        .map(|p| p.0.as_str())
+        .filter(|n| n.starts_with("word/media/"))
+        .collect();
+    assert_eq!(media.len(), 4, "{media:?}");
+    let doc = part(&c, "word/document.xml");
+    // One picture is shown twice; the one behind the text is left out.
+    assert_eq!(doc.matches("<w:drawing>").count(), 5);
+    assert_eq!(c.report.pictures, 0);
+    // The soft mask became the PNG's alpha.
+    let png = c
+        .parts
+        .iter()
+        .filter(|p| p.0.starts_with("word/media/"))
+        .filter(|p| p.1.get(25) == Some(&6))
+        .count();
+    assert_eq!(png, 1);
+    assert!(part(&c, "[Content_Types].xml").contains(r#"Extension="png""#));
+}
+
+#[test]
 fn reads_every_fixture() {
     for name in [
         "text-2p.pdf",
@@ -281,6 +340,54 @@ fn writes_separation_text_black_and_drops_text_off_the_page() {
     assert_eq!(ps.len(), 1);
     assert_eq!(ps[0].1, "Shown");
     assert!(!doc.contains("w:color"), "{doc}");
+}
+
+#[test]
+fn crops_flips_and_masks_pictures() {
+    // A 4-bit palette of 256 colours, drawn mirrored and half clipped
+    // away; and a gray image whose colour key hides its first pixel.
+    let palette = "00".repeat(768);
+    let bodies = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+         /Resources << /XObject << /A 5 0 R /B 6 0 R >> >> >>"
+            .to_string(),
+        stream(
+            "",
+            "q 0 0 150 792 re W n -100 0 0 50 200 600 cm /A Do Q \
+             q 100 0 0 50 300 600 cm /B Do Q",
+        ),
+        stream(
+            &format!(
+                "/Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 4 \
+                 /ColorSpace [/Indexed /DeviceRGB 255 <{palette}>] /Filter /ASCIIHexDecode"
+            ),
+            "01>",
+        ),
+        stream(
+            "/Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 \
+             /ColorSpace /DeviceGray /Mask [0 0] /Filter /ASCIIHexDecode",
+            "00FF>",
+        ),
+    ];
+    let c = convert(pdf(&bodies)).unwrap();
+    assert_eq!(c.report.pictures, 0);
+    let doc = part(&c, "word/document.xml");
+    assert!(doc.contains(r#"<a:srcRect l="50000"/>"#), "{doc}");
+    assert!(doc.contains(r#"<a:xfrm flipH="1">"#), "{doc}");
+    let media: Vec<&Vec<u8>> = c
+        .parts
+        .iter()
+        .filter(|p| p.0.starts_with("word/media/"))
+        .map(|p| &p.1)
+        .collect();
+    assert_eq!(media.len(), 2);
+    // The palette is cut to the 16 colours 4 bits name.
+    let plte = media[0].windows(4).position(|w| w == b"PLTE").unwrap();
+    assert_eq!(media[0][plte - 1], 48);
+    // Gray with alpha (colour type 4).
+    assert_eq!(media[1][25], 4);
 }
 
 #[test]

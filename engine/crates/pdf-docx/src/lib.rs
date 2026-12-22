@@ -13,6 +13,7 @@
 mod cmap;
 mod encoding;
 mod font;
+mod image;
 mod reflow;
 mod table;
 mod text;
@@ -62,17 +63,20 @@ impl fmt::Display for Error {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Report {
     pub pages: usize,
-    /// Pages that are a picture without text: scans, which need OCR.
+    /// Pages that are a picture without text: scans, kept as pictures.
     pub scanned: usize,
     /// Characters whose font doesn't say what they are.
     pub unknown: usize,
     /// Characters not upright on the page, left out.
     pub turned: usize,
+    /// Pictures left out: in a form Word can't show, turned, or past the
+    /// memory pictures may take.
+    pub pictures: usize,
 }
 
 /// A Word document's parts: each name in the package and its contents.
 pub struct Converted {
-    pub parts: Vec<(&'static str, Vec<u8>)>,
+    pub parts: Vec<(String, Vec<u8>)>,
     pub report: Report,
 }
 
@@ -84,17 +88,19 @@ pub fn convert(data: Vec<u8>) -> Result<Converted, Error> {
         LoadPdfError::Invalid => Error::InvalidPdf,
     })?;
     let mut fonts = text::Fonts::default();
+    let mut assets = text::Assets::default();
     let mut pages = Vec::new();
     let mut report = Report::default();
     let mut work = text::MAX_WORK;
     for page in pdf.pages().iter() {
-        let read = text::read(page, &mut fonts, &mut work);
+        let read = text::read(page, &mut fonts, &mut assets, &mut work);
         if work == 0 {
             return Err(Error::TooLarge);
         }
         report.pages += 1;
         report.unknown += read.unknown;
         report.turned += read.turned;
+        report.pictures += read.skewed;
         if read.covered && read.glyphs.iter().all(|g| g.ch.is_whitespace()) {
             report.scanned += 1;
         }
@@ -105,33 +111,14 @@ pub fn convert(data: Vec<u8>) -> Result<Converted, Error> {
         .iter()
         .map(|f| (f.bold, f.italic, f.fixed))
         .collect();
-    let flow = reflow::reflow(&pages, &styles, &mut work);
+    let flow = reflow::reflow(&pages, &styles, &mut work, &mut |i| assets.images.read(i));
     drop(pages);
     if work == 0 {
         return Err(Error::TooLarge);
     }
-    let defaults = write::defaults(&flow.paragraphs());
-    let document = write::document(&flow, &fonts.list, &defaults);
-    let numbering = write::numbering(&flow.lists);
-    let styles = write::styles(&fonts.list, &defaults);
-    Ok(Converted {
-        parts: vec![
-            (
-                "[Content_Types].xml",
-                write::CONTENT_TYPES.as_bytes().to_vec(),
-            ),
-            ("_rels/.rels", write::PACKAGE_RELS.as_bytes().to_vec()),
-            ("word/document.xml", document.into_bytes()),
-            ("word/styles.xml", styles.into_bytes()),
-            ("word/numbering.xml", numbering.into_bytes()),
-            ("word/settings.xml", write::SETTINGS.as_bytes().to_vec()),
-            (
-                "word/_rels/document.xml.rels",
-                write::DOCUMENT_RELS.as_bytes().to_vec(),
-            ),
-        ],
-        report,
-    })
+    report.pictures += assets.images.left_out;
+    let parts = write::package(&flow, &fonts.list, &mut assets.images.list, &assets.links);
+    Ok(Converted { parts, report })
 }
 
 #[cfg(test)]

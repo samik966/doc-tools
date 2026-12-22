@@ -10,7 +10,7 @@ use wasm_bindgen::prelude::*;
 /// of each crosses into JavaScript. Free it with `free()` when done.
 #[wasm_bindgen]
 pub struct Document {
-    parts: Vec<(&'static str, Vec<u8>)>,
+    parts: Vec<(String, Vec<u8>)>,
     report: pdf_docx::Report,
 }
 
@@ -30,7 +30,7 @@ impl Document {
     pub fn names(&self) -> String {
         self.parts
             .iter()
-            .map(|p| p.0)
+            .map(|p| p.0.as_str())
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -45,12 +45,12 @@ impl Document {
 
     /// What the conversion couldn't carry over, as tab-separated lines
     /// (read by `web/src/engines/pdf-docx/worker.ts`): `pages`, `scanned`,
-    /// `unknown` and `turned`, each with a count.
+    /// `unknown`, `turned` and `pictures`, each with a count.
     pub fn report(&self) -> String {
         let r = &self.report;
         format!(
-            "pages\t{}\nscanned\t{}\nunknown\t{}\nturned\t{}\n",
-            r.pages, r.scanned, r.unknown, r.turned
+            "pages\t{}\nscanned\t{}\nunknown\t{}\nturned\t{}\npictures\t{}\n",
+            r.pages, r.scanned, r.unknown, r.turned, r.pictures
         )
     }
 }
