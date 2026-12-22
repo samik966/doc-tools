@@ -209,6 +209,19 @@ impl<'a> Grid<'a> {
         end.min(self.rows.len())
     }
 
+    /// The footnotes referred to from paragraphs in `rows`.
+    fn notes(&self, rows: Range<usize>) -> Vec<usize> {
+        let mut notes = Vec::new();
+        for g in self.cells_in(rows) {
+            for piece in &g.pieces {
+                if let Piece::Paragraph(m) = piece {
+                    notes.extend(m.notes.iter().map(|&(_, n)| n));
+                }
+            }
+        }
+        notes
+    }
+
     /// Draw the whole table from `top`, as content that doesn't break.
     pub(super) fn draw(
         &self,
@@ -233,7 +246,10 @@ impl<'a> Grid<'a> {
         while start < self.rows.len() {
             let end = self.group_end(start);
             let height = self.rows_height(start..end);
-            if pager.y + height > pager.limit() + 0.01 {
+            // As for a line: room below for the start of the rows' notes.
+            let (need, _) =
+                pager.note_room(self.notes(start..end).into_iter(), pager.notes_fresh());
+            if pager.y + height + need > pager.limit() + 0.01 {
                 let splits = end == start + 1 && self.rows.get(start).is_some_and(|r| !r.whole);
                 // On a fresh page even a row kept whole, or the first row of
                 // a group, splits: no page would hold it.
@@ -253,6 +269,7 @@ impl<'a> Grid<'a> {
             self.draw_rows(pager, fonts, layout, start..end, pager.y, true, under);
             pager.y += height;
             pager.empty = false;
+            pager.commit_notes(pager.y);
             fresh = false;
             start = end;
         }
@@ -271,7 +288,10 @@ impl<'a> Grid<'a> {
         let under = Under(rects_len(pager));
         if next >= self.header {
             let rows = 0..self.header;
+            // Notes referred to from the header rows belong to their first page.
+            let pending = pager.pending.len();
             self.draw_rows(pager, fonts, layout, rows.clone(), pager.y, false, under);
+            pager.pending.truncate(pending);
             pager.y += self.rows_height(rows);
         }
         under
@@ -296,8 +316,10 @@ impl<'a> Grid<'a> {
         loop {
             let (top, limit) = (pager.y, pager.limit());
             if first && !fresh {
+                let (need, _) =
+                    pager.note_room(self.notes(r..r + 1).into_iter(), pager.notes_fresh());
                 let room = cells.iter().all(|g| match g.pieces.first() {
-                    Some(piece) => top + g.pad.top + piece.first_line() <= limit,
+                    Some(piece) => top + g.pad.top + piece.first_line() + need <= limit,
                     None => true,
                 });
                 if !room {
@@ -307,7 +329,7 @@ impl<'a> Grid<'a> {
             let mut used: f32 = 0.0;
             let mut done = true;
             for (g, at) in cells.iter().zip(cursors.iter_mut()) {
-                let window = (*at, top + g.pad.top, limit - g.pad.bottom);
+                let window = (*at, None, top + g.pad.top, limit - g.pad.bottom);
                 let (next, height) =
                     draw_flow(pager, fonts, layout, &g.pieces, g.setup, window, true);
                 *at = next;
@@ -321,6 +343,7 @@ impl<'a> Grid<'a> {
             };
             draw_boxes(pager, *under, cells.iter().map(|g| (g, top, height)));
             pager.empty = false;
+            pager.commit_notes(top + height);
             if done {
                 pager.y = top + height;
                 return true;
@@ -375,7 +398,7 @@ impl<'a> Grid<'a> {
             } else {
                 f32::INFINITY
             };
-            let window = (Cursor::default(), y0 + g.pad.top + offset, limit);
+            let window = (Cursor::default(), None, y0 + g.pad.top + offset, limit);
             draw_flow(pager, fonts, layout, &g.pieces, g.setup, window, marks);
         }
     }
@@ -459,7 +482,8 @@ mod tests {
     use super::super::layout;
     use crate::layout::{Fonts, Layout};
     use crate::model::{
-        Align, Block, Border, Cell, Document, ParagraphStyle, Row, RowHeight, Sides, Table, VAlign,
+        Align, Block, Border, Cell, Document, Inline, ParagraphStyle, Row, RowHeight, RunStyle,
+        Sides, Table, VAlign,
     };
     use crate::test_util::{body, document, font, paragraph};
 
@@ -803,6 +827,68 @@ mod tests {
             assert_eq!(page.runs[0].glyphs, first);
             assert!(page.runs[1].glyphs != first);
             assert!(page.runs.last().unwrap().y <= 720.0);
+        }
+    }
+
+    /// A cell referring to footnote `n`, whose text is set at 9 pt.
+    fn with_note(mut c: Cell, n: usize) -> Cell {
+        if let Some(Block::Paragraph(p)) = c.blocks.first_mut() {
+            p.inlines.push(Inline::Note(n, "1".into(), body()));
+        }
+        c
+    }
+
+    fn note() -> Vec<Block> {
+        let mut style = body();
+        style.size = 9.0;
+        let mut p = paragraph("Note", ParagraphStyle::default());
+        p.inlines = vec![Inline::Text("Note".into(), style)];
+        vec![Block::Paragraph(p)]
+    }
+
+    /// Pages holding text at 9 pt: footnotes.
+    fn note_pages(laid: &Layout) -> Vec<usize> {
+        (0..laid.pages.len())
+            .filter(|&i| laid.pages[i].runs.iter().any(|r| r.size == 9.0))
+            .collect()
+    }
+
+    #[test]
+    fn a_note_in_a_header_row_is_placed_once() {
+        let mut head = row(vec![with_note(cell("Head"), 0)]);
+        head.header = true;
+        let mut rows = vec![head];
+        rows.extend((0..100).map(|_| row(vec![cell("row")])));
+        let mut d = doc(vec![Block::Table(table(&[200.0], rows))]);
+        d.footnotes = vec![note()];
+        let laid = layout(&d, &fonts());
+        assert!(laid.pages.len() >= 3);
+        assert_eq!(note_pages(&laid), [0]);
+    }
+
+    #[test]
+    fn a_row_moves_with_its_note() {
+        // Wherever the row falls, its note starts on the same page.
+        for before in 40..56 {
+            let mut rows: Vec<Row> = (0..before).map(|_| row(vec![cell("row")])).collect();
+            let mut big = cell("Ref");
+            if let Some(Block::Paragraph(p)) = big.blocks.first_mut() {
+                p.inlines = vec![Inline::Text(
+                    "Ref".into(),
+                    RunStyle {
+                        size: 14.0,
+                        ..body()
+                    },
+                )];
+            }
+            rows.push(row(vec![with_note(big, 0)]));
+            let mut d = doc(vec![Block::Table(table(&[200.0], rows))]);
+            d.footnotes = vec![note()];
+            let laid = layout(&d, &fonts());
+            let reference = (0..laid.pages.len())
+                .find(|&i| laid.pages[i].runs.iter().any(|r| r.size == 14.0))
+                .unwrap();
+            assert_eq!(note_pages(&laid), [reference], "after {before} rows");
         }
     }
 

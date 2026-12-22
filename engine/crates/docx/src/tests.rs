@@ -110,7 +110,7 @@ fn text(p: &Paragraph) -> String {
     p.inlines
         .iter()
         .map(|i| match i {
-            Inline::Text(t, _) => t.as_str(),
+            Inline::Text(t, _) | Inline::Note(_, t, _) => t.as_str(),
             Inline::Tab(_) => "\t",
             Inline::LineBreak | Inline::PageBreak => "\n",
             Inline::Field(..) => "#",
@@ -1078,6 +1078,72 @@ fn places_pictures_by_margin_bands_simple_positions_and_fallbacks() {
     assert!(!ps[2].style.page_break_before);
 }
 
+#[test]
+fn reads_footnotes_and_endnotes_where_they_are_referred_to() {
+    let note = |kind: &str, id: &str, text: &str| {
+        format!(
+            r#"<w:{kind} w:id="{id}"><w:p><w:r><w:{kind}Ref/></w:r><w:r><w:t xml:space="preserve"> {text}</w:t></w:r></w:p></w:{kind}>"#
+        )
+    };
+    let footnotes = format!(
+        r#"<w:footnotes {{W}}><w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>{}{}</w:footnotes>"#,
+        note("footnote", "1", "A note."),
+        note("footnote", "2", "Custom.")
+    )
+    // A note referring to itself is read once.
+    .replace(
+        "</w:footnotes>",
+        r#"<w:footnote w:id="3"><w:p><w:r><w:t>Self</w:t></w:r><w:r><w:footnoteReference w:id="3"/></w:r></w:p></w:footnote></w:footnotes>"#,
+    );
+    let endnotes = format!(
+        // The second starts with a table.
+        r#"<w:endnotes {{W}}>{}<w:endnote w:id="2"><w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:endnote></w:endnotes>"#,
+        note("endnote", "1", "The end.")
+    );
+    let body = r#"<w:p><w:r><w:t>Body</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:endnoteReference w:id="1"/></w:r><w:r><w:footnoteReference w:customMarkFollows="1" w:id="2"/><w:t>*</w:t></w:r><w:r><w:footnoteReference w:id="9"/></w:r><w:r><w:footnoteReference w:id="3"/></w:r><w:r><w:endnoteReference w:id="2"/></w:r></w:p><w:sectPr><w:footnotePr><w:numFmt w:val="upperLetter"/></w:footnotePr></w:sectPr>"#;
+    let file = package(
+        body,
+        "",
+        None,
+        r#"<w:footnotePr><w:numFmt w:val="lowerLetter"/></w:footnotePr>"#,
+        &[
+            ("rIdF", "footnotes", "footnotes.xml", &footnotes),
+            ("rIdE", "endnotes", "endnotes.xml", &endnotes),
+        ],
+    );
+    let (doc, report) = read(&file).unwrap();
+    assert_eq!(
+        report.footnotes, 2,
+        "the one without a note, the one in a note"
+    );
+    let ps = paragraphs(&doc);
+    // The section's own numbering wins over the settings'.
+    assert_eq!(text(ps[0]), "BodyAi*Bii");
+    assert!(matches!(ps[0].inlines[1], Inline::Note(0, ref m, _) if m == "A"));
+    assert!(matches!(ps[0].inlines[3], Inline::Note(1, ref m, _) if m.is_empty()));
+    let Inline::Text(_, ref style) = ps[0].inlines[2] else {
+        panic!("the endnote's mark");
+    };
+    assert_eq!(
+        style.link.map(|l| &doc.links[l]),
+        Some(&Link::Anchor("_Endnote0".into()))
+    );
+    let note_text = |blocks: &[Block]| match &blocks[0] {
+        Block::Paragraph(p) => text(p),
+        Block::Table(_) => String::new(),
+    };
+    assert_eq!(doc.footnotes.len(), 3);
+    assert_eq!(note_text(&doc.footnotes[0]), "A A note.");
+    assert_eq!(note_text(&doc.footnotes[1]), "* Custom.", "the custom mark");
+    assert_eq!(note_text(&doc.footnotes[2]), "Self");
+    assert_eq!(note_text(&doc.endnotes), "i The end.");
+    let Block::Paragraph(end) = &doc.endnotes[0] else {
+        panic!("a paragraph");
+    };
+    assert_eq!(end.anchors, ["_Endnote0"]);
+    assert!(matches!(doc.endnotes[1], Block::Table(_)), "its mark kept");
+}
+
 /// The tables of the first section.
 fn tables(doc: &Document) -> Vec<&Table> {
     doc.sections[0]
@@ -1464,4 +1530,22 @@ fn resolves_edges_and_style_parts_by_each_cells_place() {
     assert_eq!((h.borders.right, i.borders.left), (red, red));
     // A 25% pattern shows as its tint.
     assert_eq!(i.shading, Some([0xBF, 0xBF, 0xBF]));
+}
+
+#[test]
+fn lays_out_libreoffice_notes() {
+    let data = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../tests/fixtures/notes.docx"
+    ))
+    .unwrap();
+    let (doc, _) = read(&data).unwrap();
+    assert_eq!(doc.footnotes.len(), 7, "one in a table cell");
+    assert_eq!(doc.endnotes.len(), 2);
+    let (_, out, report) = convert(&data);
+    assert_eq!(report, Report::default());
+    // The long note continues on page 2, as in LibreOffice, and the
+    // endnotes follow the text there.
+    assert_eq!(out.pages, 2);
+    tool("qpdf", &["--check"], &out.pdf);
 }

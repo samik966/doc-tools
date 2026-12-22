@@ -7,7 +7,7 @@
 | M2 | Page rendering (thumbnails, PDF → image, visual page organizer), image conversion | Done |
 | M3 | Unlock (password removal), protect (AES-256, permissions) | Done |
 | UI | Design pass: visual system, motion, optimistic feedback, progress for long jobs | Planned |
-| M4 | DOCX → PDF with real text: style resolution, line breaking, pagination, font subsetting | In progress |
+| M4 | DOCX → PDF with real text: style resolution, line breaking, pagination, font subsetting | Done |
 | M5 | PDF → DOCX: reading order, paragraphs, headings, lists, tables | Planned |
 | M6 | Offline support (service worker), lossy image recompression, performance pass | Planned |
 
@@ -42,6 +42,6 @@
 ## Known limitations
 
 - Merge and split don't carry bookmarks or form fields across documents yet. Single-document operations keep them; links to pages left out become null.
-- Text stamps (page numbers, watermark) use the standard Helvetica font, so characters outside Latin-1 aren't supported until M4 adds font embedding.
+- Text stamps (page numbers, watermark) use the standard Helvetica font, so characters outside Latin-1 aren't supported; the fonts Word to PDF embeds aren't used there yet.
 - Legacy `.doc` (pre-2007 binary) isn't supported.
-- Word to PDF doesn't yet lay out footnotes; the tool reports what it left out. Text doesn't flow beside a picture: the picture gets a line of its own. Charts, shapes, text boxes and EMF/WMF images are left out and reported. Floating tables stay in the text flow. List number formats other than decimal, letters and roman numerals are written as decimal. Fields other than page numbers, such as contents page numbers and dates, show the result Word last stored.
+- In Word to PDF, text doesn't flow beside a picture: the picture gets a line of its own. Charts, shapes, text boxes and EMF/WMF images are left out and reported. Floating tables stay in the text flow. List number formats other than decimal, letters and roman numerals are written as decimal. Fields other than page numbers, such as contents page numbers and dates, show the result Word last stored. Footnotes are measured at the first section's width, and numbering that restarts on each page continues; endnotes always go at the end of the document.

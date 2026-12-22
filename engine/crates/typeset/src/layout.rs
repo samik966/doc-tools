@@ -259,20 +259,28 @@ fn metrics(fonts: &Fonts, style: &RunStyle) -> (f32, f32) {
 /// A picture outside the text flow, drawn with the line holding item `at`.
 type Floating<'a> = (usize, &'a Picture, &'a Position, Option<usize>);
 
+/// A footnote referred to from item `at`: (item, footnote).
+type NoteRef = (usize, usize);
+
 /// Measure a paragraph's characters and find its break opportunities; also
-/// the paragraph's floating pictures.
+/// the paragraph's floating pictures and footnote references.
 fn items<'a>(
     fonts: &Fonts,
     paragraph: &'a Paragraph,
     layout: &mut Layout,
     values: FieldValues,
-) -> (Vec<Item<'a>>, Vec<Floating<'a>>) {
+) -> (Vec<Item<'a>>, Vec<Floating<'a>>, Vec<NoteRef>) {
     let mut items = Vec::new();
     let mut floats = Vec::new();
+    let mut notes = Vec::new();
     let mut text = String::new();
     for inline in &paragraph.inlines {
         let (kind_text, style): (&str, &RunStyle) = match inline {
             Inline::Text(t, s) => (t, s),
+            Inline::Note(note, mark, s) => {
+                notes.push((items.len(), *note));
+                (mark, s)
+            }
             Inline::Tab(s) => ("\t", s),
             Inline::LineBreak => ("\n", &paragraph.mark),
             Inline::PageBreak => ("\n", &paragraph.mark),
@@ -374,7 +382,7 @@ fn items<'a>(
             item.mandatory = opportunity == BreakOpportunity::Mandatory;
         }
     }
-    (items, floats)
+    (items, floats, notes)
 }
 
 /// Where lines of a paragraph go, from the left edge of the text area.
@@ -642,6 +650,77 @@ struct Pager {
     /// The next page is its section's first.
     section_first: bool,
     totals: Option<Totals>,
+    /// Footnotes' line heights, by footnote: what fits where.
+    shapes: Vec<Shape>,
+    /// Footnotes referred to from lines drawn, not yet given room.
+    pending: Vec<usize>,
+    /// Footnotes waiting for room at the foot of a page, and where each
+    /// continues from.
+    waiting: Vec<(usize, Cursor)>,
+    /// Each page's footnotes.
+    notes: Vec<PageNotes>,
+    /// Height of the last body line: room kept for the body on a page that
+    /// notes continued from the page before would fill.
+    line: f32,
+}
+
+/// Height of the line above a page's footnotes.
+const SEPARATOR: f32 = 12.0;
+
+/// The heights in a footnote: of each paragraph, the space before, its
+/// lines and the space after; a table is one line.
+type Shape = Vec<(f32, Vec<f32>, f32)>;
+
+fn shape(pieces: &[Piece]) -> Shape {
+    pieces
+        .iter()
+        .map(|piece| match piece {
+            Piece::Paragraph(m) => (
+                m.before,
+                m.heights.iter().map(|&(h, _)| h).collect(),
+                m.after,
+            ),
+            Piece::Table(grid) => (0.0, vec![grid.height()], 0.0),
+        })
+        .collect()
+}
+
+/// How much of `shape` from `from` fits in `room`: where it stops and the
+/// height. With `force`, the first line goes in whatever its height, so that
+/// a note taller than any page still moves on.
+fn fit(shape: &Shape, from: Cursor, room: f32, force: bool) -> (Cursor, f32) {
+    let mut at = from;
+    let mut y = 0.0;
+    'pieces: while let Some((before, lines, after)) = shape.get(at.piece) {
+        if at.line == 0 {
+            y += before;
+        }
+        while let Some(&h) = lines.get(at.line) {
+            if !(force && at == from) && y + h > room + 0.01 {
+                break 'pieces;
+            }
+            y += h;
+            at.line += 1;
+        }
+        y += after;
+        at = Cursor {
+            piece: at.piece + 1,
+            line: 0,
+        };
+    }
+    (at, y)
+}
+
+/// A page's footnotes, drawn at the foot of its body area.
+#[derive(Debug, Clone, Default)]
+struct PageNotes {
+    /// The body area's bottom, and the height the notes take above it.
+    bottom: f32,
+    height: f32,
+    /// The first continues a note from the page before.
+    continued: bool,
+    /// Parts of footnotes: the note, from and to where, and the height.
+    parts: Vec<(usize, Cursor, Cursor, f32)>,
 }
 
 impl Pager {
@@ -662,6 +741,11 @@ impl Pager {
             restart: None,
             section_first: true,
             totals,
+            shapes: Vec::new(),
+            pending: Vec::new(),
+            waiting: Vec::new(),
+            notes: Vec::new(),
+            line: SEPARATOR,
         }
     }
 
@@ -718,7 +802,8 @@ impl Pager {
             self.new_page(false);
         }
         self.begin_section(index, section, heights);
-        if self.empty && !blank {
+        // A page holding notes continued from the old section stays its.
+        if self.empty && !blank && self.notes_fresh() {
             self.adopt();
         } else {
             self.new_page(false);
@@ -742,9 +827,99 @@ impl Pager {
             first: std::mem::take(&mut self.section_first),
         });
         self.restart = None;
+        self.notes.push(PageNotes::default());
         self.frame();
         self.empty = true;
         self.natural = natural;
+        self.continue_notes();
+    }
+
+    /// Notes that didn't fit on the page before continue on this one,
+    /// leaving room for a line of the body.
+    fn continue_notes(&mut self) {
+        self.place_notes(self.top + self.line, true);
+    }
+
+    /// Give room at the foot of the page to the notes referred to from lines
+    /// drawn so far, the body now reaching down to `y`; what doesn't fit
+    /// waits for the next page.
+    fn commit_notes(&mut self, y: f32) {
+        for note in std::mem::take(&mut self.pending) {
+            self.waiting.push((note, Cursor::default()));
+        }
+        self.place_notes(y, false);
+    }
+
+    /// Place waiting notes at the foot of the page, the body reaching down
+    /// to `y`. With `force`, the first goes in even if too tall.
+    fn place_notes(&mut self, y: f32, force: bool) {
+        let Some(page) = self.notes.last_mut() else {
+            return;
+        };
+        // Few notes wait at once: the front is taken off by shifting.
+        while let Some(&(note, from)) = self.waiting.first() {
+            let Some(shape) = self.shapes.get(note).filter(|s| from.piece < s.len()) else {
+                self.waiting.remove(0); // empty, or done
+                continue;
+            };
+            let separator = if page.parts.is_empty() {
+                SEPARATOR
+            } else {
+                0.0
+            };
+            let room = page.bottom - page.height - y - separator;
+            let (to, height) = fit(shape, from, room, force && page.parts.is_empty());
+            if to == from {
+                break;
+            }
+            if page.parts.is_empty() {
+                page.continued = from != Cursor::default();
+            }
+            page.height += separator + height;
+            page.parts.push((note, from, to, height));
+            if to.piece < shape.len() {
+                if let Some(front) = self.waiting.first_mut() {
+                    front.1 = to;
+                }
+                break;
+            }
+            self.waiting.remove(0);
+        }
+    }
+
+    /// What a line referring to `notes` needs below it to start them on
+    /// this page, and what they take once placed, at most.
+    fn note_room(&self, mut notes: impl Iterator<Item = usize>, fresh: bool) -> (f32, f32) {
+        let Some(first) = notes.next() else {
+            return (0.0, 0.0);
+        };
+        if !self.waiting.is_empty() {
+            return (0.0, 0.0); // they wait for the next page anyway
+        }
+        let separator = if fresh { SEPARATOR } else { 0.0 };
+        let total = |n: usize| {
+            self.shapes.get(n).map_or(0.0, |s| {
+                s.iter()
+                    .map(|(b, lines, a)| b + lines.iter().sum::<f32>() + a)
+                    .sum()
+            })
+        };
+        let start = self
+            .shapes
+            .get(first)
+            .and_then(|s| s.first())
+            .map_or(0.0, |(b, lines, _)| {
+                b + lines.first().copied().unwrap_or(0.0)
+            });
+        (
+            separator + start,
+            separator + total(first) + notes.map(total).sum::<f32>(),
+        )
+    }
+
+    /// No notes placed on the current page yet.
+    fn notes_fresh(&self) -> bool {
+        self.notes.last().is_none_or(|n| n.parts.is_empty())
     }
 
     /// Give the current, still empty page to the section begun last.
@@ -782,10 +957,14 @@ impl Pager {
             (s.height - s.bottom).min(s.height - s.footer - self.footers.for_page(first, number))
         };
         self.y = self.top;
+        if let Some(notes) = self.notes.last_mut() {
+            notes.bottom = self.bottom;
+        }
     }
 
+    /// The bottom of the body text: above the page's footnotes.
     fn limit(&self) -> f32 {
-        self.bottom
+        self.bottom - self.notes.last().map_or(0.0, |n| n.height)
     }
 
     fn page(&mut self) -> Option<&mut Page> {
@@ -825,6 +1004,7 @@ struct Measured<'a> {
     paragraph: &'a Paragraph,
     items: Vec<Item<'a>>,
     floats: Vec<Floating<'a>>,
+    notes: Vec<NoteRef>,
     lines: Vec<Line>,
     /// Height and baseline of each line.
     heights: Vec<(f32, f32)>,
@@ -835,6 +1015,14 @@ struct Measured<'a> {
 impl Measured<'_> {
     fn height(&self) -> f32 {
         self.before + self.heights.iter().map(|&(h, _)| h).sum::<f32>() + self.after
+    }
+
+    /// The footnotes referred to from `line`.
+    fn notes_in<'l>(&'l self, line: &'l Line) -> impl Iterator<Item = usize> + 'l {
+        self.notes
+            .iter()
+            .filter(|&&(at, _)| line.start <= at && (at < line.end || line.last))
+            .map(|&(_, note)| note)
     }
 }
 
@@ -847,7 +1035,7 @@ fn measure<'a>(
     values: FieldValues,
 ) -> Measured<'a> {
     let style = &paragraph.style;
-    let (items, floats) = items(fonts, paragraph, layout, values);
+    let (items, floats, notes) = items(fonts, paragraph, layout, values);
     let base = setup.width - setup.left - setup.right - style.indent_left - style.indent_right;
     let lines = break_lines(
         &items,
@@ -875,6 +1063,7 @@ fn measure<'a>(
         paragraph,
         items,
         floats,
+        notes,
         lines,
         heights,
         before,
@@ -963,7 +1152,7 @@ fn spacing(paragraphs: &[&Paragraph], i: usize) -> (f32, f32) {
 
 /// Lay out a document with the given fonts.
 pub fn layout(document: &Document, fonts: &Fonts) -> Layout {
-    let (mut laid, mut info) = pass(document, fonts, None);
+    let (mut laid, mut info, mut notes, mut pieces) = pass(document, fonts, None);
     // Page counts in the body are known only once it is laid out: once more.
     let mut body = Vec::new();
     for section in &document.sections {
@@ -978,16 +1167,17 @@ pub fn layout(document: &Document, fonts: &Fonts) -> Layout {
     // seldom moves a page break.
     let mut totals = totals(document, &info);
     for _ in 0..if counts { 3 } else { 0 } {
-        (laid, info) = pass(document, fonts, Some(totals.clone()));
+        (laid, info, notes, pieces) = pass(document, fonts, Some(totals.clone()));
         let again = self::totals(document, &info);
         if again == totals {
             break;
         }
         totals = again;
     }
-    // Headers and footers last, with the final counts.
+    // Headers, footers and footnotes last, with the final counts.
     for (index, page) in info.iter().enumerate() {
-        draw_margins(document, fonts, &mut laid, index, *page, &totals);
+        let notes = notes.get(index).map(|n| (n, &pieces[..]));
+        draw_margins(document, fonts, &mut laid, index, *page, &totals, notes);
     }
     laid
 }
@@ -1083,8 +1273,9 @@ struct Cursor {
 }
 
 /// Draw `pieces` from `from`, the first at `top`, in the text area of
-/// `setup`, as far as fits above `limit`; at least one line or table, so
-/// that drawing moves on. Returns where it stopped and the height used.
+/// `setup`, up to `to` or as far as fits above `limit`; at least one line
+/// or table, so that drawing moves on. Returns where it stopped and the
+/// height used.
 /// Page breaks inside are ignored. With `marks`, headings and anchors are
 /// recorded for the outline and links.
 fn draw_flow(
@@ -1093,7 +1284,7 @@ fn draw_flow(
     layout: &mut Layout,
     pieces: &[Piece],
     setup: PageSetup,
-    (from, top, limit): (Cursor, f32, f32),
+    (from, to, top, limit): (Cursor, Option<Cursor>, f32, f32),
     marks: bool,
 ) -> (Cursor, f32) {
     let saved = std::mem::replace(&mut pager.setup, setup);
@@ -1101,6 +1292,9 @@ fn draw_flow(
     let mut y = top;
     let mut drawn = false;
     'pieces: while let Some(piece) = pieces.get(at.piece) {
+        if Some(at) == to {
+            break;
+        }
         match piece {
             Piece::Paragraph(m) => {
                 if at.line == 0 {
@@ -1111,7 +1305,7 @@ fn draw_flow(
                 while let (Some(line), Some(&(height, baseline))) =
                     (m.lines.get(at.line), m.heights.get(at.line))
                 {
-                    if drawn && y + height > limit + 0.01 {
+                    if drawn && y + height > limit + 0.01 || Some(at) == to {
                         break 'pieces;
                     }
                     if at.line == 0 && marks {
@@ -1163,9 +1357,34 @@ fn margin_heights(fonts: &Fonts, layout: &mut Layout, section: &Section) -> [Hei
     ]
 }
 
+/// Footnotes measured in the text area of `setup`, with fields estimated.
+fn measure_notes<'a>(
+    fonts: &Fonts,
+    layout: &mut Layout,
+    setup: PageSetup,
+    document: &'a Document,
+) -> Vec<Vec<Piece<'a>>> {
+    let values = FieldValues {
+        page: 1,
+        format: NumberFormat::Decimal,
+        pages: 1,
+        section_pages: 1,
+    };
+    document
+        .footnotes
+        .iter()
+        .map(|blocks| measure_blocks(fonts, layout, setup, blocks, values))
+        .collect()
+}
+
 /// One layout of the body; field counts in it come from `totals`. Returns
-/// the layout without headers and footers, and where each page belongs.
-fn pass(document: &Document, fonts: &Fonts, totals: Option<Totals>) -> (Layout, Vec<PageInfo>) {
+/// the layout without headers, footers and footnotes, where each page
+/// belongs, the footnotes each page holds, and the footnotes measured.
+fn pass<'a>(
+    document: &'a Document,
+    fonts: &Fonts,
+    totals: Option<Totals>,
+) -> (Layout, Vec<PageInfo>, Vec<PageNotes>, Vec<Vec<Piece<'a>>>) {
     let mut layout = Layout::default();
     let first = document
         .sections
@@ -1173,40 +1392,93 @@ fn pass(document: &Document, fonts: &Fonts, totals: Option<Totals>) -> (Layout, 
         .map(|s| s.page)
         .unwrap_or_default();
     let mut pager = Pager::new(first, totals);
+    let pieces = measure_notes(fonts, &mut layout, first, document);
+    pager.shapes = pieces.iter().map(|p| shape(p)).collect();
     for (index, section) in document.sections.iter().enumerate() {
         let heights = margin_heights(fonts, &mut layout, section);
         pager.start_section(index, section, heights);
-        let stretches = stretches(&section.blocks);
-        // A table is measured before the paragraphs ahead of it, so that a
-        // heading kept with the next paragraph stays with its first rows.
-        let mut next: Option<Grid> = None;
-        for (n, stretch) in stretches.iter().enumerate() {
-            match stretch {
-                Stretch::Paragraphs(ps) => {
-                    next = match stretches.get(n + 1) {
-                        Some(Stretch::Table(t)) => Some(Grid::measure(
-                            fonts,
-                            &mut layout,
-                            section.page,
-                            t,
-                            pager.values(),
-                        )),
-                        _ => None,
-                    };
-                    let follow = next.as_ref().map_or(0.0, Grid::first_rows);
-                    flow(&mut pager, fonts, &mut layout, section.page, ps, follow);
-                }
-                Stretch::Table(t) => {
-                    let grid = next.take().unwrap_or_else(|| {
-                        Grid::measure(fonts, &mut layout, section.page, t, pager.values())
-                    });
-                    grid.place(&mut pager, fonts, &mut layout);
-                }
-            }
+        place_blocks(
+            &mut pager,
+            fonts,
+            &mut layout,
+            section.page,
+            &section.blocks,
+        );
+    }
+    // Endnotes after the last section, below a separator line.
+    if let (false, Some(last)) = (document.endnotes.is_empty(), document.sections.last()) {
+        if pager.y + SEPARATOR > pager.limit() {
+            pager.new_page(true);
+        }
+        let (x, y) = (pager.setup.left, pager.y + SEPARATOR / 2.0);
+        if let Some(page) = pager.page() {
+            page.rects.push(separator(x, y, 144.0));
+        }
+        pager.y += SEPARATOR;
+        pager.empty = false;
+        place_blocks(
+            &mut pager,
+            fonts,
+            &mut layout,
+            last.page,
+            &document.endnotes,
+        );
+    }
+    // Notes still waiting get pages of their own.
+    while !pager.waiting.is_empty() && !pager.pages.is_empty() {
+        let before = (pager.waiting.len(), pager.waiting.first().copied());
+        pager.new_page(true);
+        if (pager.waiting.len(), pager.waiting.first().copied()) == before {
+            break; // a part taller than a page: left out
         }
     }
     layout.pages = pager.pages;
-    (layout, pager.info)
+    (layout, pager.info, pager.notes, pieces)
+}
+
+/// The line above footnotes or endnotes, `width` long, centred on `y`.
+fn separator(x: f32, y: f32, width: f32) -> Rect {
+    Rect {
+        x,
+        y: y - 0.25,
+        width,
+        height: 0.5,
+        color: [0, 0, 0],
+    }
+}
+
+/// Place body blocks from the pager's position.
+fn place_blocks(
+    pager: &mut Pager,
+    fonts: &Fonts,
+    layout: &mut Layout,
+    setup: PageSetup,
+    blocks: &[Block],
+) {
+    let stretches = stretches(blocks);
+    // A table is measured before the paragraphs ahead of it, so that a
+    // heading kept with the next paragraph stays with its first rows.
+    let mut next: Option<Grid> = None;
+    for (n, stretch) in stretches.iter().enumerate() {
+        match stretch {
+            Stretch::Paragraphs(ps) => {
+                next = match stretches.get(n + 1) {
+                    Some(Stretch::Table(t)) => {
+                        Some(Grid::measure(fonts, layout, setup, t, pager.values()))
+                    }
+                    _ => None,
+                };
+                let follow = next.as_ref().map_or(0.0, Grid::first_rows);
+                flow(pager, fonts, layout, setup, ps, follow);
+            }
+            Stretch::Table(t) => {
+                let grid = next
+                    .take()
+                    .unwrap_or_else(|| Grid::measure(fonts, layout, setup, t, pager.values()));
+                grid.place(pager, fonts, layout);
+            }
+        }
+    }
 }
 
 /// Place a run of body paragraphs, page by page, with the keep rules.
@@ -1227,7 +1499,7 @@ fn flow(
     let mut in_chain = false;
     for i in 0..paragraphs.len() {
         // A chain taller than a page isn't kept, so looking past that is moot.
-        let page = pager.limit() - pager.top;
+        let page = pager.bottom - pager.top;
         while measured <= i
             || (measured < paragraphs.len()
                 && window.back().is_some_and(|m| m.paragraph.style.keep_next)
@@ -1259,7 +1531,7 @@ fn flow(
             if measured >= paragraphs.len() && chain.iter().all(|m| m.paragraph.style.keep_next) {
                 kept += follow;
             }
-            let page = pager.limit() - pager.top;
+            let page = pager.bottom - pager.top;
             if pager.y + kept > pager.limit() + 0.01 && kept - m.before <= page + 0.01 {
                 pager.new_page(true);
             }
@@ -1274,6 +1546,7 @@ fn flow(
 
 /// Draw a page's header and footer: the header from its distance below
 /// the top edge, the footer ending its distance above the bottom edge.
+/// Then its footnotes, above the bottom of the body area.
 fn draw_margins(
     document: &Document,
     fonts: &Fonts,
@@ -1281,6 +1554,7 @@ fn draw_margins(
     index: usize,
     info: PageInfo,
     totals: &Totals,
+    notes: Option<(&PageNotes, &[Vec<Piece>])>,
 ) {
     let Some(section) = document.sections.get(info.section) else {
         return;
@@ -1311,8 +1585,38 @@ fn draw_margins(
         } else {
             setup.height - setup.footer - height
         };
-        let at = (Cursor::default(), top, f32::INFINITY);
+        let at = (Cursor::default(), None, top, f32::INFINITY);
         draw_flow(&mut pager, fonts, layout, &pieces, setup, at, false);
+    }
+    if let Some((notes, pieces)) = notes.filter(|(n, _)| !n.parts.is_empty()) {
+        let mut y = notes.bottom - notes.height;
+        // A short line, or across the text area over a note continued.
+        let width = if notes.continued {
+            setup.width - setup.left - setup.right
+        } else {
+            144.0
+        };
+        if let Some(page) = pager.page() {
+            page.rects
+                .push(separator(setup.left, y + SEPARATOR / 2.0, width));
+        }
+        y += SEPARATOR;
+        // Each part as far as layout planned it.
+        for &(note, from, to, height) in &notes.parts {
+            let Some(pieces) = pieces.get(note) else {
+                continue;
+            };
+            draw_flow(
+                &mut pager,
+                fonts,
+                layout,
+                pieces,
+                setup,
+                (from, Some(to), y, f32::INFINITY),
+                false,
+            );
+            y += height;
+        }
     }
     layout.missing = missing;
     // A page break in a header would add pages: only the first is the page.
@@ -1347,12 +1651,20 @@ fn place_paragraph(
     while index < lines.len() {
         let mut fit = 0;
         let mut y = pager.y;
-        for &(h, _) in heights.get(index..).unwrap_or(&[]) {
-            if y + h > pager.limit() + 0.01 {
+        // A line fits with room for the start of its notes below it; once
+        // drawn, its notes take room from the lines after it.
+        let (mut limit, mut fresh) = (pager.limit(), pager.notes_fresh());
+        for (line, &(h, _)) in lines.iter().zip(heights).skip(index) {
+            let (need, take) = pager.note_room(m.notes_in(line), fresh);
+            if y + h + need > limit + 0.01 {
                 break;
             }
             y += h;
             fit += 1;
+            if take > 0.0 {
+                limit = (limit - take).max(y);
+                fresh = false;
+            }
         }
         // Widow and orphan rules apply within the lines up to a hard page break.
         let segment_start = lines
@@ -1395,6 +1707,8 @@ fn place_paragraph(
             emit_line(pager, fonts, text, m, line, (top + baseline, paragraph_top));
             pager.y += height;
             pager.empty = false;
+            pager.line = height;
+            pager.commit_notes(pager.y);
             if line.page_break {
                 pager.new_page(false);
             }
@@ -1622,6 +1936,7 @@ fn emit_line(
     }
     page.runs.extend(current.take());
     place_floats(page, setup, m, line, (baseline, paragraph_top));
+    pager.pending.extend(m.notes_in(line));
 }
 
 /// Place the floating pictures anchored in `line`, which has its baseline
@@ -2066,6 +2381,130 @@ mod tests {
             .iter()
             .map(|p| p.runs.len())
             .collect()
+    }
+
+    /// `body` with footnote 0, of `note`, referred to at its end.
+    fn with_note(mut body: Paragraph, note: Vec<Paragraph>) -> Document {
+        body.inlines
+            .push(Inline::Note(0, "1".into(), body.mark.clone()));
+        let mut doc = document(vec![body]);
+        doc.footnotes = vec![note.into_iter().map(Block::Paragraph).collect()];
+        doc
+    }
+
+    /// Runs on `page` whose baseline is below `y`.
+    fn runs_below(laid: &Layout, page: usize, y: f32) -> usize {
+        laid.pages[page].runs.iter().filter(|r| r.y > y).count()
+    }
+
+    #[test]
+    fn footnotes_go_at_the_foot_of_their_page() {
+        let fonts = fonts();
+        let doc = with_note(
+            paragraph("Text", ParagraphStyle::default()),
+            vec![lines_paragraph(2)],
+        );
+        let laid = layout(&doc, &fonts);
+        assert_eq!(laid.pages.len(), 1);
+        // Two lines of 13.43 pt and the separator above them end at the margin.
+        let top = 720.0 - 2.0 * 13.43 - SEPARATOR;
+        assert_eq!(runs_below(&laid, 0, top), 2);
+        assert!(
+            page_text(&laid, 0).ends_with("line 0|line 1"),
+            "{}",
+            page_text(&laid, 0)
+        );
+        let rule = laid.pages[0].rects[0];
+        assert!(
+            (rule.y - (top + 5.75)).abs() < 0.05 && rule.width == 144.0,
+            "{rule:?}"
+        );
+    }
+
+    #[test]
+    fn a_long_footnote_continues_on_the_next_page() {
+        let fonts = fonts();
+        let laid = layout(
+            &with_note(lines_paragraph(40), vec![lines_paragraph(20)]),
+            &fonts,
+        );
+        assert_eq!(laid.pages.len(), 2);
+        // Below 40 lines, room for 7 lines of the note.
+        let body_end = 72.0 + 40.0 * 13.43;
+        assert_eq!(runs_below(&laid, 0, body_end), 7);
+        assert_eq!(laid.pages[1].runs.len(), 13);
+        assert!(page_text(&laid, 1).starts_with("line 7"));
+        // Across the text area over a continued note.
+        assert_eq!(laid.pages[1].rects[0].width, 468.0);
+    }
+
+    #[test]
+    fn a_line_moves_with_its_footnote() {
+        let fonts = fonts();
+        // The last line fits, but the note's first line doesn't below it.
+        let laid = layout(
+            &with_note(lines_paragraph(48), vec![lines_paragraph(1)]),
+            &fonts,
+        );
+        assert_eq!(laid.pages.len(), 2);
+        let second = page_text(&laid, 1);
+        assert!(
+            second.contains("line 471") && second.ends_with("line 0"),
+            "{second}"
+        );
+        assert!(laid.pages[0].rects.is_empty(), "no notes on page 1");
+    }
+
+    #[test]
+    fn a_note_taller_than_a_page_holds_back_no_other() {
+        let fonts = fonts();
+        let mut huge = paragraph("Huge", ParagraphStyle::default());
+        huge.inlines = vec![Inline::Text(
+            "H".into(),
+            RunStyle {
+                size: 900.0,
+                ..body()
+            },
+        )];
+        let mut first = paragraph("One", ParagraphStyle::default());
+        first.inlines.push(Inline::Note(0, "1".into(), body()));
+        let mut second = paragraph("Two", ParagraphStyle::default());
+        second.inlines.push(Inline::Note(1, "2".into(), body()));
+        let mut doc = document(vec![first, second]);
+        doc.footnotes = vec![
+            vec![Block::Paragraph(huge)],
+            vec![Block::Paragraph(lines_paragraph(1))],
+        ];
+        let laid = layout(&doc, &fonts);
+        let all: String = (0..laid.pages.len()).map(|p| page_text(&laid, p)).collect();
+        assert!(all.contains("line 0"), "{all}");
+    }
+
+    #[test]
+    fn continued_notes_leave_room_for_the_body() {
+        let fonts = fonts();
+        let mut doc = with_note(lines_paragraph(40), vec![lines_paragraph(120)]);
+        let after = paragraph("After", ParagraphStyle::default());
+        doc.sections[0].blocks.push(Block::Paragraph(after));
+        let laid = layout(&doc, &fonts);
+        // Page 2 holds the body's next line above the rest of the note.
+        let page = &laid.pages[1];
+        assert!(page_text(&laid, 1).starts_with("After"));
+        assert!(page.runs[0].y < page.rects[0].y, "the body above the notes");
+    }
+
+    #[test]
+    fn endnotes_follow_the_last_section() {
+        let fonts = fonts();
+        let mut doc = document(vec![paragraph("Text", ParagraphStyle::default())]);
+        doc.endnotes = vec![Block::Paragraph(paragraph(
+            "The end",
+            ParagraphStyle::default(),
+        ))];
+        let laid = layout(&doc, &fonts);
+        assert_eq!(page_text(&laid, 0), "Text|The end");
+        let rule = laid.pages[0].rects[0];
+        assert!((rule.y - (72.0 + 13.43 + 5.75)).abs() < 0.05, "{rule:?}");
     }
 
     #[test]

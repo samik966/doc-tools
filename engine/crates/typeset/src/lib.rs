@@ -15,7 +15,7 @@ pub use error::Error;
 pub use layout::{layout, Fonts, Layout};
 
 use font::FaceId;
-use model::{Document, Inline, Section};
+use model::{Document, Inline};
 use std::collections::BTreeSet;
 
 /// The font files a document needs, as (face, extended) pairs: the
@@ -24,12 +24,11 @@ use std::collections::BTreeSet;
 pub fn fonts_needed(document: &Document) -> Vec<(FaceId, bool)> {
     let mut basic = BTreeSet::new();
     let mut extended = BTreeSet::new();
-    let paragraphs = document.sections.iter().flat_map(Section::paragraphs);
-    for paragraph in paragraphs {
+    for paragraph in document.paragraphs() {
         basic.insert(paragraph.mark.face);
         for inline in &paragraph.inlines {
             let (text, style) = match inline {
-                Inline::Text(text, style) => (text.as_str(), style),
+                Inline::Text(text, style) | Inline::Note(_, text, style) => (text.as_str(), style),
                 Inline::Tab(style) => ("", style),
                 // Digits and Latin letters (roman numerals): the basic file.
                 Inline::Field(_, style) | Inline::Picture(_, style) => ("", style),

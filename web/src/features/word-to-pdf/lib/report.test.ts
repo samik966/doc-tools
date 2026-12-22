@@ -39,14 +39,15 @@ describe('describeDifferences', () => {
     ).toEqual([
       "Aptos isn't available here, so Liberation Sans is used. Line breaks may differ.",
       "2 pictures are left out: charts, shapes and some image formats (EMF, WMF) aren't supported.",
-      'Not included yet: 1 equation and 3 footnotes.',
+      'Not included yet: 1 equation.',
+      "3 notes are left out: the file doesn't hold their text.",
       "4 list numbers use a numbering style that isn't supported and show as 1, 2, 3.",
       '5 characters have no matching font and show as boxes.',
     ]);
   });
-  it('joins two items without a comma', () => {
-    expect(describeDifferences(report({ equations: 1, footnotes: 1 }))).toEqual([
-      'Not included yet: 1 equation and 1 footnote.',
+  it('counts one note in the singular', () => {
+    expect(describeDifferences(report({ footnotes: 1 }))).toEqual([
+      "1 note is left out: the file doesn't hold its text.",
     ]);
   });
 });

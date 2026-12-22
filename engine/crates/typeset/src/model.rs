@@ -15,6 +15,22 @@ pub struct Document {
     pub links: Vec<Link>,
     /// Image files, referred to by [`Picture::image`]; each is written once.
     pub images: Vec<ImageData>,
+    /// Footnotes, referred to by [`Inline::Note`]: each goes at the foot
+    /// of the page its reference lands on, continuing onto the next.
+    pub footnotes: Vec<Vec<Block>>,
+    /// Endnotes, with their marks: placed after the last section.
+    pub endnotes: Vec<Block>,
+}
+
+impl Document {
+    /// Every paragraph: the sections', the footnotes' and the endnotes'.
+    pub fn paragraphs(&self) -> Vec<&Paragraph> {
+        let mut out: Vec<&Paragraph> = self.sections.iter().flat_map(Section::paragraphs).collect();
+        for blocks in self.footnotes.iter().chain([&self.endnotes]) {
+            collect_paragraphs(blocks, &mut out);
+        }
+        out
+    }
 }
 
 /// An image file's content.
@@ -553,6 +569,9 @@ pub enum Inline {
     Field(Field, RunStyle),
     /// A picture in the line, its bottom on the baseline.
     Picture(Picture, RunStyle),
+    /// A footnote reference: index into [`Document::footnotes`], and the
+    /// mark shown, in its style.
+    Note(usize, String, RunStyle),
     /// A picture at a fixed place on the page, drawn where its line is,
     /// with a link over it: an index into [`Document::links`].
     Float(Picture, Position, Option<usize>),
