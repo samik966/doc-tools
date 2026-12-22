@@ -1,6 +1,6 @@
 # Doc Tools
 
-Private PDF tools that run **entirely in your browser**. Files are processed on your device by a Rust engine compiled to WebAssembly. Nothing is uploaded.
+Private PDF, Word and image tools that run **entirely in your browser**. Files are processed on your device by a Rust engine compiled to WebAssembly. Nothing is uploaded. After the first visit the app works offline, and it can be installed from the browser.
 
 **Live:** https://samik966.github.io/doc-tools/
 
@@ -19,8 +19,8 @@ Private PDF tools that run **entirely in your browser**. Files are processed on 
 | Image convert (to PNG, JPEG, WebP; metadata removed) | ✅ |
 | Unlock (remove a password or permission limits) | ✅ |
 | Protect (AES-256 password, permission limits) | ✅ |
-| Word → PDF (real text; text, styles and page setup so far) | 🚧 M4 |
-| PDF → Word (editable) | M5 |
+| Word → PDF (real text, styles, lists, tables, headers and footers, pictures, footnotes) | ✅ |
+| PDF → Word (editable text, lists, tables, pictures, links, headers and footers) | ✅ |
 
 Roadmap: [`docs/ROADMAP.md`](docs/ROADMAP.md) · Structure: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · Design: [`docs/DESIGN.md`](docs/DESIGN.md) · Dependencies: [`docs/DEPENDENCIES.md`](docs/DEPENDENCIES.md) · Decisions: [`docs/adr/`](docs/adr)
 

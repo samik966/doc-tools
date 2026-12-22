@@ -6,10 +6,10 @@
 | M1 | Split, rotate, extract/delete pages, images → PDF, page numbers, watermark, lossless compression | Done |
 | M2 | Page rendering (thumbnails, PDF → image, visual page organizer), image conversion | Done |
 | M3 | Unlock (password removal), protect (AES-256, permissions) | Done |
-| UI | Design pass: visual system, motion, optimistic feedback, progress for long jobs | Planned |
+| UI | Design pass: visual system, motion, optimistic feedback, progress for long jobs | Done |
 | M4 | DOCX → PDF with real text: style resolution, line breaking, pagination, font subsetting | Done |
-| M5 | PDF → DOCX: reading order, paragraphs, headings, lists, tables | In progress |
-| M6 | Offline support (service worker), lossy image recompression, performance pass | Planned |
+| M5 | PDF → DOCX: reading order, paragraphs, headings, lists, tables | Done |
+| M6 | Offline support (service worker), lossy image recompression, performance pass | In progress |
 
 ## Targets
 
