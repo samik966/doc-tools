@@ -120,6 +120,12 @@ impl Pictures {
         }
         let n = if picture.source == Source::Rgb { 3 } else { 1 };
         let size = picture.width as usize * picture.height as usize * n;
+        let dict = stream.dict();
+        let plain_flate = dict.get::<Name<'_>>(b"Filter").as_deref() == Some(b"FlateDecode")
+            && dict.get::<Object<'_>>(b"DecodeParms").is_none();
+        if plain_flate {
+            return inflate_exact(&stream.raw_data(), size).ok_or(Error::BadRequest);
+        }
         let mut data = stream
             .decoded()
             .map_err(|_| Error::BadRequest)?
@@ -169,6 +175,22 @@ impl Pictures {
         }
         crate::compress::rewrite_with(&file, &replaced)
     }
+}
+
+/// The first `size` bytes zlib data inflates to, written into a buffer of
+/// exactly that size: a general decoder grows its buffer by doubling, and
+/// wasm memory never shrinks.
+fn inflate_exact(zlib: &[u8], size: usize) -> Option<Vec<u8>> {
+    use miniz_oxide::inflate::core::{decompress, inflate_flags, DecompressorOxide};
+    use miniz_oxide::inflate::TINFLStatus;
+    let mut out = vec![0; size];
+    let flags = inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER
+        | inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+    let mut state = DecompressorOxide::new();
+    let (status, _, written) = decompress(&mut state, zlib, &mut out, 0, flags);
+    // More data than the picture needs is ignored, as viewers do.
+    let ok = matches!(status, TINFLStatus::Done | TINFLStatus::HasMoreOutput);
+    (ok && written == size).then_some(out)
 }
 
 /// Width, height and components from a JPEG's frame header (SOFn).
@@ -769,6 +791,24 @@ mod tests {
         assert_eq!(
             targets(&doc(&deep, &[gray(400, 400, "")]), 72.0),
             [(72, 72)]
+        );
+    }
+
+    #[test]
+    fn inflates_into_the_exact_size() {
+        let data: Vec<u8> = (0..=255u8).cycle().take(70_000).collect();
+        let zlib = miniz_oxide::deflate::compress_to_vec_zlib(&data, 6);
+        assert_eq!(
+            inflate_exact(&zlib, 70_000).as_deref(),
+            Some(data.as_slice())
+        );
+        // Longer data is cut to the picture; shorter or damaged data fails.
+        assert_eq!(inflate_exact(&zlib, 1_000).as_deref(), data.get(..1_000));
+        assert_eq!(inflate_exact(&zlib, 70_001), None);
+        assert_eq!(
+            zlib.get(..zlib.len() / 2)
+                .and_then(|z| inflate_exact(z, 70_000)),
+            None
         );
     }
 

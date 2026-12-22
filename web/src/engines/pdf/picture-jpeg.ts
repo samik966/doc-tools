@@ -67,19 +67,26 @@ async function decode(picture: PicturePixels): Promise<ImageBitmap | undefined> 
   }
 }
 
-/** Gray or RGB samples → opaque RGBA. */
+/**
+ * Gray or RGB samples → opaque RGBA, one 32-bit word per pixel. The words
+ * are little-endian, as on every platform browsers run on.
+ */
 export function toRgba(samples: Uint8Array, gray: boolean): Uint8ClampedArray<ArrayBuffer> {
-  const n = gray ? 1 : 3;
-  const pixels = Math.floor(samples.length / n);
-  const rgba = new Uint8ClampedArray(pixels * 4);
-  for (let i = 0, s = 0, d = 0; i < pixels; i++, s += n, d += 4) {
-    const r = samples[s] as number;
-    rgba[d] = r;
-    rgba[d + 1] = gray ? r : (samples[s + 1] as number);
-    rgba[d + 2] = gray ? r : (samples[s + 2] as number);
-    rgba[d + 3] = 255;
+  const pixels = gray ? samples.length : Math.floor(samples.length / 3);
+  const words = new Uint32Array(pixels);
+  if (gray) {
+    for (let i = 0; i < pixels; i++) words[i] = 0xff000000 | ((samples[i] as number) * 0x010101);
+  } else {
+    for (let i = 0, s = 0; i < pixels; i++, s += 3) {
+      words[i] =
+        (0xff000000 |
+          ((samples[s + 2] as number) << 16) |
+          ((samples[s + 1] as number) << 8) |
+          (samples[s] as number)) >>>
+        0;
+    }
   }
-  return rgba;
+  return new Uint8ClampedArray(words.buffer);
 }
 
 /** APP1 "Exif\0" and APP2 "ICC_PROFILE\0" segments: marker, then identifier. */
