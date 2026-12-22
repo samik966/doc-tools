@@ -38,18 +38,23 @@ doc-tools/
 │  └─ wasm/<engine>/         pdf, render, docx, pdf-docx: one wasm module each, built separately
 ├─ web/                      Vite + React app
 │  └─ src/
-│     ├─ app/                shell: App, ErrorBoundary, routes.ts, hooks/ (useRoute),
+│     ├─ app/                shell: App, ErrorBoundary, UpdateNotice, routes.ts, hooks/ (useRoute),
 │     │                      pages/<Page>/ (Home, ToolPage), styles/ (tokens, global)
 │     ├─ features/<tool-id>/ manifest.ts, Tool.tsx; when needed Tool.module.css,
 │     │                      components/, hooks/ and lib/ (pure logic, with tests)
 │     ├─ engines/<engine>/   client.ts (public API) · worker.ts · pkg/ (WASM engines; generated, git-ignored);
 │     │                      docx also holds fonts/ (cut by scripts/cut-fonts.py)
 │     ├─ platform/           worker RPC (with progress), files, errors, the home-to-tool file
-│     │                      handoff, view transitions; small format helpers used by several
+│     │                      handoff, view transitions, service worker registration, engine
+│     │                      loading (load-once); small
+│     │                      format helpers used by several
 │     │                      tools or engines (page ranges, ZIP)
 │     ├─ components/<Name>/  shared presentational components: Name.tsx, Name.module.css,
 │     │                      index.ts (ActionBar, Button, FileList, Icon, ToolLayout, …)
-│     └─ hooks/              shared hooks: useJob, useSingleFile, useHandoff, useWindowDrop
+│     ├─ hooks/              shared hooks: useJob, useSingleFile, useHandoff, useWindowDrop
+│     └─ sw/                 service worker (sw.ts) and its cache rules (plan.ts): offline use
+│  ├─ vite/                  build plugins: offline.ts writes sw.js with the release's file list
+│  └─ public/                manifest.webmanifest, icons/, files served as they are
 ├─ tests/fixtures/           sample files shared by Rust and web tests
 ├─ scripts/                  build-engine.sh, check-size.mjs, cut-fonts.py
 └─ .github/workflows/        ci.yml (checks, then Pages deploy on main)
@@ -72,6 +77,7 @@ app ──► features ──► engines ──► platform
 | `components/` | `platform`, other `components` | `hooks`, `features`, `engines`, `app` |
 | `hooks/` | `platform`, other `hooks` | `components`, `features`, `engines`, `app` |
 | `platform/` | nothing in `src`; from React only `react-dom`'s `flushSync`, for view transitions | everything else |
+| `sw/` | its own files | everything else: it runs in the service worker, apart from the app |
 
 Biome's `noRestrictedImports` enforces this per folder (`web/biome.json`), including `features/registry.ts` and `types.ts`, which import no other layer. Imports across layers use the `@/` alias. A relative `../` import out of a feature folder is an error; a feature has at most one level of subfolders.
 
@@ -132,3 +138,7 @@ Errors cross the boundary as `{ code, message }`. Rust returns `Result<_, JsErro
 ## Styling
 
 Plain CSS with design tokens as custom properties (`app/styles/tokens.css`), plus CSS Modules per component (built into Vite, no library). Light and dark themes come from `prefers-color-scheme`.
+
+## Offline
+
+A service worker (`web/src/sw/sw.ts`, ADR 0011) answers the page's requests from its caches: one for hashed files, shared by all releases, and a small one per release for the page, manifest and icons. Install stores the shell: the page, every script and stylesheet, the interface font, the manifest and icons. Engines, document fonts and pictures are stored when first fetched, so each tool works offline once used; engines load through `platform/load-once.ts`, which reports a failed download and retries it. A new release installs in the background and waits; `UpdateNotice` offers to reload into it, and the previous release's files stay until the next update for tabs still running it. The build plugin `web/vite/offline.ts` writes the release's file list and the page's digest into `sw.js`, so any changed file gives a new service worker.

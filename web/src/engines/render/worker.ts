@@ -5,15 +5,15 @@
  */
 import { EngineError } from '@/platform/errors';
 import { canvas2d, encodeCanvas, IMAGE_MIME, type ImageFormat } from '@/platform/image-encode';
+import { loadOnce } from '@/platform/load-once';
 import { exposeWorker, type Progress } from '@/platform/worker-rpc';
 import { zipBlobs } from '@/platform/zip';
 import init, { type Bitmap, Document, type InitOutput } from './pkg/render.js';
 
-let ready: Promise<InitOutput> | undefined;
+const init_ = loadOnce(init);
 let exports: InitOutput | undefined;
 const load = async () => {
-  ready ??= init();
-  exports = await ready;
+  exports = await init_();
 };
 const memory = (): WebAssembly.Memory => {
   if (!exports) throw new EngineError('bad_request', "The engine isn't loaded.");

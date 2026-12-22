@@ -7,14 +7,14 @@ import { concat } from '@/platform/concat';
 import { deflate } from '@/platform/deflate';
 import { EngineError } from '@/platform/errors';
 import { imageSamples } from '@/platform/image-samples';
+import { loadOnce } from '@/platform/load-once';
 import { exposeWorker, type Progress } from '@/platform/worker-rpc';
 import { zip } from '@/platform/zip';
 import { unpack } from './packed';
 import { preparePassword } from './password';
 import init, * as wasm from './pkg/pdf.js';
 
-let ready: Promise<unknown> | undefined;
-const load = () => (ready ??= init());
+const load = loadOnce(init);
 
 /** Image kinds, as `pdf_ops::image_kind`. */
 const ENCODED = 0;

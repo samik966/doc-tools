@@ -4,6 +4,7 @@ import styles from './App.module.css';
 import { useRoute } from './hooks/useRoute';
 import { Home } from './pages/Home/Home';
 import { ToolPage } from './pages/ToolPage/ToolPage';
+import { UpdateNotice } from './UpdateNotice/UpdateNotice';
 
 export function App() {
   const tool = findTool(useRoute());
@@ -39,6 +40,7 @@ export function App() {
           <span className={styles.privacy}>Files stay on this device</span>
         </div>
       </header>
+      <UpdateNotice />
       <div className="wrap">{tool ? <ToolPage key={tool.id} tool={tool} /> : <Home />}</div>
       <footer className={styles.footer}>
         <div className="wrap">Open source. No accounts, no uploads, no tracking.</div>

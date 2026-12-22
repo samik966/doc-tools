@@ -7,11 +7,11 @@
 import { concat } from '@/platform/concat';
 import { EngineError } from '@/platform/errors';
 import { imageSamples } from '@/platform/image-samples';
+import { loadOnce } from '@/platform/load-once';
 import { exposeWorker } from '@/platform/worker-rpc';
 import init, * as wasm from './pkg/docx.js';
 
-let ready: Promise<unknown> | undefined;
-const load = () => (ready ??= init());
+const load = loadOnce(init);
 
 /** Font file URLs by name, e.g. `carlito-bold` → hashed asset URL. */
 const FONT_URLS = Object.fromEntries(
@@ -121,6 +121,20 @@ const api = {
     } finally {
       conversion.free();
     }
+  },
+
+  /**
+   * Fetch the fonts for Latin text that no document has needed yet, so that
+   * the service worker stores them and Word to PDF works offline for any
+   * such document (ADR 0011). Fonts for other scripts stay on demand.
+   */
+  async storeFonts(): Promise<void> {
+    const base = Object.entries(FONT_URLS).filter(([name]) => !name.endsWith('-ext'));
+    await Promise.allSettled(
+      base
+        .filter(([name]) => !fonts.has(name))
+        .map(([, url]) => fetch(url).then((response) => response.body?.cancel())),
+    );
   },
 };
 

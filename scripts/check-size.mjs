@@ -1,5 +1,5 @@
 // Fails when a built file exceeds its budget (web/size-budget.json): gzip bytes, or served bytes for fonts and images.
-// Initial = what the home page downloads; lazy = tool chunks; plus workers, wasm, fonts and images.
+// Initial = what the home page downloads; lazy = tool chunks; plus workers, the service worker, wasm, fonts and images.
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -19,7 +19,9 @@ const visit = (key) => {
   for (const css of chunk.css ?? []) initial.add(css);
   for (const dep of chunk.imports ?? []) visit(dep);
 };
-for (const [key, chunk] of Object.entries(manifest)) if (chunk.isEntry) visit(key);
+// The service worker is an entry too, but runs apart from the page.
+const SW = 'sw.js';
+for (const [key, chunk] of Object.entries(manifest)) if (chunk.isEntry && chunk.file !== SW) visit(key);
 
 const rows = [];
 // Fonts and raster images are compressed already: count their bytes as served.
@@ -31,6 +33,7 @@ const check = (label, files, limit) => {
 };
 
 const assets = readdirSync(join(dist, 'assets')).map((f) => `assets/${f}`);
+check(SW, [SW], budget.serviceWorker);
 const initialFiles = [...initial];
 check('initial JS', initialFiles.filter((f) => f.endsWith('.js')), budget.initialJs);
 check('initial CSS', initialFiles.filter((f) => f.endsWith('.css')), budget.initialCss);

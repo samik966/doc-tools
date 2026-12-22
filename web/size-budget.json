@@ -4,6 +4,7 @@
   "initialCss": 8000,
   "lazyChunk": 20000,
   "worker": 10000,
+  "serviceWorker": 4000,
   "font": 36000,
   "image": 45000,
   "documentFont": 110000,
