@@ -10,6 +10,7 @@ use crate::text::Glyph;
 pub(super) enum Item {
     Line(Line),
     Table(Draft),
+    Picture(Pic),
 }
 
 /// A table whose cells' lines aren't paragraphs yet.
@@ -20,11 +21,44 @@ pub(super) struct Draft {
     pub(super) end: (usize, f32),
     pub(super) xs: Vec<f32>,
     pub(super) heights: Vec<f32>,
-    pub(super) cells: Vec<(GridCell, Vec<Line>)>,
+    /// Each cell, with its lines and pictures.
+    pub(super) cells: Vec<(GridCell, Vec<Line>, Vec<Pic>)>,
     pub(super) margin: f32,
     pub(super) header: bool,
     /// Its first row's text, once a table on the next page is joined on.
     pub(super) first: Option<Option<String>>,
+}
+
+impl Draft {
+    /// Take picture `p`, centred at `x`, `y`, into the cell it lies in.
+    pub(super) fn take(&mut self, p: Pic, x: f32, y: f32) -> bool {
+        if p.page != self.page {
+            return false;
+        }
+        let c = self.xs.partition_point(|&v| v <= x);
+        let mut bottom = self.top;
+        let r = self.heights.iter().position(|h| {
+            bottom += h;
+            y < bottom
+        });
+        let (Some(c), Some(r)) = (c.checked_sub(1), r) else {
+            return false;
+        };
+        if y < self.top || c + 1 >= self.xs.len() {
+            return false;
+        }
+        match self
+            .cells
+            .iter_mut()
+            .find(|cell| cell.0.r0 <= r && r < cell.0.r1 && cell.0.c0 <= c && c < cell.0.c1)
+        {
+            Some(cell) => {
+                cell.2.push(p);
+                true
+            }
+            None => false,
+        }
+    }
 }
 
 /// Of overlapping grids, largest first, the outer one: a table drawn
@@ -137,7 +171,7 @@ pub(super) fn draft(
             };
             let mut out = Vec::new();
             lines(frags, &items, frame, &mut out);
-            (c.clone(), out)
+            (c.clone(), out, Vec::new())
         })
         .collect();
     let heights = grid
@@ -337,7 +371,7 @@ fn aligned(run: &[Line]) -> Option<Draft> {
                 borders: [None; 4],
                 fill: None,
             };
-            cells.push((grid, lines));
+            cells.push((grid, lines, Vec::new()));
         }
     }
     let page = first.parts.first().map_or(0, |f| f.page);
@@ -380,10 +414,19 @@ impl Context<'_> {
         let cells = d
             .cells
             .into_iter()
-            .map(|(grid, lines)| {
+            .map(|(grid, lines, pics)| {
                 let mut paragraphs = Vec::new();
                 let mut above = None;
                 let mut group: Vec<Line> = Vec::new();
+                // Pictures above the cell's text go first, the rest last.
+                let x = |i: usize| d.xs.get(i).copied().unwrap_or(0.0);
+                let room = (x(grid.c0) + d.margin, x(grid.c1) - d.margin, f32::MAX);
+                let text_top = lines.first().map_or(f32::MAX, |l| l.baseline);
+                let (above_text, below): (Vec<Pic>, Vec<Pic>) =
+                    pics.into_iter().partition(|p| p.top < text_top);
+                for p in above_text {
+                    paragraphs.extend(self.figure(&[p], room, &mut above, true));
+                }
                 for line in lines {
                     if !group.is_empty() && !self.continues(&group, &line) {
                         paragraphs.extend(self.paragraph(
@@ -396,6 +439,9 @@ impl Context<'_> {
                     group.push(line);
                 }
                 paragraphs.extend(self.paragraph(&group, setups, &mut above, true));
+                for p in below {
+                    paragraphs.extend(self.figure(&[p], room, &mut above, true));
+                }
                 Cell { grid, paragraphs }
             })
             .collect();
@@ -421,7 +467,8 @@ impl Context<'_> {
 
     /// The text of a draft's first row, when its cells are each one row.
     fn first_row(&self, d: &Draft) -> Option<String> {
-        let row: Vec<&(GridCell, Vec<Line>)> = d.cells.iter().filter(|c| c.0.r0 == 0).collect();
+        let row: Vec<&(GridCell, Vec<Line>, Vec<Pic>)> =
+            d.cells.iter().filter(|c| c.0.r0 == 0).collect();
         if row.iter().any(|c| c.0.r1 != 1) {
             return None;
         }
@@ -453,13 +500,13 @@ impl Context<'_> {
                 let repeated = first.is_some() && first == self.first_row(&d).as_ref();
                 let skip = usize::from(repeated);
                 prev.header |= repeated;
-                for (mut c, lines) in d.cells {
+                for (mut c, lines, pics) in d.cells {
                     if c.r0 < skip {
                         continue;
                     }
                     c.r0 = c.r0 - skip + rows;
                     c.r1 = c.r1 - skip + rows;
-                    prev.cells.push((c, lines));
+                    prev.cells.push((c, lines, pics));
                 }
                 prev.heights.extend(d.heights.into_iter().skip(skip));
                 prev.end = d.end;

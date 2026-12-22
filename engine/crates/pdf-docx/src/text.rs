@@ -1,13 +1,16 @@
 //! Reads the text a page shows (ISO 32000-1, 9.3 and 9.4): each character
 //! with where it stands, its size, font and colour; and the straight lines
-//! and filled boxes it draws (8.5), which may be table borders and shading.
-//! Only what these need of the graphics state is kept.
+//! and filled boxes it draws (8.5), which may be table borders and shading,
+//! the pictures it draws (8.9), and its links to the web (12.5.6.5). Only
+//! what these need of the graphics state is kept.
 
 use crate::font::Font;
+use crate::image::Images;
 use hayro_syntax::content::ops::TypedInstruction as Op;
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::object::{Array, Dict, Name, Object, Stream};
 use hayro_syntax::page::{Page, Resources};
+use std::fmt::Write;
 
 /// An affine matrix `[a b c d e f]`, as PDF writes them.
 type Matrix = [f32; 6];
@@ -47,6 +50,27 @@ pub struct Glyph {
     pub color: [u8; 3],
     /// Stroked over its fill (render mode 2 or 6): drawn bold.
     pub heavy: bool,
+    /// The link it is in: from 1, in the document's links; 0 for none.
+    pub link: u32,
+}
+
+/// A picture the page draws upright, in points from the top-left corner.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Picture {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+    /// Index in the document's pictures.
+    pub image: usize,
+}
+
+/// What pages share besides fonts: pictures, and link targets.
+#[derive(Default)]
+pub struct Assets {
+    pub images: Images,
+    /// Web and mail addresses, each once.
+    pub links: Vec<String>,
 }
 
 /// A straight, upright line the page draws: a stroked segment, or a filled
@@ -83,6 +107,7 @@ pub struct PageText {
     pub glyphs: Vec<Glyph>,
     pub rules: Vec<Rule>,
     pub fills: Vec<Fill>,
+    pub pictures: Vec<Picture>,
     /// Characters not upright on the page, left out.
     pub turned: usize,
     /// Characters whose font gives no text for them.
@@ -170,6 +195,7 @@ const MAX_SAVED: usize = 256;
 
 struct Reader<'f> {
     fonts: &'f mut Fonts,
+    assets: &'f mut Assets,
     /// Work left, shared by every page; at 0 reading stops.
     work: &'f mut usize,
     /// Fonts given as direct dictionaries, by resource name: they have no
@@ -184,10 +210,10 @@ struct Reader<'f> {
 }
 
 /// The text page `page` shows.
-pub fn read(page: &Page, fonts: &mut Fonts, work: &mut usize) -> PageText {
+pub fn read(page: &Page, fonts: &mut Fonts, assets: &mut Assets, work: &mut usize) -> PageText {
     let (width, height) = page.render_dimensions();
     let base = page.initial_transform(true).as_coeffs().map(|v| v as f32);
-    let shown = read_as(page, fonts, work, base, width, height);
+    let shown = read_as(page, fonts, assets, work, base, width, height);
     if shown.turned <= shown.glyphs.len() {
         return shown;
     }
@@ -200,7 +226,7 @@ pub fn read(page: &Page, fonts: &mut Fonts, work: &mut usize) -> PageText {
     ];
     turns
         .into_iter()
-        .map(|(turn, w, h)| read_as(page, fonts, work, concat(base, turn), w, h))
+        .map(|(turn, w, h)| read_as(page, fonts, assets, work, concat(base, turn), w, h))
         .chain([shown])
         .max_by_key(|t| t.glyphs.len())
         .unwrap_or_default()
@@ -210,6 +236,7 @@ pub fn read(page: &Page, fonts: &mut Fonts, work: &mut usize) -> PageText {
 fn read_as(
     page: &Page,
     fonts: &mut Fonts,
+    assets: &mut Assets,
     work: &mut usize,
     base: Matrix,
     width: f32,
@@ -217,6 +244,7 @@ fn read_as(
 ) -> PageText {
     let mut reader = Reader {
         fonts,
+        assets,
         work,
         direct: Vec::new(),
         out: PageText {
@@ -248,10 +276,119 @@ fn read_as(
     };
     let mut ops = page.typed_operations();
     reader.run(&mut ops, page.resources(), 0);
+    let links = links(page, base, reader.assets);
     let mut out = reader.out;
+    mark(&mut out, &links);
     out.glyphs.shrink_to_fit();
     out.rules.shrink_to_fit();
     out
+}
+
+/// Link annotations a page keeps at most.
+const MAX_LINKS: usize = 500;
+
+/// The page's links to web and mail addresses: where each lies, mapped by
+/// `base`, and its index in `assets.links`, from 1.
+fn links(page: &Page, base: Matrix, assets: &mut Assets) -> Vec<([f32; 4], u32)> {
+    let Some(annots) = page.raw().get::<Array>(b"Annots") else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for annot in annots.iter::<Dict>().take(MAX_LINKS) {
+        if annot.get::<Name>(b"Subtype").as_ref().map(|n| n.as_str()) != Some("Link") {
+            continue;
+        }
+        let (Some(rect), Some(action)) = (annot.get::<[f32; 4]>(b"Rect"), annot.get::<Dict>(b"A"))
+        else {
+            continue;
+        };
+        if action.get::<Name>(b"S").as_ref().map(|n| n.as_str()) != Some("URI") {
+            continue;
+        }
+        let Some(uri) = action
+            .get::<hayro_syntax::object::String>(b"URI")
+            .and_then(|u| address(u.as_bytes()))
+        else {
+            continue;
+        };
+        let [ax, ay, bx, by] = rect;
+        let (x0, y0) = apply(base, (ax, ay));
+        let (x1, y1) = apply(base, (bx, by));
+        let at = match assets.links.iter().position(|l| *l == uri) {
+            Some(at) => at,
+            None => {
+                assets.links.push(uri);
+                assets.links.len() - 1
+            }
+        };
+        out.push((
+            [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)],
+            at as u32 + 1,
+        ));
+    }
+    out
+}
+
+/// A web or mail address as a link target: `http`, `https` and `mailto`
+/// only, with spaces, quotes and bytes past ASCII percent-encoded.
+fn address(bytes: &[u8]) -> Option<String> {
+    let start = bytes.iter().position(|b| !b.is_ascii_whitespace())?;
+    let text = bytes.get(start..)?;
+    let lower: Vec<u8> = text.iter().take(8).map(u8::to_ascii_lowercase).collect();
+    let known = [&b"http://"[..], b"https://", b"mailto:"]
+        .iter()
+        .any(|s| lower.starts_with(s));
+    if !known || text.len() > 2048 {
+        return None;
+    }
+    let end = text
+        .iter()
+        .rposition(|b| !b.is_ascii_whitespace())
+        .map_or(0, |e| e + 1);
+    let mut out = String::with_capacity(end);
+    for &b in text.get(..end)? {
+        if b <= b' '
+            || b >= 0x7F
+            || matches!(
+                b,
+                b'"' | b'<' | b'>' | b'\\' | b'^' | b'`' | b'{' | b'|' | b'}'
+            )
+        {
+            let _ = write!(out, "%{b:02X}");
+        } else {
+            out.push(char::from(b));
+        }
+    }
+    Some(out)
+}
+
+/// Glyphs whose middle lies in a link get its index. Glyphs are found by
+/// bands of the page, so each link looks at those near it.
+fn mark(out: &mut PageText, links: &[([f32; 4], u32)]) {
+    const BAND: f32 = 8.0;
+    if links.is_empty() {
+        return;
+    }
+    let bands = (out.height / BAND).clamp(0.0, 100_000.0) as usize + 1;
+    let band = |y: f32| ((y / BAND).max(0.0) as usize).min(bands - 1);
+    let mut by_band: Vec<Vec<u32>> = vec![Vec::new(); bands];
+    for (i, g) in out.glyphs.iter().enumerate() {
+        if let Some(b) = by_band.get_mut(band(g.y - 0.3 * g.size)) {
+            b.push(i as u32);
+        }
+    }
+    for ([x0, y0, x1, y1], link) in links {
+        for b in by_band.iter().take(band(*y1) + 1).skip(band(*y0)) {
+            for &i in b {
+                if let Some(g) = out.glyphs.get_mut(i as usize) {
+                    let (x, y) = (g.x + g.width / 2.0, g.y - 0.3 * g.size);
+                    if *x0 <= x && x <= *x1 && *y0 <= y && y <= *y1 {
+                        g.link = *link;
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn number(n: hayro_syntax::object::Number) -> f32 {
@@ -604,6 +741,7 @@ impl Reader<'_> {
                     font: index,
                     color: s.color,
                     heavy: matches!(s.mode, 2 | 6),
+                    link: 0,
                 });
             }
         }
@@ -617,16 +755,41 @@ impl Reader<'_> {
         let dict = stream.dict();
         match dict.get::<Name>(b"Subtype").as_ref().map(|n| n.as_str()) {
             Some("Form") if depth < MAX_DEPTH => self.form(&stream, resources, depth),
-            Some("Image") => {
-                // The unit square, as the image's corners on the page.
-                let (x0, y0) = apply(self.state.ctm, (0.0, 0.0));
-                let (x1, y1) = apply(self.state.ctm, (1.0, 1.0));
-                let area = ((x1 - x0) * (y1 - y0)).abs();
-                if area > 0.5 * self.out.width * self.out.height {
-                    self.out.covered = true;
-                }
-            }
+            Some("Image") => self.picture(&stream),
             _ => {}
+        }
+    }
+
+    /// An image drawn: the unit square, as the CTM maps it onto the page.
+    fn picture(&mut self, stream: &Stream) {
+        let m = self.state.ctm;
+        let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|p| apply(m, p));
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for (x, y) in corners {
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+        let (w, h) = (self.out.width, self.out.height);
+        if (x1 - x0) * (y1 - y0) > 0.5 * w * h {
+            self.out.covered = true;
+        }
+        // What shows of it on the page; specks and spacers aren't pictures.
+        let (x0, y0, x1, y1) = (x0.max(0.0), y0.max(0.0), x1.min(w), y1.min(h));
+        if !(x1 - x0 >= 2.0 && y1 - y0 >= 2.0) {
+            return;
+        }
+        // Turned pictures would show unturned.
+        if m[1].abs() + m[2].abs() > 0.01 * (m[0].abs() + m[3].abs()) {
+            self.assets.images.left_out += 1;
+            return;
+        }
+        if let Some(image) = self.assets.images.index(stream) {
+            self.out.pictures.push(Picture {
+                x0,
+                y0,
+                x1,
+                y1,
+                image,
+            });
         }
     }
 

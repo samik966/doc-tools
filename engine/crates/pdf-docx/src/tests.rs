@@ -158,6 +158,62 @@ fn converts_lists_and_contents() {
 }
 
 #[test]
+fn carries_headers_footers_and_links() {
+    let c = convert(fixture("headers.pdf")).unwrap();
+    let names: Vec<&str> = c.parts.iter().map(|p| p.0.as_str()).collect();
+    for n in [
+        "word/header1.xml",
+        "word/header3.xml",
+        "word/footer1.xml",
+        "word/footer3.xml",
+    ] {
+        assert!(names.contains(&n), "{n}: {names:?}");
+    }
+    let doc = part(&c, "word/document.xml");
+    // A title page, with odd and even pages' own headers.
+    assert!(doc.contains("<w:titlePg/>"));
+    assert!(doc.contains(r#"<w:headerReference w:type="even" r:id="rIdHeaderEven"/>"#));
+    assert!(part(&c, "word/settings.xml").contains("<w:evenAndOddHeaders/>"));
+    assert!(part(&c, "word/header3.xml").contains("Synthetic report, even page"));
+    // "Page N of M" as fields, out of the body.
+    let footer = part(&c, "word/footer1.xml");
+    assert!(footer.contains(r#"w:instr=" PAGE ""#) && footer.contains(r#"w:instr=" NUMPAGES ""#));
+    let text: String = paragraphs(&doc).iter().map(|p| p.1.clone()).collect();
+    assert!(!text.contains("Page 2 of 5") && !text.contains("even page"));
+    // Web and mail links; the contents' links within the document are text.
+    let rels = part(&c, "word/_rels/document.xml.rels");
+    assert!(rels.contains(r#"Target="https://example.com/" TargetMode="External""#));
+    assert!(rels.contains(r#"Target="mailto:someone@example.com" TargetMode="External""#));
+    assert_eq!(doc.matches("<w:hyperlink ").count(), 2);
+    assert!(part(&c, "[Content_Types].xml").contains("header+xml"));
+}
+
+#[test]
+fn carries_pictures() {
+    let c = convert(fixture("pictures.pdf")).unwrap();
+    let media: Vec<&str> = c
+        .parts
+        .iter()
+        .map(|p| p.0.as_str())
+        .filter(|n| n.starts_with("word/media/"))
+        .collect();
+    assert_eq!(media.len(), 4, "{media:?}");
+    let doc = part(&c, "word/document.xml");
+    // One picture is shown twice; the one behind the text is left out.
+    assert_eq!(doc.matches("<w:drawing>").count(), 5);
+    assert_eq!(c.report.pictures, 0);
+    // The soft mask became the PNG's alpha.
+    let png = c
+        .parts
+        .iter()
+        .filter(|p| p.0.starts_with("word/media/"))
+        .filter(|p| p.1.get(25) == Some(&6))
+        .count();
+    assert_eq!(png, 1);
+    assert!(part(&c, "[Content_Types].xml").contains(r#"Extension="png""#));
+}
+
+#[test]
 fn reads_every_fixture() {
     for name in [
         "text-2p.pdf",
