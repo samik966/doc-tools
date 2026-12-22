@@ -45,7 +45,8 @@ doc-tools/
 │     ├─ engines/<engine>/   client.ts (public API) · worker.ts · pkg/ (WASM engines; generated, git-ignored);
 │     │                      docx also holds fonts/ (cut by scripts/cut-fonts.py)
 │     ├─ platform/           worker RPC (with progress), files, errors, the home-to-tool file
-│     │                      handoff, view transitions, service worker registration; small
+│     │                      handoff, view transitions, service worker registration, engine
+│     │                      loading (load-once); small
 │     │                      format helpers used by several
 │     │                      tools or engines (page ranges, ZIP)
 │     ├─ components/<Name>/  shared presentational components: Name.tsx, Name.module.css,
@@ -140,4 +141,4 @@ Plain CSS with design tokens as custom properties (`app/styles/tokens.css`), plu
 
 ## Offline
 
-A service worker (`web/src/sw/sw.ts`, ADR 0011) answers the page's requests from a cache per release. Install stores the shell: the page, every script and stylesheet, the interface font, the manifest and icons. Engines, document fonts and pictures are stored when first fetched, so each tool works offline once used. A new release installs in the background and waits; `UpdateNotice` offers to reload into it. The build plugin `web/vite/offline.ts` writes the release's file list into `sw.js`, so any changed file gives a new service worker.
+A service worker (`web/src/sw/sw.ts`, ADR 0011) answers the page's requests from its caches: one for hashed files, shared by all releases, and a small one per release for the page, manifest and icons. Install stores the shell: the page, every script and stylesheet, the interface font, the manifest and icons. Engines, document fonts and pictures are stored when first fetched, so each tool works offline once used; engines load through `platform/load-once.ts`, which reports a failed download and retries it. A new release installs in the background and waits; `UpdateNotice` offers to reload into it, and the previous release's files stay until the next update for tabs still running it. The build plugin `web/vite/offline.ts` writes the release's file list and the page's digest into `sw.js`, so any changed file gives a new service worker.
