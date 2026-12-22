@@ -4,12 +4,12 @@
  * parts, which are deflated by the browser's own compressor (but for JPEG
  * pictures) and zipped here.
  */
+import { loadOnce } from '@/platform/load-once';
 import { exposeWorker } from '@/platform/worker-rpc';
 import { zipDeflated } from '@/platform/zip';
 import init, * as wasm from './pkg/pdf-docx.js';
 
-let ready: Promise<unknown> | undefined;
-const load = () => (ready ??= init());
+const load = loadOnce(init);
 
 /** What the conversion couldn't carry over. */
 export interface ConvertReport {

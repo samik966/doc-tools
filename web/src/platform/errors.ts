@@ -20,13 +20,3 @@ export class EngineError extends Error {
     return new EngineError('unexpected', 'Something went wrong while processing the file.');
   }
 }
-
-/**
- * An engine that couldn't load because the device is offline: its files are
- * stored for offline use only once a tool has used them (ADR 0011).
- */
-export const offlineError = () =>
-  new EngineError(
-    'offline',
-    "This tool hasn't been used on this device yet, so it needs a connection the first time. Connect and try again.",
-  );
