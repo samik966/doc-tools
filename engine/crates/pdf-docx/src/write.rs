@@ -98,6 +98,8 @@ fn run(out: &mut String, run: &Run, fonts: &[Font], defaults: &Defaults) {
             escape(&mut props, &font.family);
             props.push_str(r#"" w:cs=""#);
             escape(&mut props, &font.family);
+            props.push_str(r#"" w:eastAsia=""#);
+            escape(&mut props, &font.family);
             props.push_str(r#""/>"#);
         }
     }

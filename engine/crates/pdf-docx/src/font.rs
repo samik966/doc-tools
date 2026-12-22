@@ -28,6 +28,8 @@ enum Codes {
     Simple(Box<[Option<char>; 256]>),
     /// Codes by a CMap's code space ranges; two bytes without one.
     Cid(CMap),
+    /// A predefined CMap that isn't read: every byte is an unknown code.
+    Unsupported,
 }
 
 #[derive(Debug)]
@@ -74,28 +76,45 @@ impl Font {
             let descendant: Option<Dict> = dict
                 .get::<Array>(b"DescendantFonts")
                 .and_then(|a| a.iter::<Dict>().next());
-            let cmap = dict
-                .get::<Stream>(b"Encoding")
-                .and_then(|s| s.decoded().ok())
-                .map(|data| CMap::parse(&data))
-                .unwrap_or_default();
+            // An embedded CMap, or a predefined one of two-byte codes:
+            // Identity, UCS-2 and UTF-16 (BMP). Others, CJK encodings of
+            // mixed code lengths, aren't read: their text comes out as unknown.
+            let cmap = match dict.get::<Object>(b"Encoding") {
+                Some(Object::Stream(s)) => s.decoded().ok().map(|data| CMap::parse(&data)),
+                Some(Object::Name(n))
+                    if !["Identity", "UCS2", "UTF16"]
+                        .iter()
+                        .any(|k| n.as_str().contains(k)) =>
+                {
+                    None
+                }
+                _ => Some(CMap::default()),
+            };
             let widths = descendant
                 .as_ref()
                 .map_or(Widths::Cid(Vec::new(), 1000.0), cid_widths);
             let descriptor = descendant.and_then(|d| d.get::<Dict>(b"FontDescriptor"));
-            (Codes::Cid(cmap), widths, descriptor)
+            let codes = cmap.map_or(Codes::Unsupported, Codes::Cid);
+            (codes, widths, descriptor)
         } else {
             let descriptor = dict.get::<Dict>(b"FontDescriptor");
             let first = dict.get::<u32>(b"FirstChar").unwrap_or(0);
-            let missing = descriptor
-                .as_ref()
-                .and_then(|d| d.get::<f32>(b"MissingWidth"))
-                .filter(|&w| w > 0.0)
-                .unwrap_or_else(|| standard_width(&base));
             let list: Vec<f32> = dict
                 .get::<Array>(b"Widths")
                 .map(|a| a.iter::<f32>().collect())
                 .unwrap_or_default();
+            // Codes past `Widths` take `MissingWidth`, 0 by default; a font
+            // without widths, one of the standard 14, an average.
+            let missing = descriptor
+                .as_ref()
+                .and_then(|d| d.get::<f32>(b"MissingWidth"))
+                .unwrap_or_else(|| {
+                    if list.is_empty() {
+                        standard_width(&base)
+                    } else {
+                        0.0
+                    }
+                });
             let symbolic = descriptor
                 .as_ref()
                 .and_then(|d| d.get::<u32>(b"Flags"))
@@ -137,9 +156,18 @@ impl Font {
     /// The first code of `bytes`.
     pub fn code(&self, bytes: &[u8]) -> Option<Code> {
         let len = match &self.codes {
-            Codes::Simple(_) => 1,
+            Codes::Simple(_) | Codes::Unsupported => 1,
             Codes::Cid(cmap) => cmap.code_length(bytes, 2),
         };
+        if let Codes::Unsupported = self.codes {
+            read_code(bytes, 1)?;
+            return Some(Code {
+                text: String::new(),
+                width: 0.0,
+                space: false,
+                len: 1,
+            });
+        }
         let code = read_code(bytes, len)?;
         let text = match (
             self.to_unicode.as_ref().and_then(|m| m.lookup(code)),
@@ -152,7 +180,7 @@ impl Font {
                 .flatten()
                 .map(String::from)
                 .unwrap_or_default(),
-            (None, Codes::Cid(_)) => String::new(),
+            (None, _) => String::new(),
         };
         let width = match &self.widths {
             Widths::Simple(first, list, missing) => code
@@ -161,6 +189,11 @@ impl Font {
                 .copied()
                 .unwrap_or(*missing),
             Widths::Cid(ranges, default) => {
+                // `W` is indexed by CID.
+                let code = match &self.codes {
+                    Codes::Cid(cmap) => cmap.cid(code),
+                    _ => code,
+                };
                 let i = ranges.partition_point(|r| r.0 <= code);
                 ranges
                     .get(..i)

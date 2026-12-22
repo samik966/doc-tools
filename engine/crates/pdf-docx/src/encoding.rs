@@ -4,7 +4,7 @@
 /// A simple font's base encoding.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Base {
-    /// `StandardEncoding`: ASCII with typographic quotes, as WinAnsi above.
+    /// `StandardEncoding`: ASCII with typographic quotes, its own upper half.
     Standard,
     WinAnsi,
     MacRoman,
@@ -13,8 +13,66 @@ pub enum Base {
 /// WinAnsi codes 0x80 to 0x9F; the rest are Latin-1.
 const WIN_ANSI: &str = "\u{20AC}\u{2022}\u{201A}\u{192}\u{201E}\u{2026}\u{2020}\u{2021}\u{2C6}\u{2030}\u{160}\u{2039}\u{152}\u{2022}\u{17D}\u{2022}\u{2022}\u{2018}\u{2019}\u{201C}\u{201D}\u{2022}\u{2013}\u{2014}\u{2DC}\u{2122}\u{161}\u{203A}\u{153}\u{2022}\u{17E}\u{178}";
 
+/// StandardEncoding's codes from 0xA1 on; codes it leaves out are absent.
+const STANDARD: &[(u8, char)] = &[
+    (0xA1, '¡'),
+    (0xA2, '¢'),
+    (0xA3, '£'),
+    (0xA4, '\u{2044}'),
+    (0xA5, '¥'),
+    (0xA6, 'ƒ'),
+    (0xA7, '§'),
+    (0xA8, '¤'),
+    (0xA9, '\''),
+    (0xAA, '\u{201C}'),
+    (0xAB, '«'),
+    (0xAC, '\u{2039}'),
+    (0xAD, '\u{203A}'),
+    (0xAE, '\u{FB01}'),
+    (0xAF, '\u{FB02}'),
+    (0xB1, '\u{2013}'),
+    (0xB2, '\u{2020}'),
+    (0xB3, '\u{2021}'),
+    (0xB4, '·'),
+    (0xB6, '¶'),
+    (0xB7, '\u{2022}'),
+    (0xB8, '\u{201A}'),
+    (0xB9, '\u{201E}'),
+    (0xBA, '\u{201D}'),
+    (0xBB, '»'),
+    (0xBC, '\u{2026}'),
+    (0xBD, '\u{2030}'),
+    (0xBF, '¿'),
+    (0xC1, '`'),
+    (0xC2, '´'),
+    (0xC3, '\u{2C6}'),
+    (0xC4, '\u{2DC}'),
+    (0xC5, '¯'),
+    (0xC6, '\u{2D8}'),
+    (0xC7, '\u{2D9}'),
+    (0xC8, '¨'),
+    (0xCA, '\u{2DA}'),
+    (0xCB, '¸'),
+    (0xCD, '\u{2DD}'),
+    (0xCE, '\u{2DB}'),
+    (0xCF, '\u{2C7}'),
+    (0xD0, '\u{2014}'),
+    (0xE1, 'Æ'),
+    (0xE3, 'ª'),
+    (0xE8, 'Ł'),
+    (0xE9, 'Ø'),
+    (0xEA, 'Œ'),
+    (0xEB, 'º'),
+    (0xF1, 'æ'),
+    (0xF5, 'ı'),
+    (0xF8, 'ł'),
+    (0xF9, 'ø'),
+    (0xFA, 'œ'),
+    (0xFB, 'ß'),
+];
+
 /// MacRoman codes 0x80 to 0xFF.
-const MAC_ROMAN: &str = "\u{C4}\u{C5}\u{C7}\u{C9}\u{D1}\u{D6}\u{DC}\u{E1}\u{E0}\u{E2}\u{E4}\u{E3}\u{E5}\u{E7}\u{E9}\u{E8}\u{EA}\u{EB}\u{ED}\u{EC}\u{EE}\u{EF}\u{F1}\u{F3}\u{F2}\u{F4}\u{F6}\u{F5}\u{FA}\u{F9}\u{FB}\u{FC}\u{2020}\u{B0}\u{A2}\u{A3}\u{A7}\u{2022}\u{B6}\u{DF}\u{AE}\u{A9}\u{2122}\u{B4}\u{A8}\u{2260}\u{C6}\u{D8}\u{221E}\u{B1}\u{2264}\u{2265}\u{A5}\u{B5}\u{2202}\u{2211}\u{220F}\u{3C0}\u{222B}\u{AA}\u{BA}\u{3A9}\u{E6}\u{F8}\u{BF}\u{A1}\u{AC}\u{221A}\u{192}\u{2248}\u{2206}\u{AB}\u{BB}\u{2026}\u{A0}\u{C0}\u{C3}\u{D5}\u{152}\u{153}\u{2013}\u{2014}\u{201C}\u{201D}\u{2018}\u{2019}\u{F7}\u{25CA}\u{FF}\u{178}\u{2044}\u{20AC}\u{2039}\u{203A}\u{FB01}\u{FB02}\u{2021}\u{B7}\u{201A}\u{201E}\u{2030}\u{C2}\u{CA}\u{C1}\u{CB}\u{C8}\u{CD}\u{CE}\u{CF}\u{CC}\u{D3}\u{D4}\u{F8FF}\u{D2}\u{DA}\u{DB}\u{D9}\u{131}\u{2C6}\u{2DC}\u{AF}\u{2D8}\u{2D9}\u{2DA}\u{B8}\u{2DD}\u{2DB}\u{2C7}";
+const MAC_ROMAN: &str = "\u{C4}\u{C5}\u{C7}\u{C9}\u{D1}\u{D6}\u{DC}\u{E1}\u{E0}\u{E2}\u{E4}\u{E3}\u{E5}\u{E7}\u{E9}\u{E8}\u{EA}\u{EB}\u{ED}\u{EC}\u{EE}\u{EF}\u{F1}\u{F3}\u{F2}\u{F4}\u{F6}\u{F5}\u{FA}\u{F9}\u{FB}\u{FC}\u{2020}\u{B0}\u{A2}\u{A3}\u{A7}\u{2022}\u{B6}\u{DF}\u{AE}\u{A9}\u{2122}\u{B4}\u{A8}\u{2260}\u{C6}\u{D8}\u{221E}\u{B1}\u{2264}\u{2265}\u{A5}\u{B5}\u{2202}\u{2211}\u{220F}\u{3C0}\u{222B}\u{AA}\u{BA}\u{3A9}\u{E6}\u{F8}\u{BF}\u{A1}\u{AC}\u{221A}\u{192}\u{2248}\u{2206}\u{AB}\u{BB}\u{2026}\u{A0}\u{C0}\u{C3}\u{D5}\u{152}\u{153}\u{2013}\u{2014}\u{201C}\u{201D}\u{2018}\u{2019}\u{F7}\u{25CA}\u{FF}\u{178}\u{2044}\u{A4}\u{2039}\u{203A}\u{FB01}\u{FB02}\u{2021}\u{B7}\u{201A}\u{201E}\u{2030}\u{C2}\u{CA}\u{C1}\u{CB}\u{C8}\u{CD}\u{CE}\u{CF}\u{CC}\u{D3}\u{D4}\u{F8FF}\u{D2}\u{DA}\u{DB}\u{D9}\u{131}\u{2C6}\u{2DC}\u{AF}\u{2D8}\u{2D9}\u{2DA}\u{B8}\u{2DD}\u{2DB}\u{2C7}";
 
 impl Base {
     pub fn from_name(name: &[u8]) -> Option<Base> {
@@ -32,7 +90,11 @@ impl Base {
             (Base::Standard, 0x27) => Some('\u{2019}'),
             (Base::Standard, 0x60) => Some('\u{2018}'),
             (_, 0..=0x1F) => None,
-            (_, 0x20..=0x7F) => Some(code as char),
+            // Unused in WinAnsi: a bullet, as are its other unused codes.
+            (Base::WinAnsi, 0x7F) => Some('\u{2022}'),
+            (_, 0x7F) => None,
+            (_, 0x20..=0x7E) => Some(code as char),
+            (Base::Standard, _) => STANDARD.iter().find(|s| s.0 == code).map(|s| s.1),
             (Base::MacRoman, _) => MAC_ROMAN.chars().nth(usize::from(code - 0x80)),
             (_, 0x80..=0x9F) => WIN_ANSI.chars().nth(usize::from(code - 0x80)),
             _ => Some(code as char),
@@ -355,6 +417,11 @@ mod tests {
         assert_eq!(Base::WinAnsi.char(0xE9), Some('é'));
         assert_eq!(Base::MacRoman.char(0x8E), Some('é'));
         assert_eq!(Base::Standard.char(0x27), Some('\u{2019}'));
+        assert_eq!(Base::Standard.char(0xD0), Some('\u{2014}'));
+        assert_eq!(Base::Standard.char(0xAE), Some('\u{FB01}'));
+        assert_eq!(Base::Standard.char(0x90), None);
+        assert_eq!(Base::MacRoman.char(0xDB), Some('¤'));
+        assert_eq!(Base::WinAnsi.char(0x7F), Some('\u{2022}'));
         assert_eq!(glyph("eacute"), Some('é'));
         assert_eq!(glyph("fi"), Some('\u{FB01}'));
         assert_eq!(glyph("uni20AC"), Some('€'));

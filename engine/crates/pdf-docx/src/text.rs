@@ -5,7 +5,7 @@
 use crate::font::Font;
 use hayro_syntax::content::ops::TypedInstruction as Op;
 use hayro_syntax::content::TypedIter;
-use hayro_syntax::object::{Dict, Name, Stream};
+use hayro_syntax::object::{Array, Dict, Name, Object, Stream};
 use hayro_syntax::page::{Page, Resources};
 
 /// An affine matrix `[a b c d e f]`, as PDF writes them.
@@ -44,7 +44,7 @@ pub struct Glyph {
     /// Index in the document's fonts.
     pub font: u16,
     pub color: [u8; 3],
-    /// Stroked over its fill (render mode 2): drawn bold.
+    /// Stroked over its fill (render mode 2 or 6): drawn bold.
     pub heavy: bool,
 }
 
@@ -71,22 +71,31 @@ pub struct Fonts {
 }
 
 impl Fonts {
-    fn index(&mut self, dict: &Dict) -> u16 {
+    /// The font's index; `None` past `u16::MAX` fonts.
+    fn index(&mut self, dict: &Dict) -> Option<u16> {
         let key = dict.obj_id();
         if key.is_some() {
             if let Some(i) = self.keys.iter().position(|k| *k == key) {
-                return i as u16;
+                return u16::try_from(i).ok();
             }
         }
-        // Past u16::MAX fonts, the last stands in for the rest.
         if self.list.len() >= usize::from(u16::MAX) {
-            return u16::MAX - 1;
+            return None;
         }
         self.list.push(Font::read(dict));
         self.keys.push(key);
-        (self.list.len() - 1) as u16
+        u16::try_from(self.list.len() - 1).ok()
     }
 }
+
+/// Operators and characters a conversion reads at most, over all pages
+/// and every reading of a page: about 3,000 full pages. Bounds the work and
+/// memory of nested forms drawn many times over.
+pub const MAX_WORK: usize = 16_000_000;
+
+/// The work of drawing a form, past its operators: decoding its stream
+/// and resources again each time.
+const FORM_WORK: usize = 128;
 
 #[derive(Clone)]
 struct State {
@@ -100,6 +109,8 @@ struct State {
     leading: f32,
     rise: f32,
     mode: u8,
+    /// The fill colour space gives device components; else text is black.
+    device: bool,
 }
 
 /// Forms inside forms, at most: deeper ones are skipped.
@@ -109,6 +120,11 @@ const MAX_SAVED: usize = 256;
 
 struct Reader<'f> {
     fonts: &'f mut Fonts,
+    /// Work left, shared by every page; at 0 reading stops.
+    work: &'f mut usize,
+    /// Fonts given as direct dictionaries, by resource name: they have no
+    /// object to be known by. Cleared with each set of resources.
+    direct: Vec<(Vec<u8>, Option<u16>)>,
     out: PageText,
     state: State,
     saved: Vec<State>,
@@ -117,10 +133,10 @@ struct Reader<'f> {
 }
 
 /// The text page `page` shows.
-pub fn read(page: &Page, fonts: &mut Fonts) -> PageText {
+pub fn read(page: &Page, fonts: &mut Fonts, work: &mut usize) -> PageText {
     let (width, height) = page.render_dimensions();
     let base = page.initial_transform(true).as_coeffs().map(|v| v as f32);
-    let shown = read_as(page, fonts, base, width, height);
+    let shown = read_as(page, fonts, work, base, width, height);
     if shown.turned <= shown.glyphs.len() {
         return shown;
     }
@@ -133,16 +149,25 @@ pub fn read(page: &Page, fonts: &mut Fonts) -> PageText {
     ];
     turns
         .into_iter()
-        .map(|(turn, w, h)| read_as(page, fonts, concat(base, turn), w, h))
+        .map(|(turn, w, h)| read_as(page, fonts, work, concat(base, turn), w, h))
         .chain([shown])
         .max_by_key(|t| t.glyphs.len())
         .unwrap_or_default()
 }
 
 /// The page's text with `base` mapping it to a `width` × `height` page.
-fn read_as(page: &Page, fonts: &mut Fonts, base: Matrix, width: f32, height: f32) -> PageText {
+fn read_as(
+    page: &Page,
+    fonts: &mut Fonts,
+    work: &mut usize,
+    base: Matrix,
+    width: f32,
+    height: f32,
+) -> PageText {
     let mut reader = Reader {
         fonts,
+        work,
+        direct: Vec::new(),
         out: PageText {
             width,
             height,
@@ -159,6 +184,7 @@ fn read_as(page: &Page, fonts: &mut Fonts, base: Matrix, width: f32, height: f32
             leading: 0.0,
             rise: 0.0,
             mode: 0,
+            device: true,
         },
         saved: Vec::new(),
         tm: IDENTITY,
@@ -166,7 +192,9 @@ fn read_as(page: &Page, fonts: &mut Fonts, base: Matrix, width: f32, height: f32
     };
     let mut ops = page.typed_operations();
     reader.run(&mut ops, page.resources(), 0);
-    reader.out
+    let mut out = reader.out;
+    out.glyphs.shrink_to_fit();
+    out
 }
 
 fn number(n: hayro_syntax::object::Number) -> f32 {
@@ -194,6 +222,10 @@ fn cmyk(c: f32, m: f32, y: f32, k: f32) -> [u8; 3] {
 impl Reader<'_> {
     fn run(&mut self, ops: &mut TypedIter, resources: &Resources, depth: u32) {
         while let Some(op) = ops.next() {
+            if *self.work == 0 {
+                return;
+            }
+            *self.work -= 1;
             match op {
                 Op::SaveState(_) if self.saved.len() < MAX_SAVED => {
                     self.saved.push(self.state.clone());
@@ -214,6 +246,10 @@ impl Reader<'_> {
                 Op::NonStrokeColorCmyk(c) => {
                     self.state.color = cmyk(number(c.0), number(c.1), number(c.2), number(c.3));
                 }
+                Op::ColorSpaceNonStroke(name) => {
+                    self.state.device = device_space(name.0, resources);
+                    self.state.color = [0, 0, 0];
+                }
                 Op::NonStrokeColor(c) => self.components(c.0.iter().map(|&n| number(n))),
                 Op::NonStrokeColorNamed(c) => self.components(c.0.iter().map(|&n| number(n))),
                 Op::BeginText(_) => {
@@ -227,7 +263,7 @@ impl Reader<'_> {
                 Op::TextRise(v) => self.state.rise = number(v.0),
                 Op::TextRenderingMode(v) => self.state.mode = number(v.0) as u8,
                 Op::TextFont(f) => {
-                    self.state.font = resources.get_font(f.0).map(|d| self.fonts.index(&d));
+                    self.state.font = self.font(f.0, resources);
                     self.state.size = number(f.1);
                 }
                 Op::NextLine(t) => self.next_line(number(t.0), number(t.1)),
@@ -270,8 +306,26 @@ impl Reader<'_> {
         }
     }
 
+    /// The font a `Tf` names, read once per font object, or per name for
+    /// a direct dictionary.
+    fn font(&mut self, name: &Name, resources: &Resources) -> Option<u16> {
+        let key = name.as_ref();
+        if let Some((_, index)) = self.direct.iter().find(|d| d.0 == key) {
+            return *index;
+        }
+        let dict = resources.get_font(name)?;
+        let index = self.fonts.index(&dict);
+        if dict.obj_id().is_none() {
+            self.direct.push((key.to_vec(), index));
+        }
+        index
+    }
+
     /// `sc` and `scn` in a device colour space, told by their count.
     fn components(&mut self, values: impl Iterator<Item = f32>) {
+        if !self.state.device {
+            return;
+        }
         let v: Vec<f32> = values.collect();
         self.state.color = match v[..] {
             [g] => [gray(g); 3],
@@ -287,12 +341,16 @@ impl Reader<'_> {
     }
 
     fn show(&mut self, bytes: &[u8]) {
-        let Some(index) = self.state.font else {
+        let Some(font) = self
+            .state
+            .font
+            .and_then(|i| Some((i, self.fonts.list.get(usize::from(i))?)))
+        else {
+            // No font, or past the most fonts kept.
+            self.out.unknown += bytes.len();
             return;
         };
-        let Some(font) = self.fonts.list.get(usize::from(index)) else {
-            return;
-        };
+        let (index, font) = font;
         let s = &self.state;
         let mut rest = bytes;
         while let Some(code) = font.code(rest) {
@@ -310,7 +368,16 @@ impl Reader<'_> {
                 && m[3] < 0.0
                 && m[1].abs() < 0.01 * m[0]
                 && m[2].abs() < 0.01 * m[0].abs();
-            let size = s.size * m[3].abs();
+            let size = (s.size * m[3]).abs().max(1.0);
+            if *self.work == 0 {
+                return;
+            }
+            *self.work -= 1;
+            // Off the page as shown: cut away, or outside the crop box.
+            let (w, h) = (self.out.width, self.out.height);
+            if !(-1.0..=w + 1.0).contains(&start.0) || !(-1.0..=h + 1.0).contains(&start.1) {
+                continue;
+            }
             if code.text.is_empty() {
                 self.out.unknown += 1;
                 continue;
@@ -330,7 +397,7 @@ impl Reader<'_> {
                     size,
                     font: index,
                     color: s.color,
-                    heavy: s.mode == 2,
+                    heavy: matches!(s.mode, 2 | 6),
                 });
             }
         }
@@ -358,6 +425,11 @@ impl Reader<'_> {
     }
 
     fn form(&mut self, stream: &Stream, resources: &Resources, depth: u32) {
+        if *self.work < FORM_WORK {
+            *self.work = 0;
+            return;
+        }
+        *self.work -= FORM_WORK;
         let Ok(data) = stream.decoded() else {
             return;
         };
@@ -370,8 +442,43 @@ impl Reader<'_> {
             );
         }
         let own = dict.get::<Dict>(b"Resources").map(Resources::new);
+        let direct = own.as_ref().map(|_| std::mem::take(&mut self.direct));
+        let depth_saved = self.saved.len();
         let mut ops = TypedIter::new(&data);
         self.run(&mut ops, own.as_ref().unwrap_or(resources), depth + 1);
+        // A form's `q` and `Q` don't reach outside it.
+        self.saved.truncate(depth_saved);
+        if let Some(direct) = direct {
+            self.direct = direct;
+        }
         (self.state, self.tm, self.tlm) = saved;
     }
+}
+
+/// Whether the colour space `name` sets has device components: gray, RGB
+/// or CMYK, also as ICC or CIE-based spaces. Separation, DeviceN, Indexed,
+/// Pattern and Lab colours aren't converted: their text is black.
+fn device_space(name: &Name, resources: &Resources) -> bool {
+    match name.as_str() {
+        "DeviceGray" | "DeviceRGB" | "DeviceCMYK" | "G" | "RGB" | "CMYK" => return true,
+        "Pattern" => return false,
+        _ => {}
+    }
+    let family = match resources.get_color_space(name) {
+        Some(Object::Name(n)) => n.as_str().to_owned(),
+        Some(Object::Array(a)) => first_name(&a),
+        _ => return false,
+    };
+    matches!(
+        family.as_str(),
+        "DeviceGray" | "DeviceRGB" | "DeviceCMYK" | "ICCBased" | "CalGray" | "CalRGB"
+    )
+}
+
+fn first_name(array: &Array) -> String {
+    array
+        .iter::<Name>()
+        .next()
+        .map(|n| n.as_str().to_owned())
+        .unwrap_or_default()
 }

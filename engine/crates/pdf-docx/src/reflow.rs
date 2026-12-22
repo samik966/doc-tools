@@ -151,18 +151,51 @@ fn fragments(page: usize, glyphs: &[Glyph]) -> Vec<Fragment> {
     out
 }
 
-/// The widest gap between the intervals `spans`, and where it starts.
-fn widest_gap(mut spans: Vec<(f32, f32)>) -> Option<(f32, f32)> {
+/// The gaps between the intervals `spans`: width and middle, in order.
+fn gaps(mut spans: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
     spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut reach = spans.first()?.1;
-    let mut best: Option<(f32, f32)> = None;
+    let mut out = Vec::new();
+    let Some(mut reach) = spans.first().map(|s| s.1) else {
+        return out;
+    };
     for &(start, end) in spans.iter().skip(1) {
-        if start > reach && best.is_none_or(|b| start - reach > b.0) {
-            best = Some((start - reach, (reach + start) / 2.0));
+        if start > reach {
+            out.push((start - reach, (reach + start) / 2.0));
         }
         reach = reach.max(end);
     }
-    best
+    out
+}
+
+/// The widest of `gaps`, and the middles of every gap as wide, give or
+/// take half a point: cut at all at once, a region of many equal gaps (a
+/// form, a table) takes one pass rather than one per gap.
+fn widest(gaps: &[(f32, f32)]) -> Option<(f32, Vec<f32>)> {
+    let width = gaps.iter().map(|g| g.0).reduce(f32::max)?;
+    let at = gaps
+        .iter()
+        .filter(|g| g.0 >= width - 0.5)
+        .map(|g| g.1)
+        .collect();
+    Some((width, at))
+}
+
+/// `items` split at the positions `at`, ascending, by `key`'s end.
+fn split(
+    frags: &[Fragment],
+    items: &[usize],
+    at: &[f32],
+    end: impl Fn(&Fragment) -> f32,
+) -> Vec<Vec<usize>> {
+    let mut parts = vec![Vec::new(); at.len() + 1];
+    for &i in items {
+        let Some(f) = frags.get(i) else { continue };
+        let part = at.partition_point(|&a| a < end(f));
+        if let Some(p) = parts.get_mut(part) {
+            p.push(i);
+        }
+    }
+    parts
 }
 
 /// Order `frags` by recursive XY-cut: blocks in reading order, each with
@@ -180,74 +213,65 @@ fn xy_cut(frags: &[Fragment], page: Frame) -> Vec<(Vec<usize>, Frame)> {
         let mut sizes: Vec<f32> = items.iter().filter_map(get).map(|f| f.size).collect();
         sizes.sort_by(f32::total_cmp);
         let em = sizes.get(sizes.len() / 2).copied().unwrap_or(10.0);
-        let gutter = widest_gap(items.iter().filter_map(get).map(|f| (f.x0, f.x1)).collect())
-            .filter(|g| g.0 >= GUTTER * em);
-        // Columns hold prose: on each side, most lines fill it. Short
-        // entries either side of a gap are a list or a table, read by rows.
-        let vertical = gutter.filter(|&(_, at)| {
-            let (left, right): (Vec<usize>, Vec<usize>) = items
+        let gutter = widest(&gaps(
+            items.iter().filter_map(get).map(|f| (f.x0, f.x1)).collect(),
+        ))
+        .filter(|g| g.0 >= GUTTER * em);
+        // Columns hold prose: in each, most lines fill it. Short entries
+        // between gaps are a list or a table, read by rows.
+        let columns = gutter.as_ref().and_then(|(width, at)| {
+            let parts = split(frags, &items, at, |f| f.x1);
+            parts
                 .iter()
-                .partition(|&&i| get(&i).is_some_and(|f| f.x1 <= at));
-            prose(frags, left) && prose(frags, right)
+                .all(|p| prose(frags, p.clone()))
+                .then_some((*width, parts))
         });
-        let horizontal = widest_gap(
+        let rows = widest(&gaps(
             items
                 .iter()
                 .filter_map(get)
                 .map(|f| (f.top, f.bottom))
                 .collect(),
-        );
-        match (vertical, horizontal) {
+        ));
+        match (columns, rows) {
             // A gutter wins over a gap between lines no wider than it.
-            (Some((v, at)), h) if h.is_none_or(|h| v >= h.0) => {
-                let (left, right): (Vec<usize>, Vec<usize>) = items
-                    .iter()
-                    .partition(|&&i| get(&i).is_some_and(|f| f.x1 <= at));
-                let extent = |part: &[usize]| {
+            (Some((width, parts)), rows) if rows.as_ref().is_none_or(|r| width >= r.0) => {
+                for part in parts.into_iter().rev() {
                     let (x0, x1) = part
                         .iter()
                         .filter_map(get)
                         .fold((f32::MAX, f32::MIN), |(a, b), f| (a.min(f.x0), b.max(f.x1)));
-                    Frame {
-                        x0,
-                        x1,
-                        column: true,
-                    }
-                };
-                let (l, r) = (extent(&left), extent(&right));
-                stack.push((right, r));
-                stack.push((left, l));
-            }
-            (None, Some(gap)) => {
-                // Cut at every gap between lines at once when no band has a
-                // gutter: a single column. Otherwise one cut at the widest,
-                // so that columns below stay whole.
-                let bands = bands(frags, items);
-                let columns = gutter.is_none()
-                    && bands.iter().any(|band| {
-                        widest_gap(band.iter().filter_map(get).map(|f| (f.x0, f.x1)).collect())
-                            .is_some_and(|g| g.0 >= GUTTER * em)
-                    });
-                if columns {
-                    let at = gap.1;
-                    let (above, below): (Vec<usize>, Vec<usize>) = bands
-                        .into_iter()
-                        .flatten()
-                        .partition(|&i| get(&i).is_some_and(|f| f.bottom <= at));
-                    stack.push((below, frame));
-                    stack.push((above, frame));
-                } else {
-                    // Regions come off the stack in reading order: these
-                    // bands are next.
-                    out.extend(bands.into_iter().map(|band| (band, frame)));
+                    stack.push((
+                        part,
+                        Frame {
+                            x0,
+                            x1,
+                            column: true,
+                        },
+                    ));
                 }
             }
             (_, Some((_, at))) => {
-                let (above, below): (Vec<usize>, Vec<usize>) = items
-                    .iter()
-                    .partition(|&&i| get(&i).is_some_and(|f| f.bottom <= at));
-                stack.push((below, frame));
-                stack.push((above, frame));
+                // Some band has a gutter of its own: columns below or above
+                // a full-width part. Cut at the widest gaps, so that they
+                // stay whole. Otherwise (a single column, or a gutter that
+                // isn't between columns) the bands are the blocks.
+                let bands = bands(frags, items);
+                let below = gutter.is_none()
+                    && bands.iter().any(|band| {
+                        widest(&gaps(
+                            band.iter().filter_map(get).map(|f| (f.x0, f.x1)).collect(),
+                        ))
+                        .is_some_and(|g| g.0 >= GUTTER * em)
+                    });
+                if below {
+                    let items: Vec<usize> = bands.into_iter().flatten().collect();
+                    for part in split(frags, &items, &at, |f| f.bottom).into_iter().rev() {
+                        stack.push((part, frame));
+                    }
+                } else {
+                    out.extend(bands.into_iter().map(|band| (band, frame)));
+                }
             }
             (_, None) => out.push((items, frame)),
         }
@@ -431,7 +455,7 @@ impl Context<'_> {
         }
         // A line of fields apart, or ending in a dot leader, stands alone:
         // a contents entry, a form line.
-        if last.parts.len() > 1 || self.leader(last) {
+        if fields(last) || self.leader(last) {
             return false;
         }
         // The line above ends short: the next one's first word would have fitted.
@@ -481,15 +505,18 @@ impl Context<'_> {
                         continue;
                     }
                     let space = if n > 0 && k == 0 && j == 0 {
-                        // A new line: a space, unless a hyphen ends the line
-                        // above and a small letter starts this one.
-                        if p.ch == '-' && g.ch.is_lowercase() {
-                            if let Some(run) = runs.last_mut() {
-                                run.text.pop();
-                            }
+                        // A new line: a space, unless a hyphen (or a soft
+                        // one) ends the line above, spaces aside, and a
+                        // small letter starts this one.
+                        let Some(run) = runs.last_mut() else {
+                            continue;
+                        };
+                        run.text.truncate(run.text.trim_end_matches(' ').len());
+                        if run.text.ends_with(['-', '\u{AD}']) && g.ch.is_lowercase() {
+                            run.text.pop();
                             false
                         } else {
-                            p.ch != ' '
+                            g.ch != ' '
                         }
                     } else {
                         p.ch != ' '
@@ -623,17 +650,27 @@ pub fn reflow(pages: &[PageText], styles: &Styles) -> (Vec<Setup>, Vec<Paragraph
         let tolerance = 0.6 * size;
         let gap_left = |l: &Line| l.x0 - left;
         let gap_right = |l: &Line| right - l.x1;
-        let rest: &[Line] = lines.get(1..).unwrap_or(&[]);
+        // Alignment and indents from the lines in the first column: a
+        // paragraph running on into the next starts at another edge there.
+        let here = lines
+            .iter()
+            .take_while(|l| {
+                same(l.frame, first.frame) && l.parts.first().map(|f| f.page) == Some(page)
+            })
+            .count();
+        let own = lines.get(..here.max(1)).unwrap_or(lines);
+        let rest: &[Line] = own.get(1..).unwrap_or(&[]);
         let full = |l: &Line| gap_right(l) < tolerance;
-        let align = if lines
+        let align = if own
             .iter()
             .all(|l| (gap_left(l) - gap_right(l)).abs() < tolerance && gap_left(l) > tolerance)
         {
             Align::Center
-        } else if lines.len() > 1 && lines.iter().take(lines.len() - 1).all(full) {
-            Align::Justify
-        } else if lines.iter().all(full) && right_aligned(lines, left, right, tolerance) {
+        } else if own.iter().all(full) && right_aligned(own, left, right, tolerance) {
+            // Before justified: flush-right lines are full too.
             Align::Right
+        } else if own.len() > 1 && own.iter().take(own.len() - 1).all(full) {
+            Align::Justify
         } else {
             Align::Left
         };
@@ -692,33 +729,70 @@ const DEFAULT: Setup = Setup {
     left: 72.0,
 };
 
+/// A page size in tenths of a point: width, height.
+type SizeKey = (i64, i64);
+
 /// Each page's size, with the margins of the pages of that size: the
 /// median of their text areas, so that one odd page doesn't set them,
 /// and the bottom of the fullest, as a last page ends early.
 fn setups(pages: &[PageText], areas: &[Option<(f32, f32, f32, f32)>]) -> Vec<Setup> {
-    let size = |p: &PageText| ((p.width * 10.0).round(), (p.height * 10.0).round());
+    let key = |p: &PageText| {
+        (
+            (p.width * 10.0).round() as i64,
+            (p.height * 10.0).round() as i64,
+        )
+    };
+    // Each size once, with its pages' margins: left, right, top, bottom.
+    let mut sizes: Vec<(SizeKey, [Vec<f32>; 4])> = Vec::new();
+    for (page, area) in pages.iter().zip(areas) {
+        let at = match sizes.iter().position(|s| s.0 == key(page)) {
+            Some(at) => at,
+            None => {
+                sizes.push((key(page), Default::default()));
+                sizes.len() - 1
+            }
+        };
+        if let (Some((_, [l, r, t, b])), Some((x0, x1, top, bottom))) = (sizes.get_mut(at), area) {
+            l.push(*x0);
+            r.push(page.width - x1);
+            t.push(*top);
+            b.push(page.height - bottom);
+        }
+    }
+    let margins: Vec<(SizeKey, [f32; 4])> = sizes
+        .into_iter()
+        .map(|(key, [l, r, t, b])| {
+            let margin = |v: Vec<f32>| median(v).unwrap_or(72.0).max(0.0);
+            let bottom = b.into_iter().reduce(f32::min).unwrap_or(72.0).max(0.0);
+            (key, [margin(l), margin(r), margin(t), bottom])
+        })
+        .collect();
     pages
         .iter()
         .map(|page| {
-            let alike = pages
+            let [left, right, top, bottom] = margins
                 .iter()
-                .zip(areas)
-                .filter_map(|(p, a)| (size(p) == size(page)).then_some(*a).flatten());
-            let (mut l, mut r, mut t, mut b) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-            for (x0, x1, top, bottom) in alike {
-                l.push(x0);
-                r.push(page.width - x1);
-                t.push(top);
-                b.push(page.height - bottom);
-            }
-            let margin = |v: Vec<f32>| median(v).unwrap_or(72.0).max(0.0);
+                .find(|m| m.0 == key(page))
+                .map_or([72.0; 4], |m| m.1);
+            // Medians of different pages can add up past the page: leave a
+            // third of it for the text.
+            let fit = |a: f32, b: f32, size: f32| {
+                let room = (2.0 * size / 3.0).max(0.0);
+                if a + b > room && a + b > 0.0 {
+                    (a * room / (a + b), b * room / (a + b))
+                } else {
+                    (a, b)
+                }
+            };
+            let (left, right) = fit(left, right, page.width);
+            let (top, bottom) = fit(top, bottom, page.height);
             Setup {
                 width: page.width,
                 height: page.height,
-                left: margin(l),
-                right: margin(r),
-                top: margin(t),
-                bottom: b.into_iter().reduce(f32::min).unwrap_or(72.0).max(0.0),
+                left,
+                right,
+                top,
+                bottom,
             }
         })
         .collect()
@@ -767,6 +841,18 @@ fn headings(paragraphs: &mut [Paragraph]) {
             p.heading = Some((rank + 1).min(6) as u8);
         }
     }
+}
+
+/// A line of fields apart: two parts on its baseline far apart, as in a
+/// form or a table row. Raised or lowered parts (superscripts) don't count.
+fn fields(line: &Line) -> bool {
+    line.parts.windows(2).any(|w| match w {
+        [a, b] => {
+            let size = a.size.max(b.size);
+            (a.baseline - b.baseline).abs() < 0.25 * size && b.x0 - a.x1 > FRAGMENT_GAP * size
+        }
+        _ => false,
+    })
 }
 
 /// Lines flush right whose left ends vary, or one line in the right half.
@@ -935,5 +1021,73 @@ mod tests {
             !ps[1].page_break,
             "page 2 starts with the paragraph carried over"
         );
+    }
+
+    #[test]
+    fn keeps_a_line_with_a_superscript_in_its_paragraph() {
+        let mut lines = page(&[
+            (72.0, 100.0, FULL, 11.0),
+            (72.0, 113.0, "aaaa bbbb cccc dddd eeee ffff gggg", 11.0),
+            (72.0, 126.0, "end.", 11.0),
+        ]);
+        // A note mark raised after the second line's words, then the rest.
+        for (i, ch) in "1".chars().enumerate() {
+            lines.glyphs.push(Glyph {
+                ch,
+                x: 72.0 + 34.0 * 5.5 + i as f32 * 3.0,
+                width: 3.0,
+                y: 109.0,
+                size: 6.0,
+                font: 0,
+                color: [0, 0, 0],
+                heavy: false,
+            });
+        }
+        lines
+            .glyphs
+            .extend(page(&[(72.0 + 35.0 * 5.5, 113.0, " hhh", 11.0)]).glyphs);
+        let ps = reflowed(&[lines]);
+        assert_eq!(ps.len(), 1, "{ps:?}");
+    }
+
+    #[test]
+    fn joins_soft_hyphens_and_hyphens_before_a_space() {
+        let ps = reflowed(&[page(&[
+            (
+                72.0,
+                100.0,
+                "aaaa bbbb cccc dddd eeee ffff gggg exam\u{AD}",
+                11.0,
+            ),
+            (72.0, 113.0, "ple and aaaa bbbb cccc dddd eeee well- ", 11.0),
+            (72.0, 126.0, "known.", 11.0),
+        ])]);
+        assert_eq!(
+            text(&ps[0]),
+            "aaaa bbbb cccc dddd eeee ffff gggg example and aaaa bbbb cccc dddd eeee wellknown."
+        );
+    }
+
+    #[test]
+    fn aligns_flush_right_lines_right() {
+        let ps = reflowed(&[page(&[
+            (72.0, 80.0, FULL, 11.0),
+            (215.0, 100.0, "aaaa bbbb cccc", 11.0),
+            (237.0, 113.0, "aaaa bbbb", 11.0),
+        ])]);
+        assert_eq!(ps[1].align, Align::Right, "{ps:?}");
+    }
+
+    #[test]
+    fn keeps_margins_inside_the_page() {
+        let pages = [
+            page(&[(400.0, 100.0, "right", 11.0)]),
+            page(&[(72.0, 100.0, "left", 11.0)]),
+            page(&[(400.0, 100.0, "x", 11.0)]),
+        ];
+        let (setups, _) = reflow(&pages, &[(false, false, false)]);
+        for s in setups {
+            assert!(s.left + s.right <= 2.0 * s.width / 3.0 + 0.01, "{s:?}");
+        }
     }
 }

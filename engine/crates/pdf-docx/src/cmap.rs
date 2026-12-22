@@ -1,6 +1,7 @@
 //! The parts of a CMap that text extraction needs (Adobe TN 5014, 5411):
-//! code space ranges, to split a string into codes, and `bfchar` and
-//! `bfrange` mappings, from codes to Unicode.
+//! code space ranges, to split a string into codes; `bfchar` and
+//! `bfrange` mappings, from codes to Unicode; and `cidchar` and `cidrange`
+//! mappings, from codes to CIDs.
 
 /// A character map read from an embedded CMap or `ToUnicode` stream.
 #[derive(Debug, Default)]
@@ -10,6 +11,8 @@ pub struct CMap {
     /// Code ranges mapped to text, sorted by first code: the first code,
     /// the last, and the text of each code from the first on.
     ranges: Vec<(u32, u32, Target)>,
+    /// Code ranges mapped to CIDs, sorted: first code, last, first CID.
+    cids: Vec<(u32, u32, u32)>,
 }
 
 #[derive(Debug)]
@@ -35,6 +38,8 @@ impl CMap {
                 Token::Word(b"begincodespacerange") => section = Section::Space,
                 Token::Word(b"beginbfchar") => section = Section::Char,
                 Token::Word(b"beginbfrange") => section = Section::Range,
+                Token::Word(b"begincidchar") => section = Section::CidChar,
+                Token::Word(b"begincidrange") => section = Section::CidRange,
                 Token::Word(w) if w.starts_with(b"end") => section = Section::None,
                 Token::Hex(low) if section != Section::None => {
                     map.entry(section, code(&low), &mut tokens);
@@ -43,6 +48,7 @@ impl CMap {
             }
         }
         map.ranges.sort_by_key(|r| r.0);
+        map.cids.sort_by_key(|r| r.0);
         map
     }
 
@@ -82,18 +88,52 @@ impl CMap {
                     _ => {}
                 }
             }
+            Section::CidChar => {
+                if let Some(cid) = number(tokens.next()) {
+                    self.cids.push((low, low, cid));
+                }
+            }
+            Section::CidRange => {
+                let Some(Token::Hex(high)) = tokens.next() else {
+                    return;
+                };
+                if let Some(cid) = number(tokens.next()) {
+                    self.cids.push((low, code(&high).0.max(low), cid));
+                }
+            }
             Section::None => {}
         }
+    }
+
+    /// The CID of `code`: by the map's CID mappings, 0 (`.notdef`) for a
+    /// code they leave out, or the code itself in a map without any.
+    pub fn cid(&self, code: u32) -> u32 {
+        if self.cids.is_empty() {
+            return code;
+        }
+        let i = self.cids.partition_point(|r| r.0 <= code);
+        self.cids
+            .get(..i)
+            .and_then(|r| r.iter().rev().find(|r| code <= r.1))
+            .map_or(0, |r| r.2.saturating_add(code - r.0))
     }
 
     /// The length of the code at the start of `bytes`, by the code space
     /// ranges; without any, `default`.
     pub fn code_length(&self, bytes: &[u8], default: u8) -> u8 {
         for &(len, low, high) in &self.spaces {
-            if let Some(code) = read_code(bytes, len) {
-                if (low..=high).contains(&code) {
-                    return len;
-                }
+            let Some(code) = bytes.get(..usize::from(len)) else {
+                continue;
+            };
+            // Each byte within its own bounds (TN 5014, 4.2): <8140> to
+            // <9FFC> doesn't hold <8A20>.
+            let within = code.iter().enumerate().all(|(i, &b)| {
+                let shift = 8 * (usize::from(len) - 1 - i);
+                let byte = |v: u32| (v >> shift) as u8;
+                (byte(low)..=byte(high)).contains(&b)
+            });
+            if within {
+                return len;
             }
         }
         // A code in no range takes the shortest length (TN 5014, 5.2).
@@ -138,6 +178,20 @@ enum Section {
     Space,
     Char,
     Range,
+    CidChar,
+    CidRange,
+}
+
+fn number(token: Option<Token>) -> Option<u32> {
+    match token {
+        // A plain decimal; std's parser would add its error machinery.
+        Some(Token::Word(w)) if !w.is_empty() && w.iter().all(u8::is_ascii_digit) => {
+            w.iter().try_fold(0u32, |n, &d| {
+                n.checked_mul(10)?.checked_add(u32::from(d - b'0'))
+            })
+        }
+        _ => None,
+    }
 }
 
 enum Token<'a> {
@@ -279,5 +333,21 @@ mod tests {
         let map = CMap::parse(b"2 begincodespacerange <00> <80> <8140> <FFFF> endcodespacerange");
         assert_eq!(map.code_length(&[0x41, 0x42], 2), 1);
         assert_eq!(map.code_length(&[0x81, 0x40], 2), 2);
+        // Bytes are bounded one by one: 0x40 is below the low byte 0x80.
+        let map = CMap::parse(b"1 begincodespacerange <8180> <9FFC> endcodespacerange");
+        assert_eq!(map.code_length(&[0x8A, 0x40], 1), 2);
+        let map = CMap::parse(b"2 begincodespacerange <00> <7F> <8180> <9FFC> endcodespacerange");
+        assert_eq!(map.code_length(&[0x8A, 0x40], 2), 1);
+    }
+
+    #[test]
+    fn maps_codes_to_cids() {
+        let map = CMap::parse(
+            b"1 begincidchar <0041> 3 endcidchar 1 begincidrange <0100> <01FF> 500 endcidrange",
+        );
+        assert_eq!(map.cid(0x41), 3);
+        assert_eq!(map.cid(0x105), 505);
+        assert_eq!(map.cid(0x42), 0);
+        assert_eq!(CMap::default().cid(0x42), 0x42);
     }
 }

@@ -1,7 +1,7 @@
 //! WebAssembly surface of the PDF to Word engine. Argument and error
 //! conversion only: all logic lives in `pdf-docx`.
 //!
-//! Error contract (parsed by `web/src/engines/pdf-docx/client.ts`): the JS
+//! Error contract (parsed by `EngineError.from` in `web/src/platform/errors.ts`): the JS
 //! `Error` message is `"<code>: <message>"`, where `<code>` is `pdf_docx::Error::code()`.
 
 use wasm_bindgen::prelude::*;

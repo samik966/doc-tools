@@ -23,7 +23,8 @@ pub enum Error {
     InvalidPdf,
     PasswordRequired,
     UnsupportedEncryption,
-    /// More text than a conversion holds in memory.
+    /// More text, or more drawing of it, than a conversion reads
+    /// (`text::MAX_WORK`).
     TooLarge,
 }
 
@@ -71,9 +72,6 @@ pub struct Converted {
     pub report: Report,
 }
 
-/// Characters a conversion holds at most: about 10 000 full pages.
-const MAX_GLYPHS: usize = 30_000_000;
-
 /// Convert the PDF `data` to the parts of a Word document.
 pub fn convert(data: Vec<u8>) -> Result<Converted, Error> {
     let pdf = Pdf::new(data).map_err(|e| match e {
@@ -84,11 +82,10 @@ pub fn convert(data: Vec<u8>) -> Result<Converted, Error> {
     let mut fonts = text::Fonts::default();
     let mut pages = Vec::new();
     let mut report = Report::default();
-    let mut glyphs = 0usize;
+    let mut work = text::MAX_WORK;
     for page in pdf.pages().iter() {
-        let read = text::read(page, &mut fonts);
-        glyphs += read.glyphs.len();
-        if glyphs > MAX_GLYPHS {
+        let read = text::read(page, &mut fonts, &mut work);
+        if work == 0 {
             return Err(Error::TooLarge);
         }
         report.pages += 1;
