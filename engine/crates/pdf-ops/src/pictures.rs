@@ -1,26 +1,28 @@
 //! Lossy picture compression (ADR 0012), in three steps around the browser:
 //!
-//! 1. [`Pictures::find`] lists the pictures worth re-encoding and the size each needs:
-//!    the size it is shown at on the page, at a chosen resolution, never
+//! 1. [`Pictures::find`] lists the pictures worth re-encoding and the size
+//!    each needs: the size it is shown at, at a chosen resolution, never
 //!    larger than its own.
 //! 2. The caller has the browser scale each one and encode it as JPEG,
 //!    from [`Pictures::data`]: the JPEG as stored, or 8-bit samples.
-//! 3. [`crate::rewrite_with`] copies the document with the new JPEGs in
-//!    place of the pictures, their other entries (soft mask, intent,
-//!    metadata) unchanged.
+//! 3. [`Pictures::rewrite`] copies the document with the new JPEGs in place
+//!    of the pictures, their other entries (soft mask, intent, metadata)
+//!    unchanged.
 //!
-//! Only gray and RGB pictures of 8 bits per component are re-encoded, as
-//! stored JPEGs or as samples behind byte-packing filters. CMYK, palette,
-//! Lab and spot-colour pictures, 1-bit and fax pictures, JPEG 2000, colour
-//! key masks and inverted `Decode` arrays are left as they are, as is a
-//! picture not drawn by the pages' content (in a pattern or an annotation).
+//! Only RGB and DeviceGray pictures of 8 bits per component are re-encoded,
+//! as stored JPEGs or as samples behind byte-packing filters. Left as they
+//! are: other colour spaces, 1-bit and fax pictures, JPEG 2000, colour key
+//! masks, `Decode` arrays, soft masks with `Matte`, pictures that are masks
+//! of others, and pictures also used where their size isn't measured
+//! (patterns, Type 3 glyphs, soft-mask groups, annotations).
 
 use crate::content::{number, Tokens};
+use crate::input::split_flat;
 use crate::{Error, Files};
 use hayro_syntax::object::{Array, Dict, Name, Object, ObjectIdentifier, Stream};
-use hayro_syntax::page::Resources;
+use hayro_syntax::page::{Page, Resources};
 use hayro_syntax::Pdf;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Pictures stored in fewer bytes aren't worth re-encoding.
 const MIN_BYTES: usize = 16 << 10;
@@ -29,9 +31,11 @@ const MIN_BYTES: usize = 16 << 10;
 const MAX_SAMPLE_PIXELS: u64 = 24_000_000;
 /// Largest JPEG handed to the browser, which decodes it alone.
 const MAX_JPEG_PIXELS: u64 = 48_000_000;
-/// Operators read at most over the document, forms drawn again included.
+/// Tokens read at most over the document, forms drawn again included. As
+/// `pdf_docx::text::MAX_WORK`; keep the two bounds in step.
 const MAX_WORK: usize = 16_000_000;
-/// The work of drawing a form, past its operators.
+/// The work of drawing a form, past its tokens; plus one per 16 bytes of
+/// its decoded content, so a form of comments drawn often still counts.
 const FORM_WORK: usize = 128;
 const MAX_DEPTH: u32 = 8;
 const MAX_SAVED: usize = 256;
@@ -54,18 +58,19 @@ pub struct Picture {
     pub width: u32,
     pub height: u32,
     /// The size to encode at: never larger than `width` × `height`.
-    pub target: (u32, u32),
+    pub target_width: u32,
+    pub target_height: u32,
     pub source: Source,
     /// Bytes the picture's data takes in the file.
-    pub stored: usize,
-    /// Its colour space is an RGB one and stays; a gray one becomes
+    pub stored: u32,
+    /// Its colour space is an RGB one and stays; DeviceGray becomes
     /// DeviceRGB, since the browser encodes three components.
     rgb: bool,
 }
 
-/// A picture's new JPEG, for [`crate::rewrite_with`].
+/// A picture's new JPEG, written by the importer.
 #[derive(Debug)]
-pub struct Replacement {
+pub(crate) struct Replacement {
     pub(crate) data: Vec<u8>,
     pub(crate) width: u32,
     pub(crate) height: u32,
@@ -126,41 +131,97 @@ impl Pictures {
         Ok(data)
     }
 
-    /// Closes the parsed document: the file, for [`crate::rewrite_with`],
-    /// and the pictures, for [`Picture::replace`].
-    pub fn into_parts(self) -> (Files, Vec<Picture>) {
-        (self.file, self.list)
+    /// The document with pictures `chosen[i]` replaced by the JPEGs in
+    /// `jpegs`, `lengths[i]` bytes and `sizes[2i]` × `sizes[2i + 1]` pixels
+    /// each, as [`crate::rewrite`] copies it.
+    ///
+    /// Errors: [`Error::BadRequest`] for an unknown picture, lengths that
+    /// don't add up, or a JPEG that isn't 3 components of the given size.
+    pub fn rewrite(
+        self,
+        chosen: &[u32],
+        sizes: &[u32],
+        jpegs: &[u8],
+        lengths: &[u32],
+    ) -> Result<Vec<u8>, Error> {
+        if chosen.len() != lengths.len() || sizes.len() != 2 * chosen.len() {
+            return Err(Error::BadRequest);
+        }
+        let Self { file, pdf, list } = self;
+        drop(pdf);
+        let parts = split_flat(jpegs, lengths)?;
+        let mut replaced = HashMap::with_capacity(chosen.len());
+        for ((&index, jpeg), size) in chosen.iter().zip(parts).zip(sizes.chunks_exact(2)) {
+            let picture = list.get(index as usize).ok_or(Error::BadRequest)?;
+            let &[width, height] = size else {
+                return Err(Error::BadRequest);
+            };
+            if jpeg_frame(jpeg) != Some((width, height, 3)) {
+                return Err(Error::BadRequest);
+            }
+            let new = Replacement {
+                data: jpeg.to_vec(),
+                width,
+                height,
+                keep_space: picture.rgb,
+            };
+            replaced.insert(picture.id, new);
+        }
+        crate::compress::rewrite_with(&file, &replaced)
     }
 }
 
-impl Picture {
-    /// The new JPEG, `width` × `height`, to take this picture's place.
-    pub fn replace(
-        &self,
-        jpeg: Vec<u8>,
-        width: u32,
-        height: u32,
-    ) -> (ObjectIdentifier, Replacement) {
-        let new = Replacement {
-            data: jpeg,
-            width,
-            height,
-            keep_space: self.rgb,
+/// Width, height and components from a JPEG's frame header (SOFn).
+fn jpeg_frame(jpeg: &[u8]) -> Option<(u32, u32, u8)> {
+    let mut rest = jpeg.strip_prefix(&[0xFF, 0xD8])?;
+    loop {
+        let (&[0xFF, marker], tail) = rest.split_first_chunk::<2>()? else {
+            return None;
         };
-        (self.id, new)
+        if marker == 0xFF {
+            rest = rest.get(1..)?;
+            continue;
+        }
+        let (&[hi, lo], body) = tail.split_first_chunk::<2>()?;
+        let len = usize::from(u16::from_be_bytes([hi, lo]));
+        // SOF0–SOF15, but not DHT (C4), JPG (C8) or DAC (CC).
+        if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+            let &[_, h1, h0, w1, w0, n] = body.first_chunk::<6>()?;
+            let (w, h) = (u16::from_be_bytes([w1, w0]), u16::from_be_bytes([h1, h0]));
+            return Some((u32::from(w), u32::from(h), n));
+        }
+        rest = tail.get(len..)?;
     }
 }
 
 fn find(pdf: &Pdf, ppi: f32) -> Vec<Picture> {
     let mut walk = Walk {
         shown: HashMap::new(),
+        unmeasured: HashSet::new(),
+        marked: HashSet::new(),
         work: MAX_WORK,
+        complete: true,
     };
     for page in pdf.pages().iter() {
+        let unit = page
+            .raw()
+            .get::<f32>(b"UserUnit")
+            .filter(|u| u.is_finite() && *u > 0.0)
+            .unwrap_or(1.0);
         let content = page.page_stream().unwrap_or_default();
-        walk.run(content, page.resources(), IDENTITY, 0);
+        let base = [unit, 0.0, 0.0, unit, 0.0, 0.0];
+        walk.run(content, page.resources(), base, 0);
+        walk.annotations(page);
     }
-    let mut shown: Vec<(ObjectIdentifier, (f32, f32))> = walk.shown.into_iter().collect();
+    // A picture drawn where the walk didn't reach may be shown larger.
+    if !walk.complete {
+        return Vec::new();
+    }
+    let mut shown: Vec<(ObjectIdentifier, (f32, f32))> = walk
+        .shown
+        .into_iter()
+        .filter(|(id, _)| !walk.unmeasured.contains(id))
+        .collect();
     shown.sort_unstable_by_key(|(id, _)| (id.obj_number, id.gen_number));
     shown
         .into_iter()
@@ -171,7 +232,7 @@ fn find(pdf: &Pdf, ppi: f32) -> Vec<Picture> {
 type Matrix = [f32; 6];
 const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
-/// `m` then `n`.
+/// `m` then `n`. As `pdf_docx::text::concat`.
 fn concat(m: Matrix, n: Matrix) -> Matrix {
     [
         m[0] * n[0] + m[1] * n[2],
@@ -183,27 +244,46 @@ fn concat(m: Matrix, n: Matrix) -> Matrix {
     ]
 }
 
-/// The largest size, in points, each picture is drawn at.
 struct Walk {
+    /// The largest size, in points, each picture is drawn at.
     shown: HashMap<ObjectIdentifier, (f32, f32)>,
+    /// Pictures that are masks of others or are drawn where their size
+    /// isn't measured.
+    unmeasured: HashSet<ObjectIdentifier>,
+    /// Streams whose resources were marked already.
+    marked: HashSet<ObjectIdentifier>,
     work: usize,
+    /// No limit cut the walk short.
+    complete: bool,
 }
 
 impl Walk {
+    fn spend(&mut self, work: usize) -> bool {
+        if self.work < work {
+            self.work = 0;
+            self.complete = false;
+            return false;
+        }
+        self.work -= work;
+        true
+    }
+
     /// Only `q`, `Q`, `cm` and `Do` matter.
     fn run(&mut self, content: &[u8], resources: &Resources<'_>, base: Matrix, depth: u32) {
+        self.mark_unmeasured(resources, 0);
         let mut ctm = base;
         let mut saved = Vec::new();
+        // `q`s past the cap: their `Q`s restore nothing.
+        let mut lost = 0usize;
         // The operands of the next operator: the last six numbers and the
         // last name, if nothing else came between.
         let mut numbers = [0f32; 6];
         let mut count = 0usize;
         let mut name: Option<&[u8]> = None;
         for token in Tokens(content) {
-            if self.work == 0 {
+            if !self.spend(1) {
                 return;
             }
-            self.work -= 1;
             if let Some(n) = number(token) {
                 numbers.rotate_left(1);
                 if let Some(last) = numbers.last_mut() {
@@ -219,6 +299,8 @@ impl Walk {
             }
             match token {
                 b"q" if saved.len() < MAX_SAVED => saved.push(ctm),
+                b"q" => lost += 1,
+                b"Q" if lost > 0 => lost -= 1,
                 b"Q" => ctm = saved.pop().unwrap_or(ctm),
                 b"cm" if count >= 6 => ctm = concat(numbers, ctm),
                 b"Do" => {
@@ -240,16 +322,20 @@ impl Walk {
         let dict = stream.dict();
         match dict.get::<Name<'_>>(b"Subtype").as_deref() {
             Some(b"Image") => {
+                self.mark_masks(dict);
                 // The unit square's sides, as drawn (8.9.5).
                 let size = (ctm[0].hypot(ctm[1]), ctm[2].hypot(ctm[3]));
                 let entry = self.shown.entry(stream.obj_id()).or_insert((0.0, 0.0));
                 *entry = (entry.0.max(size.0), entry.1.max(size.1));
             }
-            Some(b"Form") if depth < MAX_DEPTH && self.work >= FORM_WORK => {
-                self.work -= FORM_WORK;
+            Some(b"Form") if depth >= MAX_DEPTH => self.complete = false,
+            Some(b"Form") => {
                 let Ok(data) = stream.decoded() else {
                     return;
                 };
+                if !self.spend(FORM_WORK + data.len() / 16) {
+                    return;
+                }
                 let m = dict.get::<[f32; 6]>(b"Matrix").unwrap_or(IDENTITY);
                 let own = dict.get::<Dict<'_>>(b"Resources").map(Resources::new);
                 self.run(
@@ -262,6 +348,98 @@ impl Walk {
             _ => {}
         }
     }
+
+    /// A picture's masks are pictures whose size isn't the picture's.
+    fn mark_masks(&mut self, dict: &Dict<'_>) {
+        for key in [b"SMask".as_slice(), b"Mask"] {
+            if let Some(mask) = dict.get::<Stream<'_>>(key) {
+                self.unmeasured.insert(mask.obj_id());
+            }
+        }
+    }
+
+    /// Pictures reachable from the patterns, Type 3 fonts and soft-mask
+    /// groups of `resources`: drawn at sizes this walk doesn't measure.
+    fn mark_unmeasured(&mut self, resources: &Resources<'_>, depth: u32) {
+        let mut streams = Vec::new();
+        for (key, _) in resources.patterns.entries() {
+            streams.extend(resources.patterns.get::<Stream<'_>>(key.as_ref()));
+        }
+        for (key, _) in resources.fonts.entries() {
+            if let Some(font) = resources.fonts.get::<Dict<'_>>(key.as_ref()) {
+                if let Some(own) = font.get::<Dict<'_>>(b"Resources") {
+                    self.mark_all(&Resources::new(own), depth + 1);
+                }
+            }
+        }
+        for (key, _) in resources.ext_g_states.entries() {
+            let group = resources
+                .ext_g_states
+                .get::<Dict<'_>>(key.as_ref())
+                .and_then(|gs| gs.get::<Dict<'_>>(b"SMask"))
+                .and_then(|mask| mask.get::<Stream<'_>>(b"G"));
+            streams.extend(group);
+        }
+        for stream in streams {
+            self.mark_stream(&stream, depth + 1);
+        }
+    }
+
+    /// Every picture a content stream's resources can draw.
+    fn mark_stream(&mut self, stream: &Stream<'_>, depth: u32) {
+        if depth > MAX_DEPTH || !self.marked.insert(stream.obj_id()) {
+            return;
+        }
+        if let Some(own) = stream.dict().get::<Dict<'_>>(b"Resources") {
+            self.mark_all(&Resources::new(own), depth);
+        }
+    }
+
+    fn mark_all(&mut self, resources: &Resources<'_>, depth: u32) {
+        if depth > MAX_DEPTH {
+            self.complete = false;
+            return;
+        }
+        let x = &resources.x_objects;
+        for (key, _) in x.entries() {
+            let Some(stream) = x.get::<Stream<'_>>(key.as_ref()) else {
+                continue;
+            };
+            match stream.dict().get::<Name<'_>>(b"Subtype").as_deref() {
+                Some(b"Image") => {
+                    self.unmeasured.insert(stream.obj_id());
+                    self.mark_masks(stream.dict());
+                }
+                Some(b"Form") => self.mark_stream(&stream, depth + 1),
+                _ => {}
+            }
+        }
+        self.mark_unmeasured(resources, depth);
+    }
+
+    /// Pictures in annotation appearances (12.5.5), drawn at their
+    /// annotation's size.
+    fn annotations(&mut self, page: &Page<'_>) {
+        let Some(annots) = page.raw().get::<Array<'_>>(b"Annots") else {
+            return;
+        };
+        for annot in annots.iter::<Dict<'_>>() {
+            let Some(ap) = annot.get::<Dict<'_>>(b"AP") else {
+                continue;
+            };
+            for key in [b"N".as_slice(), b"R", b"D"] {
+                if let Some(stream) = ap.get::<Stream<'_>>(key) {
+                    self.mark_stream(&stream, 0);
+                } else if let Some(states) = ap.get::<Dict<'_>>(key) {
+                    for (state, _) in states.entries() {
+                        if let Some(stream) = states.get::<Stream<'_>>(state.as_ref()) {
+                            self.mark_stream(&stream, 0);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The picture `id` shown at most `shown` points wide and high, if it is
@@ -269,8 +447,12 @@ impl Walk {
 fn picture(pdf: &Pdf, id: ObjectIdentifier, shown: (f32, f32), ppi: f32) -> Option<Picture> {
     let stream = pdf.xref().get::<Stream<'_>>(id)?;
     let dict = stream.dict();
-    let stored = stream.raw_data().len();
-    if stored < MIN_BYTES
+    let stored = u32::try_from(stream.raw_data().len()).ok()?;
+    let matte = dict
+        .get::<Stream<'_>>(b"SMask")
+        .is_some_and(|mask| mask.dict().get::<Object<'_>>(b"Matte").is_some());
+    if stored < MIN_BYTES as u32
+        || matte
         || dict.get::<bool>(b"ImageMask") == Some(true)
         || dict.get::<Object<'_>>(b"Decode").is_some()
         || matches!(dict.get::<Object<'_>>(b"Mask"), Some(Object::Array(_)))
@@ -283,9 +465,11 @@ fn picture(pdf: &Pdf, id: ObjectIdentifier, shown: (f32, f32), ppi: f32) -> Opti
         (1.0..=65_535.0).contains(&v).then_some(v as u32)
     };
     let (width, height) = (dim(b"Width")?, dim(b"Height")?);
-    let rgb = match components(dict.get::<Object<'_>>(b"ColorSpace")?)? {
-        1 => false,
-        3 => true,
+    let space = dict.get::<Object<'_>>(b"ColorSpace")?;
+    // Gray other than DeviceGray (calibrated, ICC) has no RGB equal.
+    let rgb = match (components(&space)?, &space) {
+        (3, _) => true,
+        (1, Object::Name(n)) if n.as_ref() == b"DeviceGray" => false,
         _ => return None,
     };
     let filters: Vec<Name<'_>> = match dict.get::<Object<'_>>(b"Filter") {
@@ -293,7 +477,10 @@ fn picture(pdf: &Pdf, id: ObjectIdentifier, shown: (f32, f32), ppi: f32) -> Opti
         Some(Object::Array(a)) => a.iter::<Name<'_>>().collect(),
         _ => Vec::new(),
     };
-    let jpeg = matches!(filters.as_slice(), [f] if f.as_ref() == b"DCTDecode");
+    // DecodeParms on a JPEG (ColorTransform) override its own markers,
+    // which the browser follows (7.4.8).
+    let jpeg = matches!(filters.as_slice(), [f] if f.as_ref() == b"DCTDecode")
+        && dict.get::<Object<'_>>(b"DecodeParms").is_none();
     let packed = filters.iter().all(|f| {
         matches!(
             f.as_ref(),
@@ -330,7 +517,8 @@ fn picture(pdf: &Pdf, id: ObjectIdentifier, shown: (f32, f32), ppi: f32) -> Opti
         id,
         width,
         height,
-        target: (side(width), side(height)),
+        target_width: side(width),
+        target_height: side(height),
         source,
         stored,
         rgb,
@@ -339,14 +527,14 @@ fn picture(pdf: &Pdf, id: ObjectIdentifier, shown: (f32, f32), ppi: f32) -> Opti
 
 /// The number of components of a gray or RGB colour space, device,
 /// calibrated or ICC-based; `None` for any other.
-fn components(space: Object<'_>) -> Option<u8> {
+fn components(space: &Object<'_>) -> Option<u8> {
     match space {
         Object::Name(n) => match n.as_ref() {
             b"DeviceGray" => Some(1),
             b"DeviceRGB" => Some(3),
             _ => None,
         },
-        Object::Array(a) => array_components(&a),
+        Object::Array(a) => array_components(a),
         _ => None,
     }
 }
@@ -374,7 +562,7 @@ fn array_components(a: &Array<'_>) -> Option<u8> {
 mod tests {
     use super::*;
     use crate::test_util::{build, qpdf_check};
-    use crate::{rewrite_with, Files};
+    use crate::Files;
 
     /// A stream object: `dict` entries, then `data` unfiltered.
     fn stream(dict: &str, data: &str) -> String {
@@ -395,11 +583,16 @@ mod tests {
 
     /// One page drawing `content`, with picture objects from 5 on as /I0, /I1…
     fn doc(content: &str, pictures: &[String]) -> Files {
+        doc_with("", "", content, pictures)
+    }
+
+    /// [`doc`], with `page` entries and `resources` entries added.
+    fn doc_with(page: &str, resources: &str, content: &str, pictures: &[String]) -> Files {
         let names: String = (0..pictures.len())
             .map(|i| format!("/I{i} {} 0 R ", i + 5))
             .collect();
         let page = format!(
-            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << {names}>> >> >>"
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R {page} /Resources << /XObject << {names}>> {resources} >> >>"
         );
         let content = stream("", content);
         let mut objects = vec![
@@ -415,7 +608,11 @@ mod tests {
 
     fn targets(files: &Files, ppi: f32) -> Vec<(u32, u32)> {
         let found = Pictures::find(files.clone(), ppi).unwrap();
-        found.list().iter().map(|p| p.target).collect()
+        found
+            .list()
+            .iter()
+            .map(|p| (p.target_width, p.target_height))
+            .collect()
     }
 
     #[test]
@@ -473,6 +670,118 @@ mod tests {
         }
         // Not drawn by the page.
         assert!(targets(&doc("", &[gray(400, 400, "")]), 72.0).is_empty());
+        // Calibrated gray has no RGB equal; DecodeParms override a JPEG's
+        // own colour transform.
+        let calgray =
+            gray(400, 400, "").replace("/DeviceGray", "[/CalGray << /WhitePoint [1 1 1] >>]");
+        let jpeg = gray(
+            400,
+            400,
+            "/Filter /DCTDecode /DecodeParms << /ColorTransform 0 >>",
+        )
+        .replace("/DeviceGray", "/DeviceRGB");
+        for picture in [calgray, jpeg] {
+            assert!(targets(&doc(draw, &[picture]), 72.0).is_empty());
+        }
+    }
+
+    #[test]
+    fn leaves_masks_and_pictures_with_matte() {
+        // I1 is drawn, and it is also I0's soft mask.
+        let both = "q 72 0 0 72 0 0 cm /I0 Do Q q 72 0 0 72 0 0 cm /I1 Do Q";
+        let files = doc(both, &[gray(400, 400, "/SMask 6 0 R"), gray(400, 400, "")]);
+        assert_eq!(targets(&files, 72.0), [(72, 72)], "only I0");
+        let matte = gray(400, 400, "/Matte [0]");
+        let files = doc(
+            "q 72 0 0 72 0 0 cm /I0 Do Q",
+            &[gray(400, 400, "/SMask 6 0 R"), matte],
+        );
+        assert!(targets(&files, 72.0).is_empty());
+    }
+
+    #[test]
+    fn leaves_pictures_also_drawn_where_their_size_isnt_measured() {
+        let draw = "q 72 0 0 72 0 0 cm /I0 Do Q";
+        let form = |inner: &str| {
+            stream(
+                &format!("/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << /P 5 0 R >> >> {inner}"),
+                "/P Do",
+            )
+        };
+        // In an annotation's appearance.
+        let files = doc_with(
+            "/Annots [<< /Subtype /Stamp /Rect [0 0 600 600] /AP << /N 6 0 R >> >>]",
+            "",
+            draw,
+            &[gray(400, 400, ""), form("")],
+        );
+        assert!(targets(&files, 72.0).is_empty());
+        // In a tiling pattern.
+        let pattern = form("/PatternType 1 /PaintType 1 /TilingType 1 /XStep 1 /YStep 1");
+        let files = doc_with(
+            "",
+            "/Pattern << /T 6 0 R >>",
+            draw,
+            &[gray(400, 400, ""), pattern],
+        );
+        assert!(targets(&files, 72.0).is_empty());
+        // Unrelated annotations don't matter.
+        let files = doc_with(
+            "/Annots [<< /Subtype /Text /Rect [0 0 9 9] >>]",
+            "",
+            draw,
+            &[gray(400, 400, "")],
+        );
+        assert_eq!(targets(&files, 72.0), [(72, 72)]);
+    }
+
+    #[test]
+    fn counts_user_units() {
+        // 7.2 units of 10/72 inch: 1 inch.
+        let files = doc_with(
+            "/UserUnit 10",
+            "",
+            "q 7.2 0 0 7.2 0 0 cm /I0 Do Q",
+            &[gray(400, 400, "")],
+        );
+        assert_eq!(targets(&files, 150.0), [(150, 150)]);
+    }
+
+    #[test]
+    fn finds_nothing_when_a_limit_cuts_the_walk() {
+        // Forms nested past the depth limit, each drawing the next.
+        let mut objects = vec![gray(400, 400, "")];
+        for i in 0..=MAX_DEPTH {
+            let next = if i == MAX_DEPTH { 5 } else { 7 + i };
+            objects.push(stream(
+                &format!("/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << /P {next} 0 R >> >>"),
+                "/P Do",
+            ));
+        }
+        let files = doc("q 72 0 0 72 0 0 cm /I0 Do Q /I1 Do", &objects);
+        assert!(targets(&files, 72.0).is_empty());
+        // Saves past the cap don't make their restores undo earlier saves.
+        let deep = format!(
+            "q 2 0 0 2 0 0 cm {}{} 36 0 0 36 0 0 cm /I0 Do Q",
+            "q ".repeat(300),
+            "Q ".repeat(300)
+        );
+        assert_eq!(
+            targets(&doc(&deep, &[gray(400, 400, "")]), 72.0),
+            [(72, 72)]
+        );
+    }
+
+    #[test]
+    fn reads_jpeg_frames() {
+        let jpeg = crate::test_util::fixture("icc.jpg");
+        assert_eq!(jpeg_frame(&jpeg), Some((20, 10, 3)));
+        assert_eq!(
+            jpeg_frame(&crate::test_util::fixture("gray.jpg")),
+            Some((30, 30, 1))
+        );
+        assert_eq!(jpeg_frame(b"\xFF\xD8\xFF"), None);
+        assert_eq!(jpeg.get(..100).and_then(jpeg_frame), None);
     }
 
     #[test]
@@ -492,15 +801,19 @@ mod tests {
         let mask = gray(10, 10, "");
         let files = doc(
             "q 72 0 0 72 0 0 cm /I0 Do Q",
-            &[gray(400, 400, "/SMask 6 0 R /Interpolate true"), mask],
+            &[
+                gray(400, 400, "/SMask 6 0 R /Interpolate true /DL 160000"),
+                mask,
+            ],
         );
-        let found = Pictures::find(files.clone(), 72.0).unwrap();
-        let (files, list) = found.into_parts();
-        let picture = list.into_iter().next().unwrap();
         // Three components, 20 × 10, as the browser encodes.
         let jpeg = crate::test_util::fixture("icc.jpg");
-        let replaced = HashMap::from([picture.replace(jpeg.clone(), 20, 10)]);
-        let out = rewrite_with(&files, &replaced).unwrap();
+        let len = jpeg.len() as u32;
+        let found = || Pictures::find(files.clone(), 72.0).unwrap();
+        // The JPEG must be the size given.
+        assert!(found().rewrite(&[0], &[20, 20], &jpeg, &[len]).is_err());
+        assert!(found().rewrite(&[1], &[20, 10], &jpeg, &[len]).is_err());
+        let out = found().rewrite(&[0], &[20, 10], &jpeg, &[len]).unwrap();
         qpdf_check(&out);
         let pdf = hayro_syntax::Pdf::new(out).unwrap();
         let page = pdf.pages().first().unwrap();
@@ -521,6 +834,7 @@ mod tests {
         );
         assert_eq!(dict.get::<bool>(b"Interpolate"), Some(true));
         assert!(dict.get::<Stream<'_>>(b"SMask").is_some());
+        assert!(dict.get::<Object<'_>>(b"DL").is_none());
         assert_eq!(image.raw_data().as_ref(), jpeg.as_slice());
     }
 }

@@ -289,7 +289,7 @@ impl<'a> Importer<'a> {
     }
 
     /// Write these pictures with their new JPEG data.
-    pub fn replace(&mut self, pictures: &'a HashMap<ObjectIdentifier, Replacement>) {
+    pub(crate) fn replace(&mut self, pictures: &'a HashMap<ObjectIdentifier, Replacement>) {
         self.replaced = Some(pictures);
     }
 
@@ -669,12 +669,11 @@ fn write_indirect(
         pdf.indirect(target).primitive(Null);
         return;
     };
+    if let (Object::Stream(stream), Some(new)) = (&object, replaced) {
+        write_picture(pdf, ctx, stream.dict(), new, target);
+        return;
+    }
     match object {
-        Object::Stream(stream) if replaced.is_some() => {
-            if let Some(new) = replaced {
-                write_picture(pdf, ctx, stream.dict(), new, target);
-            }
-        }
         Object::Stream(stream) => {
             // Decrypted but still compressed: copied without re-encoding.
             let raw = stream.raw_data();
@@ -716,8 +715,10 @@ fn write_picture(
     let mut out = pdf.stream(target, &data);
     for (key, value) in dict.entries() {
         match key.as_ref() {
-            b"Length" | b"Filter" | b"DecodeParms" | b"Width" | b"Height" | b"BitsPerComponent" => {
-            }
+            // Describe the old data: its size, encoding, decoded length
+            // (`DL`) and digital ID (`ID`, 14.10.6).
+            b"Length" | b"Filter" | b"DecodeParms" | b"Width" | b"Height" | b"BitsPerComponent"
+            | b"DL" | b"ID" => {}
             b"ColorSpace" if !new.keep_space => {}
             _ => write_value(out.insert(Name(key.as_ref())), value, ctx),
         }

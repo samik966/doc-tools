@@ -12,7 +12,8 @@
 //! Deflating is left to the caller so that the browser's native
 //! `CompressionStream` can do it, instead of a deflate encoder in the wasm.
 //! Images, fonts with parameters and anything not decoded strictly stay as
-//! they are.
+//! they are; lossy picture compression replaces pictures in step 1
+//! (`pictures.rs`, ADR 0012).
 
 use crate::pictures::Replacement;
 use crate::{Error, Files, Output, PageSpec};
@@ -30,10 +31,10 @@ pub fn rewrite(file: &Files) -> Result<Vec<u8>, Error> {
 }
 
 /// [`rewrite`], with pictures replaced by their new JPEGs (lossy compression,
-/// see [`crate::Pictures`]).
+/// see [`crate::Pictures::rewrite`]).
 ///
 /// Errors: as [`rewrite`].
-pub fn rewrite_with(
+pub(crate) fn rewrite_with(
     file: &Files,
     pictures: &HashMap<ObjectIdentifier, Replacement>,
 ) -> Result<Vec<u8>, Error> {

@@ -32,17 +32,16 @@ mod stamp;
 #[cfg(test)]
 mod test_util;
 
-pub use compress::{rewrite, rewrite_with, Repack};
+pub use compress::{rewrite, Repack};
 pub use crypt::{Permissions, Protection};
 pub use error::Error;
-pub use hayro_syntax::object::ObjectIdentifier as ObjectId;
 pub use images::{can_embed, images_from_flat, images_to_pdf, kind as image_kind, Image, Layout};
 pub use import::{Geometry, Importer, Output, PageSpec};
 pub use info::page_count;
-pub use input::{groups_from_flat, Files};
+pub use input::{groups_from_flat, split_flat, Files};
 pub use merge::merge;
 pub use organize::organize;
-pub use pictures::{Picture, Pictures, Replacement, Source as PictureSource};
+pub use pictures::{Picture, Pictures, Source as PictureSource};
 pub use rotate::rotate;
 pub use security::{encryption, protect, unlock, Encryption};
 pub use split::split;

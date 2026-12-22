@@ -6,7 +6,6 @@
 
 use pdf_ops::{Error, Files};
 use std::borrow::Cow;
-use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 
 fn to_js(error: Error) -> JsError {
@@ -85,10 +84,10 @@ impl Pictures {
                 [
                     p.width,
                     p.height,
-                    p.target.0,
-                    p.target.1,
+                    p.target_width,
+                    p.target_height,
                     source,
-                    p.stored as u32,
+                    p.stored,
                 ]
             })
             .collect()
@@ -109,27 +108,11 @@ impl Pictures {
         jpegs: &[u8],
         lengths: &[u32],
     ) -> Result<Vec<u8>, JsError> {
-        let bad = || to_js(Error::BadRequest);
-        if chosen.len() != lengths.len() || sizes.len() != 2 * chosen.len() {
-            return Err(bad());
-        }
-        let (file, list) = self.0.into_parts();
-        let mut replaced = HashMap::with_capacity(chosen.len());
-        let mut rest = jpegs;
-        for ((&index, &len), size) in chosen.iter().zip(lengths).zip(sizes.chunks_exact(2)) {
-            let picture = list.get(index as usize).ok_or_else(bad)?;
-            let (jpeg, tail) = rest.split_at_checked(len as usize).ok_or_else(bad)?;
-            rest = tail;
-            let [w, h] = size else {
-                return Err(bad());
-            };
-            let (id, new) = picture.replace(jpeg.to_vec(), *w, *h);
-            replaced.insert(id, new);
-        }
-        if !rest.is_empty() {
-            return Err(bad());
-        }
-        prepare(&file, &replaced)
+        let clean = self
+            .0
+            .rewrite(chosen, sizes, jpegs, lengths)
+            .map_err(to_js)?;
+        prepare(clean)
     }
 }
 
@@ -138,14 +121,11 @@ impl Pictures {
 /// data to deflate (see `pdf_ops::Repack::into_deflate`).
 #[wasm_bindgen]
 pub fn compress_prepare(data: Vec<u8>) -> Result<Vec<u8>, JsError> {
-    prepare(&single(data), &HashMap::new())
+    prepare(pdf_ops::rewrite(&single(data)).map_err(to_js)?)
 }
 
-fn prepare(
-    file: &Files,
-    replaced: &HashMap<pdf_ops::ObjectId, pdf_ops::Replacement>,
-) -> Result<Vec<u8>, JsError> {
-    let clean = pdf_ops::rewrite_with(file, replaced).map_err(to_js)?;
+/// Step 1 past the rewrite: `clean` packed with what to deflate.
+fn prepare(clean: Vec<u8>) -> Result<Vec<u8>, JsError> {
     let repack = pdf_ops::Repack::parse(&clean).map_err(to_js)?;
     let recoded: Vec<u8> = repack
         .recoded()
@@ -166,18 +146,7 @@ pub fn compress_finish(
     deflated: &[u8],
     lengths: Vec<u32>,
 ) -> Result<Vec<u8>, JsError> {
-    let mut parts = Vec::with_capacity(lengths.len());
-    let mut rest = deflated;
-    for len in lengths {
-        let (part, tail) = rest
-            .split_at_checked(len as usize)
-            .ok_or_else(|| to_js(pdf_ops::Error::BadRequest))?;
-        parts.push(part);
-        rest = tail;
-    }
-    if !rest.is_empty() {
-        return Err(to_js(pdf_ops::Error::BadRequest));
-    }
+    let parts = pdf_ops::split_flat(deflated, &lengths).map_err(to_js)?;
     let repack = pdf_ops::Repack::parse_planned(clean, &recoded).map_err(to_js)?;
     repack.assemble(&parts).map_err(to_js)
 }
