@@ -27,7 +27,7 @@ describe('describeDifferences', () => {
       [
         '1 page is scanned and kept as a picture, with no text to edit.',
         '3 characters are set at an angle and left out.',
-        "2 pictures are in a format this tool can't read, or turned, and left out.",
+        "2 pictures are turned, too large, or in a format this tool can't read, and left out.",
         "1 character couldn't be read: the PDF's fonts don't say what they are.",
       ],
     );

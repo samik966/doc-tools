@@ -20,7 +20,7 @@ export interface ConvertReport {
   unknown: number;
   /** Characters not upright on the page, left out. */
   turned: number;
-  /** Pictures left out: in a format the engine doesn't read, or turned. */
+  /** Pictures left out: turned, past the memory budget, or in a format the engine doesn't read. */
   pictures: number;
 }
 

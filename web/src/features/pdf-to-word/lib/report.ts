@@ -22,7 +22,7 @@ export function describeDifferences(report: ConvertReport): string[] {
   }
   if (report.pictures) {
     notes.push(
-      `${count(report.pictures, 'picture is', 'pictures are')} in a format this tool can't read, or turned, and left out.`,
+      `${count(report.pictures, 'picture is', 'pictures are')} turned, too large, or in a format this tool can't read, and left out.`,
     );
   }
   if (report.unknown) {
