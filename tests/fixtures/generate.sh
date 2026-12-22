@@ -406,3 +406,55 @@ open(sys.argv[1], "w").write(f'''<?xml version="1.0" encoding="UTF-8"?>
 PY
 soffice --headless --convert-to 'docx:MS Word 2007 XML' --outdir "$tmp" "$tmp/notes.fodt" >/dev/null
 cp "$tmp/notes.docx" notes.docx
+
+# 14. article.pdf: a PDF as LibreOffice writes it, for PDF → Word: a centred
+#     title, headings, justified body text with bold, italic and coloured
+#     words, a two-column part, and a second page
+#     after a forced break. Fonts are embedded subsets with ToUnicode maps.
+python3 - "$tmp/article.fodt" <<'PY'
+import sys
+body = ("Synthetic body text for testing paragraph detection, written so that it wraps "
+        "over several lines of the page and ends somewhere in the middle. ")
+def p(style, text):
+    return f'<text:p text:style-name="{style}">{text}</text:p>'
+parts = [
+    p("Title", "Converting a Document"),
+    p("H1", "Introduction"),
+    p("Body", body * 2 + 'One word is <text:span text:style-name="B">bold</text:span>, one '
+      '<text:span text:style-name="I">italic</text:span> and one <text:span text:style-name="Red">red</text:span>.'),
+    p("Body", body * 3),
+    p("H1", "Two Columns"),
+    '<text:section text:style-name="Cols" text:name="Cols">' + p("Body", body * 4) + p("Body", body * 3) + '</text:section>',
+    p("H2Break", "Second Page"),
+    p("Body", body * 2 + "A last line."),
+]
+open(sys.argv[1], "w").write(f'''<?xml version="1.0" encoding="UTF-8"?>
+<office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+ xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+ xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+ xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"
+ xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0"
+ office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">
+<office:font-face-decls><style:font-face style:name="Liberation Serif" svg:font-family="'Liberation Serif'"/>
+ <style:font-face style:name="Liberation Sans" svg:font-family="'Liberation Sans'"/></office:font-face-decls>
+<office:styles>
+ <style:default-style style:family="paragraph"><style:text-properties style:font-name="Liberation Serif" fo:font-size="11pt" fo:hyphenate="false"/></style:default-style>
+ <style:style style:name="Body" style:family="paragraph"><style:paragraph-properties fo:margin-bottom="0.25cm" fo:text-align="justify"/></style:style>
+ <style:style style:name="Title" style:family="paragraph"><style:paragraph-properties fo:text-align="center" fo:margin-bottom="0.6cm"/><style:text-properties style:font-name="Liberation Sans" fo:font-size="22pt" fo:font-weight="bold"/></style:style>
+ <style:style style:name="H1" style:family="paragraph"><style:paragraph-properties fo:margin-top="0.4cm" fo:margin-bottom="0.2cm"/><style:text-properties style:font-name="Liberation Sans" fo:font-size="16pt" fo:font-weight="bold"/></style:style>
+ <style:style style:name="H2Break" style:family="paragraph"><style:paragraph-properties fo:break-before="page" fo:margin-bottom="0.2cm"/><style:text-properties style:font-name="Liberation Sans" fo:font-size="13pt" fo:font-weight="bold"/></style:style>
+</office:styles>
+<office:automatic-styles>
+ <style:style style:name="B" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style>
+ <style:style style:name="I" style:family="text"><style:text-properties fo:font-style="italic"/></style:style>
+ <style:style style:name="Red" style:family="text"><style:text-properties fo:color="#c00000"/></style:style>
+ <style:style style:name="Cols" style:family="section"><style:section-properties><style:columns fo:column-count="2" fo:column-gap="1cm"/></style:section-properties></style:style>
+ <style:page-layout style:name="A4"><style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm" fo:margin-top="2cm" fo:margin-bottom="2cm" fo:margin-left="2.5cm" fo:margin-right="2.5cm"/></style:page-layout>
+</office:automatic-styles>
+<office:master-styles><style:master-page style:name="Standard" style:page-layout-name="A4"/></office:master-styles>
+<office:body><office:text>
+{"".join(parts)}
+</office:text></office:body></office:document>''')
+PY
+soffice --headless --convert-to pdf --outdir "$tmp" "$tmp/article.fodt" >/dev/null
+cp "$tmp/article.pdf" article.pdf

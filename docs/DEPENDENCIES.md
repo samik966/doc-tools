@@ -68,6 +68,7 @@ Each variant alone in a `cdylib`, `opt-level="z"`, LTO, `wasm-opt -Oz`; baseline
 | `unicode-linebreak` | 11.3 KB |
 | chosen set: `pdf-writer`, `quick-xml`, `unicode-linebreak`, inflate, own font code | 69.7 KB |
 | shipped docx engine (with the reader and layout) | 168 KB |
+| shipped pdf-docx engine (`hayro-syntax` and own reflow, ADR 0010) | 138 KB |
 
 ## Build and dev only (never shipped)
 

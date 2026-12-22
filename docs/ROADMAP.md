@@ -8,7 +8,7 @@
 | M3 | Unlock (password removal), protect (AES-256, permissions) | Done |
 | UI | Design pass: visual system, motion, optimistic feedback, progress for long jobs | Planned |
 | M4 | DOCX → PDF with real text: style resolution, line breaking, pagination, font subsetting | Done |
-| M5 | PDF → DOCX: reading order, paragraphs, headings, lists, tables | Planned |
+| M5 | PDF → DOCX: reading order, paragraphs, headings, lists, tables | In progress |
 | M6 | Offline support (service worker), lossy image recompression, performance pass | Planned |
 
 ## Targets
@@ -32,16 +32,17 @@
 - Metric-compatible open fonts (Carlito, Caladea, Liberation), cut at build time and fetched per document, keep line and page breaks close to Word.
 - Delivered in steps: text, styles and page setup first; then lists, tabs, keep rules, headers and footers, links and outline; then tables; then pictures and footnotes.
 
-**PDF → DOCX (M5).**
-- Text runs are grouped into lines by baseline clustering.
-- Reading order comes from recursive XY-cut.
+**PDF → DOCX (M5).** Own extraction and reflow: see ADR 0010.
+- Characters are grouped into lines by baseline; reading order comes from recursive XY-cut.
 - Paragraphs are detected from spacing and indentation, headings from relative font size and weight, and lists from markers plus hanging indents.
 - Tables come from ruling lines and column alignment.
 - Scanned documents without a text layer are reported; OCR is out of scope.
+- Delivered in steps: text, paragraphs, headings and page setup first; then lists and tables; then pictures, links, and repeated headers and footers.
 
 ## Known limitations
 
 - Merge and split don't carry bookmarks or form fields across documents yet. Single-document operations keep them; links to pages left out become null.
 - Text stamps (page numbers, watermark) use the standard Helvetica font, so characters outside Latin-1 aren't supported; the fonts Word to PDF embeds aren't used there yet.
 - Legacy `.doc` (pre-2007 binary) isn't supported.
+- PDF to Word rebuilds an editable document rather than copying the look: fonts keep their names but aren't embedded, and lines rewrap in Word. Lists stay as paragraphs with their markers, tables are read row by row, and pictures and links aren't carried over yet.
 - In Word to PDF, text doesn't flow beside a picture: the picture gets a line of its own. Charts, shapes, text boxes and EMF/WMF images are left out and reported. Floating tables stay in the text flow. List number formats other than decimal, letters and roman numerals are written as decimal. Fields other than page numbers, such as contents page numbers and dates, show the result Word last stored. Footnotes are measured at the first section's width, and numbering that restarts on each page continues; endnotes always go at the end of the document.
