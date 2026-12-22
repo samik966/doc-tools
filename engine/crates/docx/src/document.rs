@@ -1,6 +1,7 @@
 //! Walks `word/document.xml` and builds the typeset model, resolving every
 //! paragraph's and run's formatting.
 
+use crate::drawing::{self, Content, Place};
 use crate::fonts::{family_for, font_name, FontTable, Theme};
 use crate::numbering::{Numbering, Suffix};
 use crate::styles::{twips, ParaProps, RunProps, Styles, TabKind};
@@ -11,25 +12,31 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use typeset::font::{FaceId, Family};
 use typeset::model::{
-    Align, Block, Field, FieldKind, Inline, LineSpacing, Link, NumberFormat, PageNumbering,
-    PageSetup, Paragraph, ParagraphStyle, PerPage, RunStyle, Section, SectionStart, TabAlign,
-    TabStop, Table,
+    Align, Block, Field, FieldKind, Inline, LineSpacing, Link, NumberFormat, Offset, PageNumbering,
+    PageSetup, Paragraph, ParagraphStyle, PerPage, Position, RunStyle, Section, SectionStart,
+    TabAlign, TabStop, Table, VFrom,
 };
 
 /// The largest first page number Word accepts.
 const MAX_PAGE_NUMBER: u32 = 32767;
 
-/// External hyperlink targets of a part, by relationship id.
-pub type Hyperlinks = Vec<(String, String)>;
+/// What a part refers to by relationship id.
+#[derive(Debug, Default)]
+pub struct Rels {
+    /// External hyperlink targets.
+    pub hyperlinks: Vec<(String, String)>,
+    /// Image part names; `None` for an image linked from outside the file.
+    pub images: Vec<(String, Option<String>)>,
+}
 
 /// Parts the body refers to by relationship id.
 #[derive(Debug, Default)]
 pub struct Parts {
     /// Header and footer parts, by relationship id, with their own
-    /// hyperlink targets.
-    pub margins: Vec<(String, Element, Hyperlinks)>,
-    /// The main part's hyperlink targets.
-    pub hyperlinks: Hyperlinks,
+    /// relationships.
+    pub margins: Vec<(String, Element, Rels)>,
+    /// The main part's relationships.
+    pub rels: Rels,
     /// Even pages have their own headers and footers (`w:evenAndOddHeaders`).
     pub even_and_odd: bool,
     /// Tables placed as before Word 2013: cell text, not the left border,
@@ -149,9 +156,13 @@ pub struct Walker<'a> {
     footers: [Option<Rc<[Block]>>; 3],
     /// Headers and footers read so far, by relationship id.
     read_margins: Vec<(String, Rc<[Block]>)>,
-    /// Hyperlink targets of the part being read.
-    hyperlinks: &'a [(String, String)],
+    /// Relationships of the part being read.
+    rels: &'a Rels,
     next_hyperlink: usize,
+    /// Image parts used, by picture image index.
+    pub images: Vec<String>,
+    /// Pictures text wraps around, waiting to go above their paragraph.
+    lines: Vec<Paragraph>,
     /// What the table style gives the cell being read.
     cell: CellStyle,
     /// Tables the walker is inside.
@@ -185,15 +196,18 @@ impl<'a> Walker<'a> {
             headers: [None, None, None],
             footers: [None, None, None],
             read_margins: Vec::new(),
-            hyperlinks: &parts.hyperlinks,
+            rels: &parts.rels,
             next_hyperlink: 0,
+            images: Vec::new(),
+            lines: Vec::new(),
             cell: Default::default(),
             depth: 0,
         }
     }
 
-    /// Walk the body; returns the sections and the links they use.
-    pub fn body(mut self, body: &Element) -> (Vec<Section>, Vec<Link>, Report) {
+    /// Walk the body; returns the sections, the links they use, what was
+    /// left out, and the image parts pictures use, by image index.
+    pub fn body(mut self, body: &Element) -> (Vec<Section>, Vec<Link>, Report, Vec<String>) {
         self.blocks_of(body);
         // The body's own sectPr describes the last section. A section break
         // in the last paragraph leaves it empty: nothing to lay out.
@@ -201,7 +215,7 @@ impl<'a> Walker<'a> {
             let last = body.child(Ns::W, "sectPr");
             self.end_section(last);
         }
-        (self.sections, self.links, self.report)
+        (self.sections, self.links, self.report, self.images)
     }
 
     fn end_section(&mut self, sect: Option<&Element>) {
@@ -264,7 +278,7 @@ impl<'a> Walker<'a> {
             return blocks.clone();
         }
         let parts = self.parts;
-        let Some((_, root, hyperlinks)) = parts.margins.iter().find(|(i, ..)| i == id) else {
+        let Some((_, root, rels)) = parts.margins.iter().find(|(i, ..)| i == id) else {
             return Rc::default();
         };
         // The part is read on its own: nothing open in the body carries over.
@@ -273,13 +287,13 @@ impl<'a> Walker<'a> {
             std::mem::take(&mut self.anchors),
             std::mem::take(&mut self.fields),
             self.link.take(),
-            std::mem::replace(&mut self.hyperlinks, hyperlinks),
+            std::mem::replace(&mut self.rels, rels),
             std::mem::take(&mut self.next_hyperlink),
         );
         self.blocks_of(root);
         let blocks: Rc<[Block]> = std::mem::replace(&mut self.blocks, body.0).into();
         (self.anchors, self.fields, self.link) = (body.1, body.2, body.3);
-        (self.hyperlinks, self.next_hyperlink) = (body.4, body.5);
+        (self.rels, self.next_hyperlink) = (body.4, body.5);
         self.read_margins.push((id.to_string(), blocks.clone()));
         blocks
     }
@@ -287,7 +301,7 @@ impl<'a> Walker<'a> {
     /// The external target of relationship `id` of the part being read,
     /// searched from after the last found: Word lists them in document order.
     fn hyperlink(&mut self, id: &str) -> Option<&'a str> {
-        let list = self.hyperlinks;
+        let list = &self.rels.hyperlinks;
         let n = list.len();
         let at = (0..n)
             .map(|k| (self.next_hyperlink + k) % n)
@@ -311,6 +325,8 @@ impl<'a> Walker<'a> {
             match (e.ns, e.name.as_str()) {
                 (Ns::W, "p") => {
                     let paragraph = self.paragraph(e);
+                    let lines = std::mem::take(&mut self.lines);
+                    self.blocks.extend(lines.into_iter().map(Block::Paragraph));
                     self.blocks.push(Block::Paragraph(paragraph));
                     // Sections end only in the body, never in a cell.
                     let sect = e.child(Ns::W, "pPr").and_then(|p| p.child(Ns::W, "sectPr"));
@@ -548,10 +564,10 @@ impl<'a> Walker<'a> {
                 continue; // field instructions, or a result shown live instead
             }
             match e.name.as_str() {
-                "drawing" | "pict" | "object" => self.report.pictures += 1,
-                "AlternateContent" => self.report.pictures += 1,
                 "footnoteReference" | "endnoteReference" => self.report.footnotes += 1,
                 _ if hidden => {}
+                "drawing" | "pict" | "object" => self.drawn(e, &style, out),
+                "AlternateContent" => self.alternate_drawn(e, &style, out),
                 "t" => self.text(&e.text(), &props, &style, out),
                 "tab" | "ptab" => out.push(Inline::Tab(style.clone())),
                 "br" => out.push(match e.attr(Ns::W, "type") {
@@ -571,6 +587,102 @@ impl<'a> Walker<'a> {
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+
+    /// A drawing with a fallback (`mc:AlternateContent` in a run): the
+    /// DrawingML picture when the choice holds one, else the fallback (VML).
+    fn alternate_drawn(&mut self, e: &Element, style: &RunStyle, out: &mut Vec<Inline>) {
+        let drawable = |c: &&Element| c.is(Ns::W, "drawing") || c.is(Ns::W, "pict");
+        let choice = e
+            .children_named(Ns::Mc, "Choice")
+            .flat_map(Element::elements)
+            .find(|c| c.is(Ns::W, "drawing"));
+        let fallback: Vec<&Element> = e
+            .child(Ns::Mc, "Fallback")
+            .into_iter()
+            .flat_map(Element::elements)
+            .filter(drawable)
+            .collect();
+        match choice {
+            Some(d)
+                if fallback.is_empty()
+                    || matches!(drawing::drawing(d), Some(Content::Picture(_))) =>
+            {
+                self.drawn(d, style, out);
+            }
+            _ => {
+                for f in fallback {
+                    self.drawn(f, style, out);
+                }
+            }
+        }
+    }
+
+    /// A picture in a run with `style`: into the line, or above the
+    /// paragraph as a line of its own; anything else drawn is reported.
+    fn drawn(&mut self, e: &Element, style: &RunStyle, out: &mut Vec<Inline>) {
+        let content = if e.is(Ns::W, "drawing") {
+            drawing::drawing(e)
+        } else {
+            drawing::vml(e)
+        };
+        let rels = self.rels;
+        let found = match content {
+            Some(Content::Picture(d)) => rels
+                .images
+                .iter()
+                .find(|(id, _)| id == d.image)
+                .and_then(|(_, name)| name.as_ref())
+                .map(|name| (d, name)),
+            _ => None,
+        };
+        let Some((drawn, name)) = found else {
+            self.report.pictures += 1;
+            return;
+        };
+        let mut picture = drawn.picture;
+        if picture.width <= 0.0 || picture.height <= 0.0 {
+            return;
+        }
+        // Documents hold few distinct images: found by search.
+        picture.image = match self.images.iter().position(|n| n == name) {
+            Some(index) => index,
+            None => {
+                self.images.push(name.clone());
+                self.images.len() - 1
+            }
+        };
+        let mut style = style.clone();
+        if let Some(uri) = drawn.link.and_then(|id| self.hyperlink(id)) {
+            style.link = Some(self.link_index(Link::Uri(uri.to_string())));
+        }
+        match drawn.place {
+            Place::Inline => out.push(Inline::Picture(picture, style)),
+            Place::Float(position) => out.push(Inline::Float(picture, position)),
+            Place::Line { x, x_from, space } => {
+                let position = Position {
+                    x,
+                    x_from,
+                    y: Offset::At(0.0),
+                    y_from: VFrom::Line,
+                    behind: false,
+                };
+                // One line exactly the picture's height, which is drawn at its top.
+                self.lines.push(Paragraph {
+                    style: ParagraphStyle {
+                        space_before: space.0,
+                        space_after: space.1,
+                        line: LineSpacing::Exact(picture.height),
+                        keep_next: true,
+                        ..ParagraphStyle::default()
+                    },
+                    inlines: vec![Inline::Float(picture, position)],
+                    mark: style,
+                    outline: None,
+                    anchors: Vec::new(),
+                });
             }
         }
     }

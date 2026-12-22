@@ -178,6 +178,7 @@ name = "docx-wasm"
 version = "0.1.0"
 dependencies = [
  "docx",
+ "pdf-image",
  "typeset",
  "wasm-bindgen",
 ]
@@ -498,6 +499,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "pdf-image"
+version = "0.1.0"
+dependencies = [
+ "pdf-writer",
+]
+
+[[package]]
 name = "pdf-ops"
 version = "0.1.0"
 dependencies = [
@@ -505,6 +513,7 @@ dependencies = [
  "cbc",
  "hayro-syntax",
  "miniz_oxide 0.8.9",
+ "pdf-image",
  "pdf-writer",
  "sha2",
 ]
@@ -836,6 +845,7 @@ version = "0.1.0"
 dependencies = [
  "hayro-syntax",
  "miniz_oxide 0.8.9",
+ "pdf-image",
  "pdf-writer",
  "unicode-linebreak",
 ]

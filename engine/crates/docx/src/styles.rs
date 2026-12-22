@@ -20,7 +20,7 @@ pub fn number(value: &str) -> Option<f32> {
 
 /// A universal measure such as `12pt` or `210mm`, in points. ISO 29500
 /// allows one wherever a twips or half-point measure is expected (§22.9.2.15).
-fn universal(value: &str) -> Option<f32> {
+pub fn universal(value: &str) -> Option<f32> {
     let value = value.trim();
     let (digits, per_unit) = [
         ("mm", 72.0 / 25.4),

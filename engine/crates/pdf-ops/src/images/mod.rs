@@ -4,27 +4,11 @@
 //! re-encoding, so there is no quality loss and the file stays small. Other
 //! images are decoded by the caller and passed as zlib-compressed samples.
 
-mod jpeg;
-mod png;
-
 use crate::{Error, Output};
-use pdf_writer::types::Predictor;
-use pdf_writer::{Content, Filter, Finish, Name, Rect, Ref, Str};
+use pdf_image::{orientation_matrix, Info};
+use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref};
 
-/// One input image.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Image<'a> {
-    /// A JPEG or PNG file, embedded as is. See [`can_embed`].
-    Encoded(&'a [u8]),
-    /// Decoded 8-bit RGB samples and optional 8-bit alpha, each already
-    /// zlib-compressed (`/FlateDecode`), e.g. by the browser.
-    Samples {
-        width: u32,
-        height: u32,
-        rgb: &'a [u8],
-        alpha: Option<&'a [u8]>,
-    },
-}
+pub use pdf_image::{can_embed, Image};
 
 /// Page size and margin, in points.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -41,12 +25,6 @@ const PT_PER_PX: f32 = 0.75;
 const MIN_SIDE: f32 = 3.0;
 const MAX_SIDE: f32 = 14_400.0;
 
-/// Whether an encoded image (the whole file) can be embedded as is. `false`
-/// means: decode it, then pass [`Image::Samples`].
-pub fn can_embed(data: &[u8]) -> bool {
-    jpeg::parse(data).is_some() || png::parse(data).is_some()
-}
-
 /// Build a PDF with one page per image, in order, each image centred and
 /// scaled to fit inside the margins without distortion.
 ///
@@ -59,7 +37,8 @@ pub fn images_to_pdf(images: &[Image<'_>], layout: Layout) -> Result<Vec<u8>, Er
     let mut out = Output::new();
     for (index, image) in images.iter().enumerate() {
         let xobject = out.alloc();
-        let placed = write_image(&mut out, xobject, image).ok_or(Error::InvalidImage { index })?;
+        let placed =
+            pdf_image::write(&mut out, xobject, image).ok_or(Error::InvalidImage { index })?;
         write_page(&mut out, xobject, placed, layout);
     }
     Ok(out.finish())
@@ -132,154 +111,17 @@ pub fn images_from_flat<'a>(
     Ok(images)
 }
 
-/// Pixel size and EXIF orientation of a written image.
-#[derive(Debug, Clone, Copy)]
-struct Placed {
-    width: u32,
-    height: u32,
-    orientation: u8,
-}
+impl pdf_image::Sink for Output {
+    fn alloc(&mut self) -> Ref {
+        Output::alloc(self)
+    }
 
-fn write_image(out: &mut Output, id: Ref, image: &Image<'_>) -> Option<Placed> {
-    match *image {
-        Image::Encoded(data) => {
-            if let Some(j) = jpeg::parse(data) {
-                let n = i32::from(j.components);
-                let icc = j
-                    .icc_profile()
-                    .filter(|p| icc_matches(p, j.components))
-                    .map(|p| write_icc(out, &p, n, None));
-                let mut x = out.writer().image_xobject(id, data);
-                x.filter(Filter::DctDecode);
-                x.width(dim(j.width)?)
-                    .height(dim(j.height)?)
-                    .bits_per_component(8);
-                let space = x.color_space();
-                match (icc, j.components) {
-                    (Some(icc), _) => space.icc_based(icc),
-                    (None, 1) => space.device_gray(),
-                    (None, 3) => space.device_rgb(),
-                    (None, _) => space.device_cmyk(),
-                }
-                if j.components == 4 && j.adobe {
-                    // Adobe writes CMYK JPEGs inverted.
-                    x.decode([1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0]);
-                }
-                return Some(Placed {
-                    width: j.width,
-                    height: j.height,
-                    orientation: j.orientation,
-                });
-            }
-            let p = png::parse(data)?;
-            let n = if matches!(p.color, png::Color::Gray) {
-                1
-            } else {
-                3
-            };
-            let icc = p
-                .icc
-                .map(|z| write_icc(out, z, n, Some(Filter::FlateDecode)));
-            let stream: Vec<u8> = p.idat.concat();
-            let mut x = out.writer().image_xobject(id, &stream);
-            x.filter(Filter::FlateDecode);
-            x.width(dim(p.width)?).height(dim(p.height)?);
-            x.bits_per_component(i32::from(p.bit_depth));
-            x.decode_parms()
-                .predictor(Predictor::PngOptimum)
-                .colors(i32::from(p.color.samples()))
-                .bits_per_component(i32::from(p.bit_depth))
-                .columns(dim(p.width)?);
-            match (p.color, icc) {
-                (png::Color::Palette(lookup), icc) => {
-                    let hival = i32::try_from(lookup.len() / 3).ok()? - 1;
-                    match icc {
-                        None => x.color_space().indexed(Name(b"DeviceRGB"), hival, lookup),
-                        Some(icc) => {
-                            // [/Indexed [/ICCBased icc] hival lookup]
-                            let mut space = x.insert(Name(b"ColorSpace")).array();
-                            space.item(Name(b"Indexed"));
-                            space.push().array().item(Name(b"ICCBased")).item(icc);
-                            space.item(hival).item(Str(lookup));
-                        }
-                    }
-                }
-                (_, Some(icc)) => x.color_space().icc_based(icc),
-                (png::Color::Gray, None) => x.color_space().device_gray(),
-                (png::Color::Rgb, None) => x.color_space().device_rgb(),
-            }
-            x.finish();
-            Some(Placed {
-                width: p.width,
-                height: p.height,
-                orientation: p.orientation,
-            })
-        }
-        Image::Samples {
-            width,
-            height,
-            rgb,
-            alpha,
-        } => {
-            let (w, h) = (dim(width)?, dim(height)?);
-            let mask = alpha.map(|alpha| {
-                let mask = out.alloc();
-                let mut x = out.writer().image_xobject(mask, alpha);
-                x.filter(Filter::FlateDecode);
-                x.width(w).height(h).bits_per_component(8);
-                x.color_space().device_gray();
-                mask
-            });
-            let mut x = out.writer().image_xobject(id, rgb);
-            x.filter(Filter::FlateDecode);
-            x.width(w).height(h).bits_per_component(8);
-            x.color_space().device_rgb();
-            if let Some(mask) = mask {
-                x.s_mask(mask);
-            }
-            Some(Placed {
-                width,
-                height,
-                orientation: 1,
-            })
-        }
+    fn pdf(&mut self) -> &mut Pdf {
+        self.writer()
     }
 }
 
-/// Whether an ICC profile's header (ICC.1 §7.2.6) declares the colour
-/// space of an image with `components` components.
-fn icc_matches(profile: &[u8], components: u8) -> bool {
-    let space: &[u8] = match components {
-        1 => b"GRAY",
-        3 => b"RGB ",
-        _ => b"CMYK",
-    };
-    profile.len() >= 128 && profile.get(16..20) == Some(space)
-}
-
-/// Write an ICC profile stream with `n` components and the matching device
-/// space as its alternate.
-fn write_icc(out: &mut Output, profile: &[u8], n: i32, filter: Option<Filter>) -> Ref {
-    let id = out.alloc();
-    let mut icc = out.writer().icc_profile(id, profile);
-    icc.n(n);
-    icc.alternate_name(Name(match n {
-        1 => b"DeviceGray".as_slice(),
-        3 => b"DeviceRGB",
-        _ => b"DeviceCMYK",
-    }));
-    if let Some(filter) = filter {
-        icc.filter(filter);
-    }
-    id
-}
-
-/// An image side as a PDF integer; zero is invalid.
-fn dim(n: u32) -> Option<i32> {
-    i32::try_from(n).ok().filter(|&n| n > 0)
-}
-
-fn write_page(out: &mut Output, xobject: Ref, image: Placed, layout: Layout) {
+fn write_page(out: &mut Output, xobject: Ref, image: Info, layout: Layout) {
     // Size as displayed: orientations 5–8 swap width and height.
     let (w, h) = (image.width as f32, image.height as f32);
     let (dw, dh) = if image.orientation >= 5 {
@@ -322,21 +164,6 @@ fn write_page(out: &mut Output, xobject: Ref, image: Placed, layout: Layout) {
     p.resources().x_objects().pair(Name(b"Im0"), xobject);
     p.finish();
     out.push_page(page);
-}
-
-/// `cm` matrix that draws the unit-square image into the box at (x, y) of
-/// size (w, h) as displayed, applying EXIF orientation `o` (CIPA DC-008).
-fn orientation_matrix(o: u8, x: f32, y: f32, w: f32, h: f32) -> [f32; 6] {
-    match o {
-        2 => [-w, 0.0, 0.0, h, x + w, y],      // mirrored
-        3 => [-w, 0.0, 0.0, -h, x + w, y + h], // 180°
-        4 => [w, 0.0, 0.0, -h, x, y + h],      // mirrored vertically
-        5 => [0.0, -h, -w, 0.0, x + w, y + h], // transposed
-        6 => [0.0, -h, w, 0.0, x, y + h],      // 90° clockwise
-        7 => [0.0, h, w, 0.0, x, y],           // transversed
-        8 => [0.0, h, -w, 0.0, x + w, y],      // 90° counter-clockwise
-        _ => [w, 0.0, 0.0, h, x, y],
-    }
 }
 
 #[cfg(test)]
@@ -452,20 +279,6 @@ mod tests {
         let wide = fixture("rgb.png");
         let (w, h) = media_box(&images_to_pdf(&[Image::Encoded(&wide)], A4).unwrap(), 0);
         assert!((w - 841.89).abs() < 0.01 && (h - 595.28).abs() < 0.01);
-    }
-
-    #[test]
-    fn orientation_matrix_puts_the_top_left_pixel_in_the_right_corner() {
-        // Image space: top-left pixel at (u, v) = (0, 1). Box (0, 0)-(2, 1).
-        let corner = |o| {
-            let [a, b, c, d, e, f] = orientation_matrix(o, 0.0, 0.0, 2.0, 1.0);
-            (a * 0.0 + c * 1.0 + e, b * 0.0 + d * 1.0 + f)
-        };
-        let (tl, tr, bl, br) = ((0.0, 1.0), (2.0, 1.0), (0.0, 0.0), (2.0, 0.0));
-        let expected = [tl, tr, br, bl, tl, tr, br, bl];
-        for (o, want) in (1..=8).zip(expected) {
-            assert_eq!(corner(o), want, "orientation {o}");
-        }
     }
 
     #[test]

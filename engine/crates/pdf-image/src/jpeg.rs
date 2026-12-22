@@ -21,16 +21,19 @@ impl Jpeg<'_> {
     /// absent or when segments are missing, repeated or out of range.
     pub fn icc_profile(&self) -> Option<Vec<u8>> {
         let count = self.icc.first()?.1;
-        let mut parts = self.icc.clone();
-        parts.sort_unstable_by_key(|&(seq, ..)| seq);
-        let numbered = parts
-            .iter()
-            .zip(1..)
-            .all(|(&(seq, n, _), i)| seq == i && n == count);
-        if !numbered || parts.len() != usize::from(count) {
+        if self.icc.len() != usize::from(count) || self.icc.iter().any(|&(_, n, _)| n != count) {
             return None;
         }
-        Some(parts.iter().flat_map(|&(.., data)| data).copied().collect())
+        // Each number 1..=count once; a handful of segments, so found by search.
+        let mut profile = Vec::new();
+        for i in 1..=count {
+            let mut found = self.icc.iter().filter(|&&(seq, ..)| seq == i);
+            let (Some(&(.., data)), None) = (found.next(), found.next()) else {
+                return None;
+            };
+            profile.extend_from_slice(data);
+        }
+        Some(profile)
     }
 }
 
@@ -141,7 +144,7 @@ pub(super) fn exif_orientation(tiff: &[u8]) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_util::fixture;
+    use crate::tests::fixture;
 
     #[test]
     fn reads_frame_exif_and_adobe() {

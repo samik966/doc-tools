@@ -32,7 +32,8 @@ doc-tools/
 ├─ engine/                   Rust cargo workspace
 │  ├─ crates/<domain>/       pdf-ops: merge.rs, split.rs, … (one module per operation);
 │  │                         pdf-render: page rendering; typeset: fonts, line breaking,
-│  │                         pagination, PDF output; docx: reads Word documents into typeset
+│  │                         pagination, PDF output; docx: reads Word documents into typeset;
+│  │                         pdf-image: JPEG and PNG embedding (Images to PDF, Word to PDF)
 │  └─ wasm/<engine>/         pdf, render, docx: one wasm module each, built separately
 ├─ web/                      Vite + React app
 │  └─ src/

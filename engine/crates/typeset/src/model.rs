@@ -13,6 +13,74 @@ pub struct Document {
     pub title: Option<String>,
     /// Link targets, referred to by [`RunStyle::link`].
     pub links: Vec<Link>,
+    /// Image files, referred to by [`Picture::image`]; each is written once.
+    pub images: Vec<ImageData>,
+}
+
+/// An image file's content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImageData {
+    /// A JPEG or PNG file. One PDF can't hold as is isn't drawn.
+    Encoded(Vec<u8>),
+    /// Decoded 8-bit RGB and optional alpha, each zlib-compressed.
+    Samples {
+        width: u32,
+        height: u32,
+        rgb: Vec<u8>,
+        alpha: Option<Vec<u8>>,
+    },
+}
+
+/// A picture as placed: an image drawn into a box, possibly cropped.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Picture {
+    /// Index into [`Document::images`].
+    pub image: usize,
+    pub width: f32,
+    pub height: f32,
+    /// Fraction of the image cut off at each side; the rest fills the box.
+    pub crop: Sides<f32>,
+}
+
+/// Where a picture outside the text flow goes. Text doesn't wrap around it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Position {
+    pub x: Offset,
+    pub x_from: HFrom,
+    pub y: Offset,
+    pub y_from: VFrom,
+    /// Drawn under the text and fills rather than over them.
+    pub behind: bool,
+}
+
+/// A picture's place along one axis of the area it is positioned in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Offset {
+    /// From the area's start (left or top).
+    At(f32),
+    Start,
+    Center,
+    End,
+}
+
+/// What a picture is positioned against horizontally.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HFrom {
+    Page,
+    /// The text area between the left and right margins.
+    Margin,
+}
+
+/// What a picture is positioned against vertically.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VFrom {
+    Page,
+    /// The text area between the top and bottom margins.
+    Margin,
+    /// The top of the paragraph holding it, on the page.
+    Paragraph,
+    /// The top of the line holding it.
+    Line,
 }
 
 /// Where a link goes.
@@ -431,6 +499,10 @@ pub enum Inline {
     PageBreak,
     /// A number filled in where the page is known.
     Field(Field, RunStyle),
+    /// A picture in the line, its bottom on the baseline.
+    Picture(Picture, RunStyle),
+    /// A picture at a fixed place on the page, drawn where its line is.
+    Float(Picture, Position),
 }
 
 /// A field whose value depends on where it lands.

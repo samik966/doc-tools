@@ -4,6 +4,7 @@
 //! which `typeset` lays out and writes as PDF.
 
 mod document;
+mod drawing;
 mod error;
 mod fonts;
 mod numbering;
@@ -17,7 +18,7 @@ pub use error::Error;
 use fonts::{FontTable, Theme};
 use styles::{twips, Styles};
 use typeset::font::Family;
-use typeset::model::Document;
+use typeset::model::{Document, ImageData};
 use xml::{Element, Ns};
 use zip::Archive;
 
@@ -78,17 +79,12 @@ impl<'a> Package<'a> {
         }
     }
 
-    /// The relationships of `part`.
-    /// External hyperlink targets of `part`, by relationship id.
-    fn hyperlinks(&self, part: &str) -> Result<document::Hyperlinks, Error> {
-        Ok(self
-            .relationships(part)?
-            .into_iter()
-            .filter(|r| r.external && r.kind == "hyperlink")
-            .map(|r| (r.id, r.target))
-            .collect())
+    /// What `part` refers to: hyperlinks and images.
+    fn rels(&self, part: &str) -> Result<document::Rels, Error> {
+        Ok(rels_of(&self.relationships(part)?))
     }
 
+    /// The relationships of `part`.
     fn relationships(&self, part: &str) -> Result<Vec<Relationship>, Error> {
         let (dir, file) = part.rsplit_once('/').unwrap_or(("", part));
         let rels = if dir.is_empty() {
@@ -140,6 +136,20 @@ impl<'a> Package<'a> {
     }
 }
 
+/// Hyperlinks and images among relationships.
+fn rels_of(relationships: &[Relationship]) -> document::Rels {
+    let mut rels = document::Rels::default();
+    for r in relationships {
+        let (id, target) = (r.id.clone(), r.target.clone());
+        match r.kind.as_str() {
+            "hyperlink" if r.external => rels.hyperlinks.push((id, target)),
+            "image" => rels.images.push((id, (!r.external).then_some(target))),
+            _ => {}
+        }
+    }
+    rels
+}
+
 /// Read a .docx into the typeset model.
 pub fn read(data: &[u8]) -> Result<(Document, Report), Error> {
     let package = Package {
@@ -186,18 +196,15 @@ pub fn read(data: &[u8]) -> Result<(Document, Report), Error> {
     // Headers and footers by relationship id, and hyperlink targets.
     let mut parts = document::Parts::default();
     for rel in &rels {
-        if rel.external {
-            if rel.kind == "hyperlink" {
-                parts.hyperlinks.push((rel.id.clone(), rel.target.clone()));
-            }
-        } else if rel.kind == "header" || rel.kind == "footer" {
+        if !rel.external && (rel.kind == "header" || rel.kind == "footer") {
             // A damaged header or footer is left out, not the document.
             if let Ok(Some(root)) = package.xml(&rel.target) {
-                let hyperlinks = package.hyperlinks(&rel.target).unwrap_or_default();
-                parts.margins.push((rel.id.clone(), root, hyperlinks));
+                let own = package.rels(&rel.target).unwrap_or_default();
+                parts.margins.push((rel.id.clone(), root, own));
             }
         }
     }
+    parts.rels = rels_of(&rels);
     parts.even_and_odd = even_and_odd;
     // Word 2013 (compatibility mode 15) moved tables to line up their borders.
     parts.legacy_tables = settings
@@ -217,13 +224,28 @@ pub fn read(data: &[u8]) -> Result<(Document, Report), Error> {
     let numbering = part("numbering")?
         .map(|n| numbering::Numbering::parse(&n, styles.numbering_styles()))
         .unwrap_or_default();
-    let (sections, links, report) =
+    let (sections, links, report, images) =
         document::Walker::new(&styles, &theme, &font_table, numbering, tab_stop, &parts).body(body);
+    // A missing or unreadable image part is left out where drawn.
+    let images = images
+        .iter()
+        .map(|name| {
+            ImageData::Encoded(
+                package
+                    .archive
+                    .read(name)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default(),
+            )
+        })
+        .collect();
     Ok((
         Document {
             sections,
             title,
             links,
+            images,
         },
         report,
     ))

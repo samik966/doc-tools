@@ -17,4 +17,6 @@ Regenerate them all with `./generate.sh` (needs python3, qpdf, LibreOffice).
 | `headers.docx` | Word document written by LibreOffice: title-page, even and odd headers, `PAGE of NUMPAGES` footers, contents entries linking to bookmarks, web and mail links, an odd-page appendix numbered in roman; 5 pages |
 | `tables.docx` | Word document written by LibreOffice: a shaded header row, cells merged across columns and down rows, a fixed-height row, a nested table, and a 90-row table under a repeated header; 3 pages |
 
+| `pictures.docx` | Word document written by LibreOffice: pictures in the line (one cropped, one a PNG with transparency), a picture text wraps around, one behind the text at a fixed place, a logo in the header; 1 page |
+
 Keep new fixtures under 200 KB and add them to `generate.sh`.

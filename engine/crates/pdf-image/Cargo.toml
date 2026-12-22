@@ -1,0 +1,13 @@
+[package]
+name = "pdf-image"
+version = "0.1.0"
+description = "Embeds JPEG and PNG files in PDF without re-encoding. Pure Rust: no wasm, no I/O."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pdf-writer.workspace = true
+
+[lints]
+workspace = true

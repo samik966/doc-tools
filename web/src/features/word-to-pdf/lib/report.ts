@@ -14,8 +14,12 @@ export function describeDifferences(report: ConvertReport): string[] {
   for (const { font, replacement } of report.substitutions) {
     notes.push(`${font} isn't available here, so ${replacement} is used. Line breaks may differ.`);
   }
+  if (report.pictures) {
+    notes.push(
+      `${count(report.pictures, 'picture is', 'pictures are')} left out: charts, shapes and some image formats (EMF, WMF) aren't supported.`,
+    );
+  }
   const left: string[] = [];
-  if (report.pictures) left.push(count(report.pictures, 'picture', 'pictures'));
   if (report.equations) left.push(count(report.equations, 'equation', 'equations'));
   if (report.footnotes) left.push(count(report.footnotes, 'footnote', 'footnotes'));
   if (left.length) notes.push(`Not included yet: ${joinList(left)}.`);

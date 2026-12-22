@@ -38,14 +38,15 @@ describe('describeDifferences', () => {
       ),
     ).toEqual([
       "Aptos isn't available here, so Liberation Sans is used. Line breaks may differ.",
-      'Not included yet: 2 pictures, 1 equation and 3 footnotes.',
+      "2 pictures are left out: charts, shapes and some image formats (EMF, WMF) aren't supported.",
+      'Not included yet: 1 equation and 3 footnotes.',
       "4 list numbers use a numbering style that isn't supported and show as 1, 2, 3.",
       '5 characters have no matching font and show as boxes.',
     ]);
   });
   it('joins two items without a comma', () => {
-    expect(describeDifferences(report({ pictures: 1, footnotes: 1 }))).toEqual([
-      'Not included yet: 1 picture and 1 footnote.',
+    expect(describeDifferences(report({ equations: 1, footnotes: 1 }))).toEqual([
+      'Not included yet: 1 equation and 1 footnote.',
     ]);
   });
 });

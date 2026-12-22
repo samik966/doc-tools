@@ -5,8 +5,8 @@
 //! Streams are written uncompressed; the caller compresses the result.
 
 use crate::font::FaceId;
-use crate::layout::{Fonts, Layout, OutlineItem, Page};
-use crate::model::Link;
+use crate::layout::{Fonts, Layout, OutlineItem, Page, PlacedImage};
+use crate::model::{ImageData, Link, Sides};
 use crate::Error;
 use pdf_writer::types::{
     ActionType, AnnotationType, CidFontType, FontFlags, PageMode, SystemInfo, UnicodeCmap,
@@ -22,6 +22,74 @@ impl Ids {
         self.0 += 1;
         Ref::new(self.0)
     }
+}
+
+/// Images go into the PDF being written.
+struct ImageSink<'a> {
+    pdf: &'a mut Pdf,
+    ids: &'a mut Ids,
+}
+
+impl pdf_image::Sink for ImageSink<'_> {
+    fn alloc(&mut self) -> Ref {
+        self.ids.next()
+    }
+
+    fn pdf(&mut self) -> &mut Pdf {
+        self.pdf
+    }
+}
+
+/// An image written once for every page that draws it.
+struct Written {
+    name: String,
+    id: Ref,
+    info: pdf_image::Info,
+}
+
+/// Write each image some page draws, by image index; `None` for those
+/// not drawn or that PDF can't hold.
+fn write_images(
+    pdf: &mut Pdf,
+    ids: &mut Ids,
+    layout: &Layout,
+    images: &[ImageData],
+) -> Vec<Option<Written>> {
+    let mut used = vec![false; images.len()];
+    for placed in layout.pages.iter().flat_map(|p| &p.images) {
+        if let Some(u) = used.get_mut(placed.picture.image) {
+            *u = true;
+        }
+    }
+    let mut written = Vec::with_capacity(images.len());
+    for (index, image) in images.iter().enumerate() {
+        let image = match used.get(index).is_some_and(|&u| u).then_some(image) {
+            Some(ImageData::Encoded(data)) => Some(pdf_image::Image::Encoded(data)),
+            Some(ImageData::Samples {
+                width,
+                height,
+                rgb,
+                alpha,
+            }) => Some(pdf_image::Image::Samples {
+                width: *width,
+                height: *height,
+                rgb,
+                alpha: alpha.as_deref(),
+            }),
+            None => None,
+        };
+        written.push(image.and_then(|image| {
+            let id = ids.next();
+            let mut sink = ImageSink { pdf, ids };
+            let info = pdf_image::write(&mut sink, id, &image)?;
+            Some(Written {
+                name: format!("Im{index}"),
+                id,
+                info,
+            })
+        }));
+    }
+    written
 }
 
 /// Six capital letters naming a subset, as PDF requires: derived from the
@@ -49,13 +117,15 @@ fn rgb([r, g, b]: [u8; 3]) -> (f32, f32, f32) {
     )
 }
 
-/// Write the pages as a PDF.
+/// Write the pages as a PDF. Also returns how many pictures weren't drawn,
+/// their images being ones PDF can't hold.
 pub fn write(
     layout: &Layout,
     fonts: &Fonts,
     title: Option<&str>,
     links: &[Link],
-) -> Result<Vec<u8>, Error> {
+    images: &[ImageData],
+) -> Result<(Vec<u8>, usize), Error> {
     let mut pdf = Pdf::new();
     let mut ids = Ids(0);
     let catalog = ids.next();
@@ -145,6 +215,14 @@ pub fn write(
         names.insert(face, (format!("F{index}"), type0));
     }
 
+    let written = write_images(&mut pdf, &mut ids, layout, images);
+    let missing = layout
+        .pages
+        .iter()
+        .flat_map(|p| &p.images)
+        .filter(|i| written.get(i.picture.image).is_none_or(Option::is_none))
+        .count();
+
     let page_ids: Vec<(Ref, Ref)> = layout
         .pages
         .iter()
@@ -184,9 +262,24 @@ pub fn write(
             font_dict.pair(Name(name.as_bytes()), *id);
         }
         font_dict.finish();
+        // A page shows few images: repeats are found by search.
+        let mut shown: Vec<&Written> = Vec::new();
+        for placed in &page.images {
+            if let Some(Some(image)) = written.get(placed.picture.image) {
+                if !shown.iter().any(|s| s.id == image.id) {
+                    shown.push(image);
+                }
+            }
+        }
+        if !shown.is_empty() {
+            let mut objects = resources.x_objects();
+            for image in &shown {
+                objects.pair(Name(image.name.as_bytes()), image.id);
+            }
+        }
         resources.finish();
         writer.finish();
-        pdf.stream(content_id, &content(page, &names));
+        pdf.stream(content_id, &content(page, &names, &written));
         for (id, target, area) in annotations {
             let mut annotation = pdf.annotation(id);
             annotation
@@ -222,7 +315,7 @@ pub fn write(
     if let Some(title) = title.filter(|t| !t.trim().is_empty()) {
         pdf.document_info(ids.next()).title(TextStr(title.trim()));
     }
-    Ok(pdf.finish())
+    Ok((pdf.finish(), missing))
 }
 
 enum Target {
@@ -373,9 +466,22 @@ fn write_outline(
     }
 }
 
-/// A page's content stream: backgrounds and lines first, then the text.
-fn content(page: &Page, names: &BTreeMap<FaceId, (String, Ref)>) -> Vec<u8> {
+/// A page's content stream: pictures behind the text, backgrounds and
+/// lines, the other pictures, then the text.
+fn content(
+    page: &Page,
+    names: &BTreeMap<FaceId, (String, Ref)>,
+    images: &[Option<Written>],
+) -> Vec<u8> {
     let mut content = Content::new();
+    let draw = |content: &mut Content, behind: bool| {
+        for placed in page.images.iter().filter(|i| i.behind == behind) {
+            if let Some(Some(image)) = images.get(placed.picture.image) {
+                draw_image(content, page.height, placed, image);
+            }
+        }
+    };
+    draw(&mut content, true);
     // Rects of one colour in a row are filled together.
     let mut rects = page.rects.iter().peekable();
     let mut previous = None;
@@ -395,6 +501,7 @@ fn content(page: &Page, names: &BTreeMap<FaceId, (String, Ref)>) -> Vec<u8> {
             content.fill_nonzero();
         }
     }
+    draw(&mut content, false);
     if !page.runs.is_empty() {
         content.begin_text();
         let mut spacing = 0.0;
@@ -430,4 +537,46 @@ fn content(page: &Page, names: &BTreeMap<FaceId, (String, Ref)>) -> Vec<u8> {
         content.end_text();
     }
     content.finish().into_vec()
+}
+
+/// Draw a picture: its image scaled so the part left after cropping fills
+/// the box, clipped to the box.
+fn draw_image(content: &mut Content, page_height: f32, placed: &PlacedImage, image: &Written) {
+    let p = placed.picture;
+    let c = p.crop;
+    let (shown_w, shown_h) = (1.0 - c.left - c.right, 1.0 - c.top - c.bottom);
+    if shown_w <= 0.001 || shown_h <= 0.001 || p.width <= 0.0 || p.height <= 0.0 {
+        return;
+    }
+    let (w, h) = (p.width / shown_w, p.height / shown_h);
+    let bottom = page_height - placed.y - p.height;
+    let (x, y) = (placed.x - c.left * w, bottom - c.bottom * h);
+    content.save_state();
+    if c != Sides::default() {
+        content.rect(placed.x, bottom, p.width, p.height);
+        content.clip_nonzero();
+        content.end_path();
+    }
+    let matrix = pdf_image::orientation_matrix(orientation(image.info, w, h), x, y, w, h);
+    content.transform(matrix);
+    content.x_object(Name(image.name.as_bytes()));
+    content.restore_state();
+}
+
+/// The EXIF orientation to draw an image with in a `w` × `h` box: none
+/// for a quarter turn when the box has the stored, unturned shape, as when
+/// the writer already applied it.
+fn orientation(info: pdf_image::Info, w: f32, h: f32) -> u8 {
+    let o = info.orientation;
+    if o < 5 || info.height == 0 || h <= 0.0 {
+        return o;
+    }
+    // Which the box's aspect ratio is nearer, by ratio: stored or turned.
+    let (stored, shape) = (info.width as f32 / info.height as f32, w / h);
+    let apart = |a: f32, b: f32| (a / b).max(b / a);
+    if apart(shape, stored) < apart(shape, 1.0 / stored) {
+        1
+    } else {
+        o
+    }
 }
