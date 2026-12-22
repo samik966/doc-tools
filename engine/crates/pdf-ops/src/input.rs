@@ -11,6 +11,7 @@ use std::sync::Arc;
 /// The web worker sends all files as one concatenated byte array plus their
 /// lengths, so they cross into WASM memory with a single copy. Each file is
 /// then a zero-copy view into that shared buffer.
+#[derive(Clone)]
 pub struct Files {
     buf: Arc<Vec<u8>>,
     ranges: Vec<(usize, usize)>,

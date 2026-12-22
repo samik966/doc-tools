@@ -6,6 +6,7 @@
 
 use pdf_ops::{Error, Files};
 use std::borrow::Cow;
+use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 
 fn to_js(error: Error) -> JsError {
@@ -53,12 +54,98 @@ fn pack<T: AsRef<[u8]>>(parts: &[T]) -> Vec<u8> {
     out
 }
 
+/// A document's pictures worth re-encoding (lossy compression), held open
+/// so the worker can read them one at a time.
+#[wasm_bindgen]
+pub struct Pictures(pdf_ops::Pictures);
+
+#[wasm_bindgen]
+impl Pictures {
+    /// The pictures of `data` for `ppi` pixels per inch of the size they
+    /// are shown at.
+    #[wasm_bindgen(constructor)]
+    pub fn new(data: Vec<u8>, ppi: f32) -> Result<Pictures, JsError> {
+        pdf_ops::Pictures::find(single(data), ppi)
+            .map(Pictures)
+            .map_err(to_js)
+    }
+
+    /// Per picture, six `u32`s: width, height, target width, target height,
+    /// source (0 JPEG, 1 gray samples, 2 RGB samples), bytes stored.
+    pub fn list(&self) -> Vec<u32> {
+        self.0
+            .list()
+            .iter()
+            .flat_map(|p| {
+                let source = match p.source {
+                    pdf_ops::PictureSource::Jpeg => 0,
+                    pdf_ops::PictureSource::Gray => 1,
+                    pdf_ops::PictureSource::Rgb => 2,
+                };
+                [
+                    p.width,
+                    p.height,
+                    p.target.0,
+                    p.target.1,
+                    source,
+                    p.stored as u32,
+                ]
+            })
+            .collect()
+    }
+
+    /// Picture `index`'s JPEG as stored, or its samples.
+    pub fn data(&self, index: usize) -> Result<Vec<u8>, JsError> {
+        self.0.data(index).map_err(to_js)
+    }
+
+    /// `compress_prepare` with the pictures `chosen[i]` replaced by the
+    /// JPEGs in `jpegs`, `lengths[i]` bytes and `sizes[2i]` × `sizes[2i + 1]`
+    /// pixels each. Consumes this object.
+    pub fn prepare(
+        self,
+        chosen: &[u32],
+        sizes: &[u32],
+        jpegs: &[u8],
+        lengths: &[u32],
+    ) -> Result<Vec<u8>, JsError> {
+        let bad = || to_js(Error::BadRequest);
+        if chosen.len() != lengths.len() || sizes.len() != 2 * chosen.len() {
+            return Err(bad());
+        }
+        let (file, list) = self.0.into_parts();
+        let mut replaced = HashMap::with_capacity(chosen.len());
+        let mut rest = jpegs;
+        for ((&index, &len), size) in chosen.iter().zip(lengths).zip(sizes.chunks_exact(2)) {
+            let picture = list.get(index as usize).ok_or_else(bad)?;
+            let (jpeg, tail) = rest.split_at_checked(len as usize).ok_or_else(bad)?;
+            rest = tail;
+            let [w, h] = size else {
+                return Err(bad());
+            };
+            let (id, new) = picture.replace(jpeg.to_vec(), *w, *h);
+            replaced.insert(id, new);
+        }
+        if !rest.is_empty() {
+            return Err(bad());
+        }
+        prepare(&file, &replaced)
+    }
+}
+
 /// Lossless compression, step 1, packed by `pack`: the rewritten document,
 /// the numbers of its re-encoded streams (little-endian `u32`s), then the
 /// data to deflate (see `pdf_ops::Repack::into_deflate`).
 #[wasm_bindgen]
 pub fn compress_prepare(data: Vec<u8>) -> Result<Vec<u8>, JsError> {
-    let clean = pdf_ops::rewrite(&single(data)).map_err(to_js)?;
+    prepare(&single(data), &HashMap::new())
+}
+
+fn prepare(
+    file: &Files,
+    replaced: &HashMap<pdf_ops::ObjectId, pdf_ops::Replacement>,
+) -> Result<Vec<u8>, JsError> {
+    let clean = pdf_ops::rewrite_with(file, replaced).map_err(to_js)?;
     let repack = pdf_ops::Repack::parse(&clean).map_err(to_js)?;
     let recoded: Vec<u8> = repack
         .recoded()

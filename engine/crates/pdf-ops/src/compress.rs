@@ -14,15 +14,29 @@
 //! Images, fonts with parameters and anything not decoded strictly stay as
 //! they are.
 
+use crate::pictures::Replacement;
 use crate::{Error, Files, Output, PageSpec};
+use hayro_syntax::object::ObjectIdentifier;
 use hayro_syntax::object::{Array, Dict, String as SrcString};
 use hayro_syntax::reader::{Reader, ReaderExt};
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 /// Copy the whole document: unused objects and earlier revisions go.
 ///
 /// Errors: [`Error::NoInput`] and the file's open error.
 pub fn rewrite(file: &Files) -> Result<Vec<u8>, Error> {
+    rewrite_with(file, &HashMap::new())
+}
+
+/// [`rewrite`], with pictures replaced by their new JPEGs (lossy compression,
+/// see [`crate::Pictures`]).
+///
+/// Errors: as [`rewrite`].
+pub fn rewrite_with(
+    file: &Files,
+    pictures: &HashMap<ObjectIdentifier, Replacement>,
+) -> Result<Vec<u8>, Error> {
     if file.is_empty() {
         return Err(Error::NoInput);
     }
@@ -31,6 +45,7 @@ pub fn rewrite(file: &Files) -> Result<Vec<u8>, Error> {
     let mut out = Output::new();
     let mut importer = out.importer(&src);
     importer.catalog();
+    importer.replace(pictures);
     importer.pages(&specs);
     importer.finish();
     Ok(out.finish())

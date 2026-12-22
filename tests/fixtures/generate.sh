@@ -475,3 +475,61 @@ cp "$tmp/tables.pdf" tables.pdf
 soffice --headless --convert-to pdf --outdir "$tmp" headers.docx pictures.docx >/dev/null
 cp "$tmp/headers.pdf" headers.pdf
 cp "$tmp/pictures.pdf" pictures.pdf
+
+# 17. photos.pdf: pictures for lossy compression (needs python3-pil). A JPEG
+#     photo stored at 800 × 600 and shown 3 × 2.25 inches, an RGB picture
+#     deflated (FlateDecode) shown 2 inches square, a gray picture with a
+#     soft mask, and a CMYK JPEG, which must stay as it is.
+python3 - "$tmp/photos-raw.pdf" <<'PY'
+import io, math, random, sys, zlib
+from PIL import Image, ImageFilter
+random.seed(7)
+def photo(w, h, mode="RGB", grainy=True):
+  im = Image.new("RGB", (w, h))
+  px = im.load()
+  for y in range(h):
+    for x in range(w):
+      u, v = x / w, y / h
+      px[x, y] = (int(120 + 100 * math.sin(6 * u + 2 * v)), int(110 + 90 * math.cos(5 * v - 3 * u)),
+                  int(100 + 80 * math.sin(4 * (u + v))))
+  if not grainy:
+    return im.convert(mode)
+  # Grain, softened: photo-like detail.
+  grain = Image.effect_noise((w, h), 40).filter(ImageFilter.GaussianBlur(0.6)).convert("RGB")
+  im = Image.blend(im, grain, 0.06)
+  return im.convert(mode)
+def jpeg(im, quality):
+  b = io.BytesIO(); im.save(b, "JPEG", quality=quality); return b.getvalue()
+def image(dict_, data):
+  return b"<< /Type /XObject /Subtype /Image " + dict_ + b" /Length %d >>\nstream\n" % len(data) + data + b"\nendstream"
+big = jpeg(photo(800, 600), 92)
+flat = photo(160, 160, grainy=False)
+gray = photo(320, 320, "L", grainy=False)
+mask = Image.radial_gradient("L").resize((100, 100))
+cmyk = jpeg(photo(240, 180, "CMYK"), 90)
+content = (b"q 216 0 0 162 72 560 cm /P0 Do Q q 144 0 0 144 72 380 cm /P1 Do Q "
+           b"q 144 0 0 144 300 380 cm /P2 Do Q q 144 0 0 108 72 220 cm /P3 Do Q")
+objs = [
+  b"<< /Type /Catalog /Pages 2 0 R >>",
+  b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+  b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+  b"/Resources << /XObject << /P0 5 0 R /P1 6 0 R /P2 7 0 R /P3 9 0 R >> >> >>",
+  b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream",
+  image(b"/Width 800 /Height 600 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", big),
+  image(b"/Width 160 /Height 160 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode",
+        zlib.compress(flat.tobytes(), 9)),
+  image(b"/Width 320 /Height 320 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /SMask 8 0 R",
+        zlib.compress(gray.tobytes(), 9)),
+  image(b"/Width 100 /Height 100 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode",
+        zlib.compress(mask.tobytes(), 9)),
+  image(b"/Width 240 /Height 180 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Decode [1 0 1 0 1 0 1 0] /Filter /DCTDecode", cmyk),
+]
+out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n"); offs = []
+for i, o in enumerate(objs, 1):
+  offs.append(len(out)); out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+x = len(out); out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+for o in offs: out += b"%010d 00000 n \n" % o
+out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, x)
+open(sys.argv[1], "wb").write(out)
+PY
+qpdf --object-streams=disable "$tmp/photos-raw.pdf" photos.pdf
