@@ -22,6 +22,28 @@ test('compresses losslessly with object streams', async ({ page }) => {
   expect(text).toContain('/Type/XRef');
 });
 
+test('re-compresses pictures at the size they are shown', async ({ page }) => {
+  await page.goto('./#/compress-pdf');
+  await opened(page, 'Compress PDF');
+  await page.locator('input[type=file]').setInputFiles(fixture('photos.pdf'));
+  await page.getByRole('radio', { name: 'Good quality' }).check();
+  await page.getByRole('button', { name: 'Compress PDF' }).click();
+
+  const result = page.getByRole('region', { name: 'Result' });
+  await expect(result).toContainText(/\d+% smaller/);
+  const download = page.waitForEvent('download');
+  await result.getByRole('button', { name: 'Download' }).click();
+  const bytes = await readFile(await (await download).path());
+  const input = await readFile(fixture('photos.pdf'));
+  expect(bytes.byteLength).toBeLessThan(input.byteLength * 0.4);
+  const text = bytes.toString('latin1');
+  // The photo shown 3 inches wide is kept at 150 pixels per inch.
+  expect(text).toMatch(/\/Width 450\b/);
+  // The soft mask and the CMYK picture are kept.
+  expect(text).toContain('/SMask');
+  expect(text).toContain('/DeviceCMYK');
+});
+
 test('returns the original when it is already compact', async ({ page }) => {
   await page.goto('./#/compress-pdf');
   await opened(page, 'Compress PDF');

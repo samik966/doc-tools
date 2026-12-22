@@ -12,6 +12,7 @@ import type {
   PageLayout,
   PageNumberOptions,
   PdfWorkerApi,
+  PictureLevel,
   ProtectOptions,
   SplitResult,
   WatermarkOptions,
@@ -23,6 +24,7 @@ export type {
   OrganizedPage,
   PageLayout,
   PageNumberOptions,
+  PictureLevel,
   ProtectOptions,
   SplitResult,
   WatermarkOptions,
@@ -105,11 +107,17 @@ export function watermark(file: ArrayBuffer, options: WatermarkOptions): Promise
 
 /**
  * Lossless compression: unused objects go, objects are packed into object
- * streams, and uncompressed or poorly encoded streams are deflated. Images
- * and fonts are never re-encoded. The buffer is transferred.
+ * streams, and uncompressed or poorly encoded streams are deflated. With
+ * `pictures`, pictures are also scaled to the size they are shown at and
+ * re-encoded as JPEG when that saves bytes; otherwise images and fonts are
+ * never re-encoded. The buffer is transferred.
  */
-export function compress(file: ArrayBuffer): Promise<CompressResult> {
-  return client.call('compress', [file], [file]);
+export function compress(
+  file: ArrayBuffer,
+  pictures?: PictureLevel,
+  onProgress?: Progress,
+): Promise<CompressResult> {
+  return client.call('compress', [file, pictures], [file], onProgress);
 }
 
 /**

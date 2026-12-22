@@ -10,7 +10,7 @@
   "documentFont": 110000,
   "wasm": {
     "docx": 173000,
-    "pdf": 168000,
+    "pdf": 178000,
     "pdf-docx": 205000,
     "render": 1330000
   }
