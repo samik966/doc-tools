@@ -1,16 +1,20 @@
-//! PDF to Word (ADR 0010): reads the text a PDF shows, rebuilds its
-//! paragraphs in reading order, and writes them as a Word document.
+//! PDF to Word (ADR 0010): reads the text and lines a PDF shows, rebuilds
+//! its paragraphs, lists and tables in reading order, and writes them as a
+//! Word document.
 //!
 //! ```text
-//! text     content streams → characters with position, size, font, colour
-//! reflow   characters → lines → XY-cut reading order → paragraphs, headings
-//! write    paragraphs → WordprocessingML parts
+//! text     content streams → characters, and the lines and boxes drawn
+//! table    lines and boxes → table grids with merged cells
+//! reflow   characters → lines → tables, XY-cut reading order → paragraphs,
+//!          lists, headings
+//! write    paragraphs, tables, lists → WordprocessingML parts
 //! ```
 
 mod cmap;
 mod encoding;
 mod font;
 mod reflow;
+mod table;
 mod text;
 mod write;
 
@@ -101,10 +105,14 @@ pub fn convert(data: Vec<u8>) -> Result<Converted, Error> {
         .iter()
         .map(|f| (f.bold, f.italic, f.fixed))
         .collect();
-    let (setups, paragraphs) = reflow::reflow(&pages, &styles);
+    let flow = reflow::reflow(&pages, &styles, &mut work);
     drop(pages);
-    let defaults = write::defaults(&paragraphs);
-    let document = write::document(&paragraphs, &setups, &fonts.list, &defaults);
+    if work == 0 {
+        return Err(Error::TooLarge);
+    }
+    let defaults = write::defaults(&flow.paragraphs());
+    let document = write::document(&flow, &fonts.list, &defaults);
+    let numbering = write::numbering(&flow.lists);
     let styles = write::styles(&fonts.list, &defaults);
     Ok(Converted {
         parts: vec![
@@ -115,6 +123,8 @@ pub fn convert(data: Vec<u8>) -> Result<Converted, Error> {
             ("_rels/.rels", write::PACKAGE_RELS.as_bytes().to_vec()),
             ("word/document.xml", document.into_bytes()),
             ("word/styles.xml", styles.into_bytes()),
+            ("word/numbering.xml", numbering.into_bytes()),
+            ("word/settings.xml", write::SETTINGS.as_bytes().to_vec()),
             (
                 "word/_rels/document.xml.rels",
                 write::DOCUMENT_RELS.as_bytes().to_vec(),

@@ -9,9 +9,21 @@
 //!    paragraphs unless the spacing, size, indent or a short line before
 //!    says a new one starts.
 //! 4. Each paragraph gets its alignment, indents, spacing and runs; large
-//!    or bold short paragraphs become headings.
+//!    or bold short paragraphs become headings, paragraphs that start with
+//!    a bullet or a number become list items, and a dot leader a tab.
+//!
+//! Tables are taken out before step 2: drawn ones by their lines (see
+//! `table`), borderless ones as rows of text aligned in columns. Their
+//! cells' lines become paragraphs the same way.
 
+mod lists;
+mod tables;
+
+use crate::table;
+pub use crate::table::{Border, GridCell};
 use crate::text::{Glyph, PageText};
+use lists::{lists, Marker};
+use tables::{borderless, cut, draft, outer, Draft, Item};
 
 /// Horizontal alignment, as `w:jc` writes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,8 +64,97 @@ pub struct Paragraph {
     pub page_break: bool,
     /// The page it starts on.
     pub page: usize,
+    /// A list item: the list (from 1, as `w:numId`) and its level (from 0).
+    pub list: Option<(usize, u8)>,
+    /// A right tab stop with a dot leader, from the text area's left edge,
+    /// in points; the text holds the tab.
+    pub tab: Option<f32>,
     /// Its dominant size, for heading levels.
     size: f32,
+    /// The bullet or number it starts with, before lists are settled.
+    marker: Option<Marker>,
+}
+
+/// How a list level is numbered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Bullet(char),
+    Number(Numbering, Punct),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Numbering {
+    Decimal,
+    LowerLetter,
+    UpperLetter,
+    LowerRoman,
+    UpperRoman,
+}
+
+/// What surrounds a number: `1.`, `1)` or `(1)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Punct {
+    Dot,
+    Paren,
+    Parens,
+}
+
+/// A list's levels, from 0: the format and first number of each used.
+pub type List = Vec<Option<(Format, u32)>>;
+
+/// A table: column widths and row heights in points, its cells, and where
+/// it stands.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Table {
+    pub columns: Vec<f32>,
+    pub rows: Vec<f32>,
+    pub cells: Vec<Cell>,
+    /// The first row repeats on every page.
+    pub header: bool,
+    /// From the text area's left edge to the table's.
+    pub indent: f32,
+    /// Space between a cell's side and its text.
+    pub margin: f32,
+    pub page: usize,
+    pub page_break: bool,
+    pub before: f32,
+}
+
+/// A cell: where it lies in the grid, with its borders and shading, and
+/// its paragraphs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cell {
+    pub grid: GridCell,
+    pub paragraphs: Vec<Paragraph>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Block {
+    Paragraph(Paragraph),
+    Table(Table),
+}
+
+/// A document's content: each page's setup, the blocks in reading order,
+/// and the lists their paragraphs number in.
+#[derive(Debug, Default)]
+pub struct Flow {
+    pub setups: Vec<Setup>,
+    pub blocks: Vec<Block>,
+    pub lists: Vec<List>,
+}
+
+impl Flow {
+    /// Every paragraph, those in tables included.
+    pub fn paragraphs(&self) -> Vec<&Paragraph> {
+        let mut out = Vec::new();
+        for block in &self.blocks {
+            match block {
+                Block::Paragraph(p) => out.push(p),
+                Block::Table(t) => out.extend(t.cells.iter().flat_map(|c| &c.paragraphs)),
+            }
+        }
+        out
+    }
 }
 
 /// The text area of a page: margins in points.
@@ -279,8 +380,14 @@ fn xy_cut(frags: &[Fragment], page: Frame) -> Vec<(Vec<usize>, Frame)> {
     out
 }
 
-/// Most of the lines of `items` fill their width, as in a column of prose.
+/// Most of the lines of `items` fill their width, at least six ems, as in
+/// a column of prose.
 fn prose(frags: &[Fragment], items: Vec<usize>) -> bool {
+    let sizes: Vec<f32> = items
+        .iter()
+        .filter_map(|i| frags.get(*i))
+        .map(|f| f.size)
+        .collect();
     let rows: Vec<(f32, f32)> = bands(frags, items)
         .iter()
         .map(|band| {
@@ -293,7 +400,9 @@ fn prose(frags: &[Fragment], items: Vec<usize>) -> bool {
         .iter()
         .fold((f32::MAX, f32::MIN), |(a, b), r| (a.min(r.0), b.max(r.1)));
     let full = rows.iter().filter(|r| r.1 - r.0 >= 0.7 * (x1 - x0)).count();
-    rows.len() >= 2 && 2 * full >= rows.len()
+    // A narrow strip (list markers, row numbers) is no column of prose.
+    let em = median(sizes).unwrap_or(10.0);
+    rows.len() >= 2 && 2 * full >= rows.len() && x1 - x0 >= 6.0 * em
 }
 
 /// `items` in bands from top to bottom: fragments whose heights overlap,
@@ -448,6 +557,15 @@ impl Context<'_> {
                 return false;
             }
         }
+        // A bullet or number set apart from the text starts a list item;
+        // a dash or a lone letter, which can start a line of prose, only
+        // when set well apart.
+        if self.marker(next, 0.0, &[]).is_some_and(|m| {
+            let loose = matches!(m.format, Format::Bullet('-' | '–' | '—' | '*' | '◦'));
+            m.gap >= if loose { 1.0 } else { 0.5 } * next.size
+        }) {
+            return false;
+        }
         // Past the second line, a change of indent starts a paragraph; the
         // second may move either way, for a first-line or hanging indent.
         if lines.len() > 1 && (next.x0 - last.x0).abs() > 0.8 * size {
@@ -572,63 +690,22 @@ impl Context<'_> {
             color: g.color,
         }
     }
-}
 
-fn same(a: Frame, b: Frame) -> bool {
-    (a.x0 - b.x0).abs() < 1.0 && (a.x1 - b.x1).abs() < 1.0
-}
-
-/// The middle value; of two, the lower.
-fn median(mut values: Vec<f32>) -> Option<f32> {
-    values.sort_by(f32::total_cmp);
-    values.get(values.len().saturating_sub(1) / 2).copied()
-}
-
-/// The paragraphs of `pages` in reading order, and the setup of each page.
-pub fn reflow(pages: &[PageText], styles: &Styles) -> (Vec<Setup>, Vec<Paragraph>) {
-    let cx = Context { pages, styles };
-    // Lines of every page, in reading order.
-    let mut all: Vec<Line> = Vec::new();
-    let mut areas = Vec::with_capacity(pages.len());
-    for (n, page) in pages.iter().enumerate() {
-        let frags = fragments(n, &page.glyphs);
-        let (x0, x1, top, bottom) = frags.iter().fold(
-            (f32::MAX, f32::MIN, f32::MAX, f32::MIN),
-            |(a, b, c, d), f| (a.min(f.x0), b.max(f.x1), c.min(f.top), d.max(f.bottom)),
-        );
-        areas.push((!frags.is_empty()).then_some((x0, x1, top, bottom)));
-        let area = Frame {
-            x0,
-            x1,
-            column: false,
-        };
-        let blocks = if frags.len() > MAX_FRAGMENTS {
-            vec![((0..frags.len()).collect(), area)]
-        } else {
-            xy_cut(&frags, area)
-        };
-        for (block, frame) in blocks {
-            lines(&frags, &block, frame, &mut all);
-        }
-    }
-    let setups = setups(pages, &areas);
-    // Paragraphs: runs of lines that continue each other.
-    let mut groups: Vec<Vec<Line>> = Vec::new();
-    for line in all {
-        match groups.last_mut() {
-            Some(group) if cx.continues(group, &line) => group.push(line),
-            _ => groups.push(vec![line]),
-        }
-    }
-    let mut paragraphs: Vec<Paragraph> = Vec::with_capacity(groups.len());
-    let mut last: Option<(usize, f32)> = None; // page and baseline of the last line
-    for lines in &groups {
-        let (Some(first), Some(end)) = (lines.first(), lines.last()) else {
-            continue;
-        };
+    /// The paragraph of `lines`; `last` is the page and baseline of the
+    /// line above, for the space before. In a cell, the cell's frame is
+    /// the text area, and no page break comes before.
+    fn paragraph(
+        &self,
+        lines: &[Line],
+        setups: &[Setup],
+        last: &mut Option<(usize, f32)>,
+        cell: bool,
+    ) -> Option<Paragraph> {
+        let (first, end) = (lines.first()?, lines.last()?);
         let page = first.parts.first().map_or(0, |f| f.page);
         let setup = setups.get(page).copied().unwrap_or(DEFAULT);
-        // Columns become the text width; the page's text area is the margins.
+        // Columns and cells become the text width; the page's text area is
+        // the margins.
         let (left, right) = if first.frame.column {
             (first.frame.x0, first.frame.x1)
         } else {
@@ -687,8 +764,8 @@ pub fn reflow(pages: &[PageText], styles: &Styles) -> (Vec<Setup>, Vec<Paragraph
                 (indent, gap_left(first) - indent)
             }
         };
-        let page_break = page > 0 && last.is_none_or(|(p, _)| p != page);
-        let before = match last {
+        let page_break = !cell && page > 0 && last.is_none_or(|(p, _)| p != page);
+        let before = match *last {
             // From the paragraph above on the page; a column's top, which
             // lies above the end of the one before, gets none.
             Some((p, baseline)) if p == page && first.baseline > baseline => {
@@ -697,12 +774,19 @@ pub fn reflow(pages: &[PageText], styles: &Styles) -> (Vec<Setup>, Vec<Paragraph
             }
             _ => 0.0,
         };
-        last = Some((end.parts.first().map_or(page, |f| f.page), end.baseline));
-        let runs = cx.runs(lines);
+        *last = Some((end.parts.first().map_or(page, |f| f.page), end.baseline));
+        let mut runs = self.runs(lines);
+        // A contents entry: its dot leader becomes a tab to the page number.
+        let tab = (lines.len() == 1 && self.leader(first) && leader_tab(&mut runs))
+            .then_some(first.x1 - left);
         if runs.is_empty() {
-            continue;
+            return None;
         }
-        paragraphs.push(Paragraph {
+        let marker = match align {
+            Align::Left | Align::Justify if tab.is_none() => self.marker(first, left, rest),
+            _ => None,
+        };
+        Some(Paragraph {
             runs,
             align,
             indent,
@@ -712,11 +796,175 @@ pub fn reflow(pages: &[PageText], styles: &Styles) -> (Vec<Setup>, Vec<Paragraph
             heading: None,
             page_break,
             page,
+            list: None,
+            tab,
             size,
-        });
+            marker,
+        })
     }
-    headings(&mut paragraphs);
-    (setups, paragraphs)
+}
+
+fn same(a: Frame, b: Frame) -> bool {
+    (a.x0 - b.x0).abs() < 1.0 && (a.x1 - b.x1).abs() < 1.0
+}
+
+/// The middle value; of two, the lower.
+fn median(mut values: Vec<f32>) -> Option<f32> {
+    values.sort_by(f32::total_cmp);
+    values.get(values.len().saturating_sub(1) / 2).copied()
+}
+
+/// The blocks of `pages` in reading order, the setup of each page, and
+/// the lists. Finding drawn tables spends `work`; out of it, no more are
+/// found, and the caller fails the conversion.
+pub fn reflow(pages: &[PageText], styles: &Styles, work: &mut usize) -> Flow {
+    let cx = Context { pages, styles };
+    let mut items: Vec<Item> = Vec::new();
+    let mut areas = Vec::with_capacity(pages.len());
+    for (n, page) in pages.iter().enumerate() {
+        let mut frags = fragments(n, &page.glyphs);
+        let grids = if frags.len() > MAX_FRAGMENTS {
+            Vec::new()
+        } else {
+            outer(table::grids(&page.rules, &page.fills, work))
+        };
+        frags = cut(&frags, &grids, &page.glyphs);
+        let mut area = frags.iter().fold(
+            (f32::MAX, f32::MIN, f32::MAX, f32::MIN),
+            |(a, b, c, d), f| (a.min(f.x0), b.max(f.x1), c.min(f.top), d.max(f.bottom)),
+        );
+        // Fragments in a table go to its cells; the rest are ordered.
+        let mut owned: Vec<Vec<Vec<usize>>> = grids
+            .iter()
+            .map(|g| vec![Vec::new(); g.cells.len()])
+            .collect();
+        let mut rest: Vec<Fragment> = Vec::new();
+        for (i, f) in frags.iter().enumerate() {
+            let (x, y) = ((f.x0 + f.x1) / 2.0, f.baseline - 0.3 * f.size);
+            let at = grids
+                .iter()
+                .enumerate()
+                .find_map(|(k, g)| g.cell_at(x, y).map(|c| (k, c)));
+            match at.and_then(|(k, c)| owned.get_mut(k).and_then(|o| o.get_mut(c))) {
+                Some(cell) => cell.push(i),
+                None => rest.push(*f),
+            }
+        }
+        let drafts: Vec<Draft> = grids
+            .into_iter()
+            .zip(owned)
+            .filter_map(|(grid, cells)| draft(&frags, n, grid, cells))
+            .collect();
+        for d in &drafts {
+            let (x0, x1) = (
+                d.xs.first().copied().unwrap_or(area.0),
+                d.xs.last().copied().unwrap_or(area.1),
+            );
+            area = (
+                area.0.min(x0),
+                area.1.max(x1),
+                area.2.min(d.top),
+                area.3.max(d.end.1),
+            );
+        }
+        areas.push((area.0 <= area.1).then_some(area));
+        let frame = Frame {
+            x0: area.0,
+            x1: area.1,
+            column: false,
+        };
+        let blocks = if rest.len() > MAX_FRAGMENTS {
+            vec![((0..rest.len()).collect(), frame)]
+        } else {
+            xy_cut(&rest, frame)
+        };
+        // Each table goes after the last block above it in its column;
+        // failing that, before the first in its column, or the first below.
+        let spans: Vec<(f32, f32, f32)> = blocks
+            .iter()
+            .map(|(block, _)| {
+                block
+                    .iter()
+                    .filter_map(|&i| rest.get(i))
+                    .fold((f32::MAX, f32::MAX, f32::MIN), |(t, a, b), f| {
+                        (t.min(f.top), a.min(f.x0), b.max(f.x1))
+                    })
+            })
+            .collect();
+        let mut placed: Vec<(usize, Draft)> = drafts
+            .into_iter()
+            .map(|d| {
+                let (x0, x1) = (
+                    d.xs.first().copied().unwrap_or(0.0),
+                    d.xs.last().copied().unwrap_or(0.0),
+                );
+                let over = |s: &(f32, f32, f32)| s.1 < x1 && x0 < s.2;
+                let after = spans
+                    .iter()
+                    .rposition(|s| over(s) && s.0 < d.top)
+                    .map(|i| i + 1);
+                let at = after
+                    .or_else(|| spans.iter().position(over))
+                    .or_else(|| spans.iter().position(|s| s.0 > d.top))
+                    .unwrap_or(spans.len());
+                (at, d)
+            })
+            .collect();
+        placed.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.top.total_cmp(&b.1.top)));
+        let mut placed = placed.into_iter().peekable();
+        let mut here: Vec<Item> = Vec::new();
+        for (n, (block, frame)) in blocks.into_iter().enumerate() {
+            while let Some((_, d)) = placed.next_if(|p| p.0 <= n) {
+                here.push(Item::Table(d));
+            }
+            let mut lines_out = Vec::new();
+            lines(&rest, &block, frame, &mut lines_out);
+            here.extend(lines_out.into_iter().map(Item::Line));
+        }
+        here.extend(placed.map(|p| Item::Table(p.1)));
+        for item in borderless(&cx, here) {
+            match item {
+                Item::Table(d) => cx.push_table(&mut items, d),
+                line => items.push(line),
+            }
+        }
+    }
+    let setups = setups(pages, &areas);
+    // Paragraphs: runs of lines that continue each other; tables between.
+    let mut blocks: Vec<Block> = Vec::new();
+    let mut group: Vec<Line> = Vec::new();
+    let mut last: Option<(usize, f32)> = None; // page and baseline of the last line
+    for item in items {
+        match item {
+            Item::Line(line) => {
+                if !group.is_empty() && !cx.continues(&group, &line) {
+                    let p = cx.paragraph(&std::mem::take(&mut group), &setups, &mut last, false);
+                    blocks.extend(p.map(Block::Paragraph));
+                }
+                group.push(line);
+            }
+            Item::Table(d) => {
+                if !group.is_empty() {
+                    let p = cx.paragraph(&std::mem::take(&mut group), &setups, &mut last, false);
+                    blocks.extend(p.map(Block::Paragraph));
+                }
+                blocks.push(Block::Table(cx.table(d, &setups, &mut last)));
+            }
+        }
+    }
+    if !group.is_empty() {
+        blocks.extend(
+            cx.paragraph(&group, &setups, &mut last, false)
+                .map(Block::Paragraph),
+        );
+    }
+    let lists = lists(&mut blocks);
+    headings(&mut blocks);
+    Flow {
+        setups,
+        blocks,
+        lists,
+    }
 }
 
 /// Letter size with one-inch margins: a page without text.
@@ -799,17 +1047,28 @@ fn setups(pages: &[PageText], areas: &[Option<(f32, f32, f32, f32)>]) -> Vec<Set
 }
 
 /// Short paragraphs larger than the body text, or bold at its size,
-/// become headings, levelled by size.
-fn headings(paragraphs: &mut [Paragraph]) {
+/// become headings, levelled by size. Text in tables counts towards the
+/// body size; only paragraphs outside tables and lists become headings.
+fn headings(blocks: &mut [Block]) {
     // The body size: the one with the most characters.
     let mut sizes: Vec<(f32, usize)> = Vec::new();
-    for p in paragraphs.iter() {
+    let mut count = |p: &Paragraph| {
         for run in &p.runs {
             let n = run.text.chars().count();
             match sizes.iter_mut().find(|(s, _)| *s == run.size) {
                 Some(entry) => entry.1 += n,
                 None => sizes.push((run.size, n)),
             }
+        }
+    };
+    for block in blocks.iter() {
+        match block {
+            Block::Paragraph(p) => count(p),
+            Block::Table(t) => t
+                .cells
+                .iter()
+                .flat_map(|c| &c.paragraphs)
+                .for_each(&mut count),
         }
     }
     let Some(body) = sizes.iter().max_by_key(|s| s.1).map(|s| s.0) else {
@@ -822,37 +1081,72 @@ fn headings(paragraphs: &mut [Paragraph]) {
             .runs
             .last()
             .is_some_and(|r| r.text.ends_with(['.', ',', ';']));
-        text <= 200
+        p.list.is_none()
+            && p.tab.is_none()
+            && text <= 200
             && !ends
             && (p.size >= 1.15 * body || (bold && p.size >= 0.95 * body && text <= 120))
     };
-    let mut levels: Vec<(f32, bool)> = paragraphs
+    let key = |p: &Paragraph| ((p.size * 2.0).round() / 2.0, p.runs.iter().all(|r| r.bold));
+    let mut levels: Vec<(f32, bool)> = blocks
         .iter()
-        .filter(|p| is_heading(p))
-        .map(|p| ((p.size * 2.0).round() / 2.0, p.runs.iter().all(|r| r.bold)))
+        .filter_map(|b| match b {
+            Block::Paragraph(p) if is_heading(p) => Some(key(p)),
+            _ => None,
+        })
         .collect();
     // Larger first; at one size, bold first.
     levels.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
     levels.dedup();
-    for p in paragraphs.iter_mut() {
-        if is_heading(p) {
-            let key = ((p.size * 2.0).round() / 2.0, p.runs.iter().all(|r| r.bold));
-            let rank = levels.iter().position(|l| *l == key).unwrap_or(0);
-            p.heading = Some((rank + 1).min(6) as u8);
+    for block in blocks.iter_mut() {
+        if let Block::Paragraph(p) = block {
+            if is_heading(p) {
+                let rank = levels.iter().position(|l| *l == key(p)).unwrap_or(0);
+                p.heading = Some((rank + 1).min(6) as u8);
+            }
         }
     }
+}
+
+/// A dot leader in `runs`, with the spaces around it, made a tab.
+fn leader_tab(runs: &mut [Run]) -> bool {
+    for run in runs.iter_mut() {
+        let chars: Vec<char> = run.text.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let dots = chars
+                .iter()
+                .skip(i)
+                .take_while(|c| matches!(c, '.' | '\u{2026}'))
+                .count();
+            if dots >= 5 {
+                let before = chars
+                    .iter()
+                    .take(i)
+                    .rev()
+                    .take_while(|c| **c == ' ')
+                    .count();
+                let after = chars
+                    .iter()
+                    .skip(i + dots)
+                    .take_while(|c| **c == ' ')
+                    .count();
+                let mut text: String = chars.iter().take(i - before).collect();
+                text.push('\t');
+                text.extend(chars.iter().skip(i + dots + after));
+                run.text = text;
+                return true;
+            }
+            i += dots.max(1);
+        }
+    }
+    false
 }
 
 /// A line of fields apart: two parts on its baseline far apart, as in a
 /// form or a table row. Raised or lowered parts (superscripts) don't count.
 fn fields(line: &Line) -> bool {
-    line.parts.windows(2).any(|w| match w {
-        [a, b] => {
-            let size = a.size.max(b.size);
-            (a.baseline - b.baseline).abs() < 0.25 * size && b.x0 - a.x1 > FRAGMENT_GAP * size
-        }
-        _ => false,
-    })
+    tables::cells(line).len() >= 2
 }
 
 /// Lines flush right whose left ends vary, or one line in the right half.
@@ -874,6 +1168,7 @@ mod tests {
         clippy::panic,
         clippy::indexing_slicing
     )]
+    use super::lists::parse;
     use super::*;
 
     /// A page of lines `(x, baseline, text, size)` in font 0, each
@@ -906,8 +1201,20 @@ mod tests {
         p.runs.iter().map(|r| r.text.as_str()).collect()
     }
 
+    fn flow(pages: &[PageText]) -> Flow {
+        let mut work = usize::MAX;
+        reflow(pages, &[(false, false, false)], &mut work)
+    }
+
     fn reflowed(pages: &[PageText]) -> Vec<Paragraph> {
-        reflow(pages, &[(false, false, false)]).1
+        flow(pages)
+            .blocks
+            .into_iter()
+            .filter_map(|b| match b {
+                Block::Paragraph(p) => Some(p),
+                Block::Table(_) => None,
+            })
+            .collect()
     }
 
     /// 40 characters: 220 points at 11 pt.
@@ -922,8 +1229,9 @@ mod tests {
             11.0,
         )];
         for (n, y) in [100.0, 113.0, 126.0].into_iter().enumerate() {
-            lines.push((72.0, y, ["left one", "left two", "left three"][n], 11.0));
-            lines.push((320.0, y, ["right one", "right two", "right three"][n], 11.0));
+            let line = ["line one", "line two", "line three"][n];
+            lines.push((72.0, y, ["left column ", line].concat().leak(), 11.0));
+            lines.push((320.0, y, ["right column ", line].concat().leak(), 11.0));
         }
         let ps = reflowed(&[page(&lines)]);
         let all: Vec<String> = ps.iter().map(text).collect();
@@ -932,8 +1240,8 @@ mod tests {
             [
                 "Above the columns, full width of the page here",
                 // A full column line that ends no sentence goes on in the next.
-                "left one left two left three right one",
-                "right two right three",
+                "left column line one left column line two left column line three right column line one",
+                "right column line two right column line three",
             ]
         );
     }
@@ -952,10 +1260,13 @@ mod tests {
             (72.0, 139.0, "2.  next", 11.0),
         ])]);
         assert_eq!(ps.len(), 2, "{ps:?}");
+        // A numbered list: the numbers become Word's.
         assert_eq!(
             text(&ps[0]),
-            "1. aaaa bbbb cccc dddd eeee ffff gggg h aaaa bbbb cccc dddd eeee ffff gggg hh end."
+            "aaaa bbbb cccc dddd eeee ffff gggg h aaaa bbbb cccc dddd eeee ffff gggg hh end."
         );
+        assert_eq!(text(&ps[1]), "next");
+        assert_eq!((ps[0].list, ps[1].list), (Some((1, 0)), Some((1, 0))));
         assert_eq!((ps[0].indent, ps[0].first_line), (22.0, -22.0));
         assert_eq!(ps[0].align, Align::Justify);
     }
@@ -1085,9 +1396,205 @@ mod tests {
             page(&[(72.0, 100.0, "left", 11.0)]),
             page(&[(400.0, 100.0, "x", 11.0)]),
         ];
-        let (setups, _) = reflow(&pages, &[(false, false, false)]);
-        for s in setups {
+        for s in flow(&pages).setups {
             assert!(s.left + s.right <= 2.0 * s.width / 3.0 + 0.01, "{s:?}");
         }
+    }
+
+    #[test]
+    fn reads_rows_lined_up_in_columns_as_a_table() {
+        let mut lines = vec![(72.0, 80.0, "Above the table.", 11.0)];
+        for (n, y) in [100.0, 114.0, 128.0, 142.0].into_iter().enumerate() {
+            let name = ["Name", "Apples", "Pears", "Plums"][n];
+            let count = ["Count", "12", "7", "130"][n];
+            lines.push((72.0, y, name, 11.0));
+            // Numbers flush right at 260.
+            lines.push((260.0 - count.len() as f32 * 5.5, y, count, 11.0));
+            lines.push((320.0, y, ["Note", "ripe", "hard", "sour"][n], 11.0));
+        }
+        lines.push((72.0, 170.0, "Below the table.", 11.0));
+        let f = flow(&[page(&lines)]);
+        let [Block::Paragraph(above), Block::Table(t), Block::Paragraph(below)] = &f.blocks[..]
+        else {
+            panic!("{:?}", f.blocks);
+        };
+        assert_eq!(
+            (text(above), text(below)),
+            ("Above the table.".into(), "Below the table.".into())
+        );
+        assert_eq!((t.columns.len(), t.rows.len(), t.cells.len()), (3, 4, 12));
+        let cell = |r: usize, c: usize| {
+            let cell = t
+                .cells
+                .iter()
+                .find(|x| x.grid.r0 == r && x.grid.c0 == c)
+                .unwrap();
+            cell.paragraphs.iter().map(text).collect::<String>()
+        };
+        assert_eq!(
+            (cell(0, 0), cell(3, 1), cell(2, 2)),
+            ("Name".into(), "130".into(), "hard".into())
+        );
+        assert!(t.cells.iter().all(|c| c.grid.borders == [None; 4]));
+    }
+
+    #[test]
+    fn leaves_text_that_does_not_line_up() {
+        // Two rows only, then rows whose second parts start anywhere.
+        let mut lines = Vec::new();
+        for (n, y) in [100.0, 114.0].into_iter().enumerate() {
+            lines.push((72.0, y, "Key", 11.0));
+            lines.push((200.0, y, ["one", "two"][n], 11.0));
+        }
+        for (n, y) in [160.0, 174.0, 188.0].into_iter().enumerate() {
+            lines.push((72.0, y, "Label", 11.0));
+            lines.push((150.0 + 40.0 * n as f32, y, "value", 11.0));
+        }
+        let f = flow(&[page(&lines)]);
+        assert!(
+            f.blocks.iter().all(|b| matches!(b, Block::Paragraph(_))),
+            "{:?}",
+            f.blocks
+        );
+    }
+
+    #[test]
+    fn numbers_lists_by_level_and_starts_one_for_a_new_format() {
+        let f = flow(&[page(&[
+            (72.0, 100.0, "1.  first", 11.0),
+            (72.0, 114.0, "2.  second", 11.0),
+            (94.0, 128.0, "a)  inner", 11.0),
+            (94.0, 142.0, "b)  inner", 11.0),
+            (72.0, 156.0, "3.  third", 11.0),
+            (72.0, 170.0, "\u{2022}   dot", 11.0),
+            (72.0, 200.0, "Plain text.", 11.0),
+            (72.0, 230.0, "4.  alone", 11.0),
+            (72.0, 260.0, "Plain again.", 11.0),
+        ])]);
+        let ps: Vec<&Paragraph> = f.paragraphs();
+        let lists: Vec<Option<(usize, u8)>> = ps.iter().map(|p| p.list).collect();
+        assert_eq!(
+            lists,
+            [
+                Some((1, 0)),
+                Some((1, 0)),
+                Some((1, 1)),
+                Some((1, 1)),
+                Some((1, 0)),
+                Some((2, 0)),
+                None,
+                None,
+                None
+            ]
+        );
+        assert_eq!(text(ps[0]), "first");
+        assert_eq!(text(ps[7]), "4. alone");
+        let decimal = Format::Number(Numbering::Decimal, Punct::Dot);
+        let letter = Format::Number(Numbering::LowerLetter, Punct::Paren);
+        assert_eq!(
+            f.lists,
+            [
+                vec![Some((decimal, 1)), Some((letter, 1))],
+                vec![Some((Format::Bullet('\u{2022}'), 1))]
+            ]
+        );
+        assert_eq!(
+            (ps[2].indent - ps[0].indent, ps[2].first_line),
+            (22.0, -22.0)
+        );
+    }
+
+    #[test]
+    fn reads_markers() {
+        let roman = |n| Format::Number(Numbering::LowerRoman, n);
+        assert_eq!(parse("iv."), Some((roman(Punct::Dot), 4, None)));
+        assert_eq!(
+            parse("(c)"),
+            Some((
+                Format::Number(Numbering::LowerLetter, Punct::Parens),
+                3,
+                Some(100)
+            ))
+        );
+        assert_eq!(
+            parse("12)"),
+            Some((Format::Number(Numbering::Decimal, Punct::Paren), 12, None))
+        );
+        assert_eq!(
+            parse("\u{F0B7}"),
+            Some((Format::Bullet('\u{2022}'), 1, None))
+        );
+        for not in ["iiii.", "vx.", "1.2.", "(3.", "ab.", "1", "Mr."] {
+            assert_eq!(parse(not), None, "{not}");
+        }
+    }
+
+    #[test]
+    fn makes_a_dot_leader_a_right_tab() {
+        let f = flow(&[page(&[(72.0, 100.0, "Chapter 1 ........ 3", 11.0)])]);
+        let [Block::Paragraph(p)] = &f.blocks[..] else {
+            panic!()
+        };
+        assert_eq!(text(p), "Chapter 1\t3");
+        assert_eq!(p.tab, Some(72.0 + 20.0 * 5.5 - f.setups[0].left));
+    }
+
+    #[test]
+    fn levels_right_aligned_numbers_by_their_text() {
+        let f = flow(&[page(&[
+            (77.5, 100.0, "8. eight", 11.0),
+            (77.5, 114.0, "9. nine", 11.0),
+            (72.0, 128.0, "10. ten", 11.0),
+            (72.0, 142.0, "11. eleven", 11.0),
+        ])]);
+        let lists: Vec<Option<(usize, u8)>> = f.paragraphs().iter().map(|p| p.list).collect();
+        assert_eq!(lists, [Some((1, 0)); 4]);
+        let decimal = Format::Number(Numbering::Decimal, Punct::Dot);
+        assert_eq!(f.lists, [vec![Some((decimal, 8))]]);
+    }
+
+    #[test]
+    fn keeps_a_line_starting_with_a_dash_in_its_paragraph() {
+        let ps = reflowed(&[page(&[
+            (72.0, 100.0, FULL, 11.0),
+            (
+                72.0,
+                113.0,
+                "\u{2013} which was aaaa bbbb cccc dddd eeee",
+                11.0,
+            ),
+        ])]);
+        assert_eq!(ps.len(), 1, "{ps:?}");
+        assert_eq!(ps[0].list, None);
+    }
+
+    #[test]
+    fn keeps_a_numbered_heading_over_a_list() {
+        let ps = reflowed(&[page(&[
+            (72.0, 100.0, "2. Methods", 16.0),
+            (72.0, 130.0, "1)  Collect", 11.0),
+            (72.0, 144.0, "2)  Measure", 11.0),
+            (72.0, 170.0, "Body text that follows.", 11.0),
+        ])]);
+        assert_eq!((ps[0].heading, ps[0].list), (Some(1), None), "{ps:?}");
+        assert_eq!(text(&ps[0]), "2. Methods");
+        assert_eq!((ps[1].list, ps[2].list), (Some((1, 0)), Some((1, 0))));
+    }
+
+    #[test]
+    fn reads_items_with_their_text_far_apart_as_a_list() {
+        let mut lines = Vec::new();
+        for (n, y) in [100.0, 114.0, 128.0].into_iter().enumerate() {
+            lines.push((72.0, y, ["1.", "2.", "3."][n], 11.0));
+            lines.push((108.0, y, "an item", 11.0));
+        }
+        let f = flow(&[page(&lines)]);
+        assert!(
+            f.blocks
+                .iter()
+                .all(|b| matches!(b, Block::Paragraph(p) if p.list.is_some())),
+            "{:?}",
+            f.blocks
+        );
     }
 }
