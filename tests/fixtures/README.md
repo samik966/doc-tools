@@ -13,6 +13,8 @@ Regenerate them all with `./generate.sh` (needs python3, qpdf, LibreOffice).
 | `encrypted-user.pdf` | AES-256, user password `user-secret` (must be rejected with a clear error) |
 | `encrypted-legacy.pdf` | AES-128 (revision 4), user password `5µm`, stored in PDFDocEncoding |
 | `article.pdf` | PDF written by LibreOffice: a centred title, headings at three sizes, justified paragraphs with bold, italic and red words, a two-column section whose paragraph runs on from the first column into the second, and a page break; A4, 2 pages |
+| `lists.pdf` | `lists.docx` printed by LibreOffice: a contents page with dot leaders, numbered lists with a lettered level, bullets in OpenSymbol (mapped to U+F0B7); A4, 5 pages |
+| `tables.pdf` | `tables.docx` printed by LibreOffice: tables drawn with lines and shaded header rows, cells merged across rows and columns, a table inside a cell, and a 90-row table over three pages with its header repeated; A4, 3 pages |
 | `report.docx` | Word document written by LibreOffice: headings, Calibri/Cambria, justified text, a page break, A4; 4 pages |
 | `lists.docx` | Word document written by LibreOffice: a contents page with dot leaders on right tabs, nested numbered and bulleted lists, headings kept with the next paragraph, soft hyphens; 5 pages |
 | `headers.docx` | Word document written by LibreOffice: title-page, even and odd headers, `PAGE of NUMPAGES` footers, contents entries linking to bookmarks, web and mail links, an odd-page appendix numbered in roman; 5 pages |

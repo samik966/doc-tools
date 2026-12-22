@@ -1,9 +1,13 @@
-//! Writes paragraphs as a WordprocessingML package (ECMA-376 Part 1):
-//! the document, its styles, and the relationships and content types
-//! that tie them together. Zipping is left to the caller.
+//! Writes paragraphs and tables as a WordprocessingML package (ECMA-376
+//! Part 1): the document, its styles, list numbering and settings, and the
+//! relationships and content types that tie them together. Zipping is left
+//! to the caller.
 
 use crate::font::Font;
-use crate::reflow::{Align, Paragraph, Run, Setup};
+use crate::reflow::{
+    Align, Block, Cell, Flow, Format, List, Numbering, Paragraph, Punct, Run, Setup, Table,
+};
+use crate::table::Border;
 use std::fmt::Write;
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -39,7 +43,7 @@ pub struct Defaults {
 
 /// The defaults: the style with the most characters, and the most common
 /// pitch of paragraphs in it.
-pub fn defaults(paragraphs: &[Paragraph]) -> Defaults {
+pub fn defaults(paragraphs: &[&Paragraph]) -> Defaults {
     let mut counts: Vec<((u16, f32), usize)> = Vec::new();
     let mut lines: Vec<(i32, usize)> = Vec::new();
     for p in paragraphs {
@@ -120,9 +124,17 @@ fn run(out: &mut String, run: &Run, fonts: &[Font], defaults: &Defaults) {
     if !props.is_empty() {
         let _ = write!(out, "<w:rPr>{props}</w:rPr>");
     }
-    out.push_str(r#"<w:t xml:space="preserve">"#);
-    escape(out, &run.text);
-    out.push_str("</w:t></w:r>");
+    for (i, text) in run.text.split('\t').enumerate() {
+        if i > 0 {
+            out.push_str("<w:tab/>");
+        }
+        if !text.is_empty() {
+            out.push_str(r#"<w:t xml:space="preserve">"#);
+            escape(out, text);
+            out.push_str("</w:t>");
+        }
+    }
+    out.push_str("</w:r>");
 }
 
 fn paragraph(
@@ -139,6 +151,19 @@ fn paragraph(
     if p.page_break {
         out.push_str("<w:pageBreakBefore/>");
     }
+    if let Some((num, level)) = p.list {
+        let _ = write!(
+            out,
+            r#"<w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{num}"/></w:numPr>"#
+        );
+    }
+    if let Some(tab) = p.tab {
+        let _ = write!(
+            out,
+            r#"<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="{}"/></w:tabs>"#,
+            twips(tab)
+        );
+    }
     let before = twips(p.before);
     let line = twips(p.line);
     if before > 0 || (line > 0 && line != twips(defaults.line)) {
@@ -152,7 +177,8 @@ fn paragraph(
         out.push_str("/>");
     }
     let (indent, first) = (twips(p.indent), twips(p.first_line));
-    if indent != 0 || first != 0 {
+    // A list item's indents are its own, over its level's.
+    if indent != 0 || first != 0 || p.list.is_some() {
         let _ = write!(out, r#"<w:ind w:left="{indent}""#);
         match first {
             0 => {}
@@ -189,34 +215,159 @@ fn same_size(a: &Setup, b: &Setup) -> bool {
     (a.width - b.width).abs() < 1.0 && (a.height - b.height).abs() < 1.0
 }
 
-/// `word/document.xml`: the paragraphs, in a section per run of pages of
-/// one size.
-pub fn document(
-    paragraphs: &[Paragraph],
-    setups: &[Setup],
-    fonts: &[Font],
-    defaults: &Defaults,
-) -> String {
-    let mut out = String::with_capacity(paragraphs.len() * 400 + 1024);
+/// An empty paragraph between blocks: a page break or space before a
+/// table, a section end after one, or a break between two tables, which
+/// Word would otherwise join. It takes `height` points, at least one.
+fn spacer(out: &mut String, page_break: bool, height: f32, end: Option<&Setup>) {
+    out.push_str("<w:p><w:pPr>");
+    if page_break {
+        out.push_str("<w:pageBreakBefore/>");
+    }
+    let _ = write!(
+        out,
+        r#"<w:spacing w:line="{}" w:lineRule="exact"/>"#,
+        twips(height.max(1.0))
+    );
+    if let Some(setup) = end {
+        section(out, setup);
+    }
+    out.push_str(r#"<w:rPr><w:sz w:val="2"/></w:rPr></w:pPr></w:p>"#);
+}
+
+fn border(out: &mut String, side: &str, border: Option<Border>) {
+    match border {
+        Some(b) => {
+            let [r, g, bl] = b.color;
+            let _ = write!(
+                out,
+                r#"<w:{side} w:val="single" w:sz="{}" w:space="0" w:color="{r:02X}{g:02X}{bl:02X}"/>"#,
+                ((b.width * 8.0).round() as i32).clamp(2, 96)
+            );
+        }
+        None => {
+            let _ = write!(out, r#"<w:{side} w:val="nil"/>"#);
+        }
+    }
+}
+
+fn cell(out: &mut String, t: &Table, c: &Cell, row: usize, fonts: &[Font], defaults: &Defaults) {
+    let width: f32 = t.columns.iter().skip(c.c0).take(c.c1 - c.c0).sum();
+    let _ = write!(
+        out,
+        r#"<w:tc><w:tcPr><w:tcW w:w="{}" w:type="dxa"/>"#,
+        twips(width)
+    );
+    if c.c1 - c.c0 > 1 {
+        let _ = write!(out, r#"<w:gridSpan w:val="{}"/>"#, c.c1 - c.c0);
+    }
+    if c.r1 - c.r0 > 1 {
+        out.push_str(if row == c.r0 {
+            r#"<w:vMerge w:val="restart"/>"#
+        } else {
+            "<w:vMerge/>"
+        });
+    }
+    out.push_str("<w:tcBorders>");
+    let [top, right, bottom, left] = c.borders;
+    border(out, "top", top);
+    border(out, "left", left);
+    border(out, "bottom", bottom);
+    border(out, "right", right);
+    out.push_str("</w:tcBorders>");
+    if let Some([r, g, b]) = c.fill {
+        let _ = write!(
+            out,
+            r#"<w:shd w:val="clear" w:color="auto" w:fill="{r:02X}{g:02X}{b:02X}"/>"#
+        );
+    }
+    out.push_str("</w:tcPr>");
+    if row == c.r0 && !c.paragraphs.is_empty() {
+        for p in &c.paragraphs {
+            paragraph(out, p, fonts, defaults, None);
+        }
+    } else {
+        out.push_str("<w:p/>");
+    }
+    out.push_str("</w:tc>");
+}
+
+fn table(out: &mut String, t: &Table, fonts: &[Font], defaults: &Defaults) {
+    let width: f32 = t.columns.iter().sum();
+    let margin = twips(t.margin);
+    let _ = write!(
+        out,
+        r#"<w:tbl><w:tblPr><w:tblW w:w="{}" w:type="dxa"/><w:tblInd w:w="{}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="{margin}" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="{margin}" w:type="dxa"/></w:tblCellMar><w:tblLook w:val="0000"/></w:tblPr><w:tblGrid>"#,
+        twips(width),
+        twips(t.indent),
+    );
+    for w in &t.columns {
+        let _ = write!(out, r#"<w:gridCol w:w="{}"/>"#, twips(*w));
+    }
+    out.push_str("</w:tblGrid>");
+    for (row, height) in t.rows.iter().enumerate() {
+        out.push_str("<w:tr><w:trPr>");
+        if row == 0 && t.header {
+            out.push_str("<w:tblHeader/>");
+        }
+        let _ = write!(
+            out,
+            r#"<w:trHeight w:val="{}" w:hRule="atLeast"/></w:trPr>"#,
+            twips(*height)
+        );
+        let mut cells: Vec<&Cell> = t
+            .cells
+            .iter()
+            .filter(|c| c.r0 <= row && row < c.r1)
+            .collect();
+        cells.sort_by_key(|c| c.c0);
+        for c in cells {
+            cell(out, t, c, row, fonts, defaults);
+        }
+        out.push_str("</w:tr>");
+    }
+    out.push_str("</w:tbl>");
+}
+
+/// `word/document.xml`: the blocks, in a section per run of pages of one
+/// size.
+pub fn document(flow: &Flow, fonts: &[Font], defaults: &Defaults) -> String {
+    let (blocks, setups) = (&flow.blocks, &flow.setups);
+    let mut out = String::with_capacity(blocks.len() * 400 + 1024);
     let _ = write!(
         out,
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="{W}" xmlns:r="{R}"><w:body>"#
     );
-    for (i, p) in paragraphs.iter().enumerate() {
-        let setup = setups.get(p.page);
-        let next = paragraphs.get(i + 1).and_then(|n| setups.get(n.page));
-        let end = match (setup, next) {
+    let page = |b: &Block| match b {
+        Block::Paragraph(p) => p.page,
+        Block::Table(t) => t.page,
+    };
+    for (i, block) in blocks.iter().enumerate() {
+        let setup = setups.get(page(block));
+        let next = blocks.get(i + 1);
+        let end = match (setup, next.and_then(|n| setups.get(page(n)))) {
             (Some(a), Some(b)) if !same_size(a, b) => Some(a),
             _ => None,
         };
-        paragraph(&mut out, p, fonts, defaults, end);
+        match block {
+            Block::Paragraph(p) => paragraph(&mut out, p, fonts, defaults, end),
+            Block::Table(t) => {
+                let after_table = i > 0 && matches!(blocks.get(i - 1), Some(Block::Table(_)));
+                if t.page_break || t.before >= 2.0 || after_table {
+                    spacer(&mut out, t.page_break, t.before, None);
+                }
+                table(&mut out, t, fonts, defaults);
+                if end.is_some() {
+                    spacer(&mut out, false, 1.0, end);
+                }
+            }
+        }
     }
-    if paragraphs.is_empty() {
+    if blocks.is_empty() {
         out.push_str("<w:p/>");
     }
-    let last = paragraphs
+    let last = blocks
         .last()
-        .and_then(|p| setups.get(p.page))
+        .and_then(|b| setups.get(page(b)))
         .or(setups.first())
         .copied()
         .unwrap_or(Setup {
@@ -229,6 +380,57 @@ pub fn document(
         });
     section(&mut out, &last);
     out.push_str("</w:body></w:document>");
+    out
+}
+
+/// `word/numbering.xml`: a definition and an instance per list.
+pub fn numbering(lists: &[List]) -> String {
+    let mut out = String::with_capacity(lists.len() * 600 + 256);
+    let _ = write!(
+        out,
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering xmlns:w="{W}">"#
+    );
+    for (i, list) in lists.iter().enumerate() {
+        let _ = write!(out, r#"<w:abstractNum w:abstractNumId="{i}">"#);
+        for (level, def) in list.iter().enumerate() {
+            let (format, start) =
+                def.unwrap_or((Format::Number(Numbering::Decimal, Punct::Dot), 1));
+            let (kind, text) = match format {
+                Format::Bullet(c) => ("bullet", c.to_string()),
+                Format::Number(n, punct) => {
+                    let kind = match n {
+                        Numbering::Decimal => "decimal",
+                        Numbering::LowerLetter => "lowerLetter",
+                        Numbering::UpperLetter => "upperLetter",
+                        Numbering::LowerRoman => "lowerRoman",
+                        Numbering::UpperRoman => "upperRoman",
+                    };
+                    let n = level + 1;
+                    let text = match punct {
+                        Punct::Dot => format!("%{n}."),
+                        Punct::Paren => format!("%{n})"),
+                        Punct::Parens => format!("(%{n})"),
+                    };
+                    (kind, text)
+                }
+            };
+            let _ = write!(
+                out,
+                r#"<w:lvl w:ilvl="{level}"><w:start w:val="{start}"/><w:numFmt w:val="{kind}"/><w:lvlText w:val=""#
+            );
+            escape(&mut out, &text);
+            out.push_str(r#""/><w:lvlJc w:val="left"/></w:lvl>"#);
+        }
+        out.push_str("</w:abstractNum>");
+    }
+    for i in 0..lists.len() {
+        let _ = write!(
+            out,
+            r#"<w:num w:numId="{}"><w:abstractNumId w:val="{i}"/></w:num>"#,
+            i + 1
+        );
+    }
+    out.push_str("</w:numbering>");
     out
 }
 
@@ -275,8 +477,11 @@ pub fn styles(fonts: &[Font], defaults: &Defaults) -> String {
     out
 }
 
-pub const CONTENT_TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>"#;
+pub const CONTENT_TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/><Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/></Types>"#;
 
 pub const PACKAGE_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
 
-pub const DOCUMENT_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#;
+pub const DOCUMENT_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/></Relationships>"#;
+
+/// Word 2013 layout, so that a table's indent is to its border.
+pub const SETTINGS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>"#;

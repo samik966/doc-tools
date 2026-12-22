@@ -1,6 +1,7 @@
 //! Reads the text a page shows (ISO 32000-1, 9.3 and 9.4): each character
-//! with where it stands, its size, font and colour. Only what text needs
-//! of the graphics state is kept; paths are skipped.
+//! with where it stands, its size, font and colour; and the straight lines
+//! and filled boxes it draws (8.5), which may be table borders and shading.
+//! Only what these need of the graphics state is kept.
 
 use crate::font::Font;
 use hayro_syntax::content::ops::TypedInstruction as Op;
@@ -48,12 +49,39 @@ pub struct Glyph {
     pub heavy: bool,
 }
 
+/// A straight, upright line the page draws: a stroked segment, or a filled
+/// box thin enough to be one. In points from the top-left corner.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rule {
+    pub horizontal: bool,
+    /// Its y when horizontal, its x when vertical.
+    pub at: f32,
+    /// Where it starts and ends along its length.
+    pub from: f32,
+    pub to: f32,
+    /// Thickness; 0 for an edge of a filled box, which shows no line.
+    pub width: f32,
+    pub color: [u8; 3],
+}
+
+/// A filled upright box larger than a line: a cell's shading.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fill {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+    pub color: [u8; 3],
+}
+
 /// A page's text.
 #[derive(Debug, Default)]
 pub struct PageText {
     pub width: f32,
     pub height: f32,
     pub glyphs: Vec<Glyph>,
+    pub rules: Vec<Rule>,
+    pub fills: Vec<Fill>,
     /// Characters not upright on the page, left out.
     pub turned: usize,
     /// Characters whose font gives no text for them.
@@ -111,7 +139,26 @@ struct State {
     mode: u8,
     /// The fill colour space gives device components; else text is black.
     device: bool,
+    stroke: [u8; 3],
+    stroke_device: bool,
+    line_width: f32,
 }
+
+/// The path being built, in page space: its straight segments and boxes.
+#[derive(Default)]
+struct Path {
+    segments: Vec<[f32; 4]>,
+    boxes: Vec<[f32; 4]>,
+    start: (f32, f32),
+    current: (f32, f32),
+}
+
+/// Lines and boxes a page keeps at most: past that it is a drawing, not
+/// a table.
+const MAX_RULES: usize = 20_000;
+
+/// Boxes thinner than this are lines.
+const THIN: f32 = 2.5;
 
 /// Forms inside forms, at most: deeper ones are skipped.
 const MAX_DEPTH: u32 = 8;
@@ -130,6 +177,7 @@ struct Reader<'f> {
     saved: Vec<State>,
     tm: Matrix,
     tlm: Matrix,
+    path: Path,
 }
 
 /// The text page `page` shows.
@@ -185,15 +233,20 @@ fn read_as(
             rise: 0.0,
             mode: 0,
             device: true,
+            stroke: [0, 0, 0],
+            stroke_device: true,
+            line_width: 1.0,
         },
         saved: Vec::new(),
         tm: IDENTITY,
         tlm: IDENTITY,
+        path: Path::default(),
     };
     let mut ops = page.typed_operations();
     reader.run(&mut ops, page.resources(), 0);
     let mut out = reader.out;
     out.glyphs.shrink_to_fit();
+    out.rules.shrink_to_fit();
     out
 }
 
@@ -252,6 +305,62 @@ impl Reader<'_> {
                 }
                 Op::NonStrokeColor(c) => self.components(c.0.iter().map(|&n| number(n))),
                 Op::NonStrokeColorNamed(c) => self.components(c.0.iter().map(|&n| number(n))),
+                Op::ColorSpaceStroke(name) => {
+                    self.state.stroke_device = device_space(name.0, resources);
+                    self.state.stroke = [0, 0, 0];
+                }
+                Op::StrokeColorDeviceGray(g) => self.state.stroke = [gray(number(g.0)); 3],
+                Op::StrokeColorDeviceRgb(c) => {
+                    self.state.stroke = [gray(number(c.0)), gray(number(c.1)), gray(number(c.2))];
+                }
+                Op::StrokeColorCmyk(c) => {
+                    self.state.stroke = cmyk(number(c.0), number(c.1), number(c.2), number(c.3));
+                }
+                Op::StrokeColor(c) if self.state.stroke_device => {
+                    let v: Vec<f32> = c.0.iter().map(|&n| number(n)).collect();
+                    self.state.stroke = device_color(&v).unwrap_or(self.state.stroke);
+                }
+                Op::StrokeColorNamed(c) if self.state.stroke_device => {
+                    let v: Vec<f32> = c.0.iter().map(|&n| number(n)).collect();
+                    self.state.stroke = device_color(&v).unwrap_or(self.state.stroke);
+                }
+                Op::LineWidth(w) => self.state.line_width = number(w.0).abs(),
+                Op::MoveTo(p) => {
+                    let at = apply(self.state.ctm, (number(p.0), number(p.1)));
+                    self.path.start = at;
+                    self.path.current = at;
+                }
+                Op::LineTo(p) => {
+                    let at = apply(self.state.ctm, (number(p.0), number(p.1)));
+                    self.segment(at);
+                }
+                Op::CubicTo(c) => {
+                    self.path.current = apply(self.state.ctm, (number(c.4), number(c.5)))
+                }
+                Op::CubicStartTo(c) => {
+                    self.path.current = apply(self.state.ctm, (number(c.2), number(c.3)));
+                }
+                Op::CubicEndTo(c) => {
+                    self.path.current = apply(self.state.ctm, (number(c.2), number(c.3)));
+                }
+                Op::ClosePath(_) => self.segment(self.path.start),
+                Op::RectPath(r) => self.rect([r.0, r.1, r.2, r.3].map(number)),
+                Op::StrokePath(_) => self.paint(true, false),
+                Op::CloseAndStrokePath(_) => {
+                    self.segment(self.path.start);
+                    self.paint(true, false);
+                }
+                Op::FillPathNonZero(_)
+                | Op::FillPathNonZeroCompatibility(_)
+                | Op::FillPathEvenOdd(_) => {
+                    self.paint(false, true);
+                }
+                Op::FillAndStrokeNonZero(_) | Op::FillAndStrokeEvenOdd(_) => self.paint(true, true),
+                Op::CloseFillAndStrokeNonZero(_) | Op::CloseFillAndStrokeEvenOdd(_) => {
+                    self.segment(self.path.start);
+                    self.paint(true, true);
+                }
+                Op::EndPath(_) => self.path = Path::default(),
                 Op::BeginText(_) => {
                     self.tm = IDENTITY;
                     self.tlm = IDENTITY;
@@ -327,12 +436,89 @@ impl Reader<'_> {
             return;
         }
         let v: Vec<f32> = values.collect();
-        self.state.color = match v[..] {
-            [g] => [gray(g); 3],
-            [r, g, b] => [gray(r), gray(g), gray(b)],
-            [c, m, y, k] => cmyk(c, m, y, k),
-            _ => self.state.color,
-        };
+        self.state.color = device_color(&v).unwrap_or(self.state.color);
+    }
+
+    fn segment(&mut self, to: (f32, f32)) {
+        let (x, y) = self.path.current;
+        if self.path.segments.len() < MAX_RULES {
+            self.path.segments.push([x, y, to.0, to.1]);
+        }
+        self.path.current = to;
+    }
+
+    /// `re`: its edges, and the box itself when it stays upright.
+    fn rect(&mut self, [x, y, w, h]: [f32; 4]) {
+        let m = self.state.ctm;
+        let corners = [(x, y), (x + w, y), (x + w, y + h), (x, y + h)].map(|p| apply(m, p));
+        let [a, b, c, d] = corners;
+        self.path.start = a;
+        self.path.current = a;
+        for p in [b, c, d, a] {
+            self.segment(p);
+        }
+        let upright =
+            (m[1].abs() < 1e-3 && m[2].abs() < 1e-3) || (m[0].abs() < 1e-3 && m[3].abs() < 1e-3);
+        if upright && self.path.boxes.len() < MAX_RULES {
+            self.path
+                .boxes
+                .push([a.0.min(c.0), a.1.min(c.1), a.0.max(c.0), a.1.max(c.1)]);
+        }
+    }
+
+    /// Paint the path: upright stroked segments become rules; filled boxes
+    /// become rules when thin, shading otherwise, with their edges as rules
+    /// of no width, which bound cells drawn by shading alone.
+    fn paint(&mut self, stroke: bool, fill: bool) {
+        let path = std::mem::take(&mut self.path);
+        let out = &mut self.out;
+        let full = |out: &PageText| out.rules.len() >= MAX_RULES;
+        if stroke {
+            let [a, b, c, d, ..] = self.state.ctm;
+            let width = self.state.line_width.max(0.1) * (a * d - b * c).abs().sqrt();
+            for [x0, y0, x1, y1] in path.segments.iter().copied() {
+                if full(out) {
+                    break;
+                }
+                if let Some(rule) = upright(x0, y0, x1, y1, width, self.state.stroke) {
+                    out.rules.push(rule);
+                }
+            }
+        }
+        if fill && !(self.state.color == [255, 255, 255]) {
+            let color = self.state.color;
+            for [x0, y0, x1, y1] in path.boxes {
+                if full(out) {
+                    break;
+                }
+                let (w, h) = (x1 - x0, y1 - y0);
+                if w.min(h) <= THIN {
+                    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+                    let rule = if w >= h {
+                        upright(x0, cy, x1, cy, h.max(0.1), color)
+                    } else {
+                        upright(cx, y0, cx, y1, w.max(0.1), color)
+                    };
+                    out.rules.extend(rule);
+                } else if w * h < 0.5 * out.width * out.height {
+                    out.fills.push(Fill {
+                        x0,
+                        y0,
+                        x1,
+                        y1,
+                        color,
+                    });
+                    for (sx0, sy0, sx1, sy1) in [
+                        (x0, y0, x1, y0),
+                        (x0, y1, x1, y1),
+                        (x0, y0, x0, y1),
+                        (x1, y0, x1, y1),
+                    ] {
+                        out.rules.extend(upright(sx0, sy0, sx1, sy1, 0.0, color));
+                    }
+                }
+            }
+        }
     }
 
     fn next_line(&mut self, tx: f32, ty: f32) {
@@ -481,4 +667,34 @@ fn first_name(array: &Array) -> String {
         .next()
         .map(|n| n.as_str().to_owned())
         .unwrap_or_default()
+}
+
+/// A colour from device components, told by their count.
+fn device_color(v: &[f32]) -> Option<[u8; 3]> {
+    match *v {
+        [g] => Some([gray(g); 3]),
+        [r, g, b] => Some([gray(r), gray(g), gray(b)]),
+        [c, m, y, k] => Some(cmyk(c, m, y, k)),
+        _ => None,
+    }
+}
+
+/// The segment as a rule, when it is horizontal or vertical and not a dot.
+fn upright(x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: [u8; 3]) -> Option<Rule> {
+    let (dx, dy) = ((x1 - x0).abs(), (y1 - y0).abs());
+    let rule = |horizontal, at, a: f32, b: f32| Rule {
+        horizontal,
+        at,
+        from: a.min(b),
+        to: a.max(b),
+        width,
+        color,
+    };
+    if dy < 0.5 && dx >= 1.0 {
+        Some(rule(true, (y0 + y1) / 2.0, x0, x1))
+    } else if dx < 0.5 && dy >= 1.0 {
+        Some(rule(false, (x0 + x1) / 2.0, y0, y1))
+    } else {
+        None
+    }
 }

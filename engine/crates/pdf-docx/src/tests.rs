@@ -97,6 +97,67 @@ fn converts_an_article() {
 }
 
 #[test]
+fn converts_drawn_tables() {
+    let c = convert(fixture("tables.pdf")).unwrap();
+    let doc = part(&c, "word/document.xml");
+    let tables: Vec<&str> = doc.split("<w:tbl>").skip(1).collect();
+    // Merged cells; the nested table, read into its outer cell; and the
+    // inventory, one table over three pages.
+    assert_eq!(tables.len(), 3);
+    let (merged, nested, inventory) = (tables[0], tables[1], tables[2]);
+    assert!(merged.contains(r#"<w:gridSpan w:val="2"/>"#));
+    assert!(merged.contains(r#"<w:vMerge w:val="restart"/>"#));
+    assert!(merged.contains(r#"<w:shd w:val="clear" w:color="auto" w:fill="4472C4"/>"#));
+    assert!(merged.contains(r#"<w:top w:val="single" w:sz="4" w:space="0" w:color="000000"/>"#));
+    assert_eq!(nested.matches("<w:gridCol ").count(), 2);
+    assert!(nested.contains("Inner A") && nested.contains("After the nested table"));
+    // Its header row once, repeated by Word on each page, and 90 rows.
+    assert_eq!(inventory.matches("<w:tr>").count(), 91);
+    assert_eq!(inventory.matches("<w:tblHeader/>").count(), 1);
+    assert_eq!(inventory.matches(">Item<").count(), 1);
+    assert!(inventory.contains(">Item 90<") && inventory.contains(">630 units<"));
+    let ps = paragraphs(&doc);
+    let headings: Vec<&str> = ps
+        .iter()
+        .filter(|p| p.0.starts_with("Heading"))
+        .map(|p| p.1.as_str())
+        .collect();
+    assert_eq!(headings, ["Merged cells", "Nested table", "Inventory"]);
+    assert!(ps.iter().any(|p| p.1 == "End of the inventory."));
+}
+
+#[test]
+fn converts_lists_and_contents() {
+    let c = convert(fixture("lists.pdf")).unwrap();
+    let doc = part(&c, "word/document.xml");
+    let numbering = part(&c, "word/numbering.xml");
+    // Contents entries: a right tab with a dot leader to the page number.
+    assert_eq!(
+        doc.matches(r#"<w:tab w:val="right" w:leader="dot""#)
+            .count(),
+        8
+    );
+    assert!(doc.contains(
+        r#"Chapter 1: synthetic heading</w:t><w:tab/><w:t xml:space="preserve">3</w:t>"#
+    ));
+    // Numbers, letters and bullets are Word's, not text.
+    assert!(numbering.contains(r#"<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>"#));
+    assert!(numbering.contains(r#"<w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%2)"/>"#));
+    assert!(numbering.contains(r#"<w:numFmt w:val="bullet"/><w:lvlText w:val="•"/>"#));
+    let items = doc.matches("<w:numPr>").count();
+    assert!(items >= 40, "{items}");
+    assert_eq!(
+        doc.matches(r#"<w:ilvl w:val="1"/>"#).count() * 8,
+        items * 3,
+        "{items}"
+    );
+    let ps = paragraphs(&doc);
+    assert!(ps
+        .iter()
+        .all(|p| !p.1.starts_with("1.") && !p.1.contains('\u{F0B7}')));
+}
+
+#[test]
 fn reads_every_fixture() {
     for name in [
         "text-2p.pdf",

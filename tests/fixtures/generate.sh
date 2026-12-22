@@ -458,3 +458,12 @@ open(sys.argv[1], "w").write(f'''<?xml version="1.0" encoding="UTF-8"?>
 PY
 soffice --headless --convert-to pdf --outdir "$tmp" "$tmp/article.fodt" >/dev/null
 cp "$tmp/article.pdf" article.pdf
+
+# 15. lists.pdf and tables.pdf: lists.docx and tables.docx as LibreOffice
+#     prints them, for PDF → Word: numbered, lettered and bulleted lists
+#     with hanging indents and a contents page with dot leaders; drawn
+#     tables with shading, merged cells, a nested table and a table that
+#     runs over three pages, repeating its header row.
+soffice --headless --convert-to pdf --outdir "$tmp" lists.docx tables.docx >/dev/null
+cp "$tmp/lists.pdf" lists.pdf
+cp "$tmp/tables.pdf" tables.pdf

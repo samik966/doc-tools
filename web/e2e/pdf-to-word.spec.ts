@@ -21,12 +21,31 @@ test('converts a PDF to a Word document', async ({ page }) => {
     '_rels/.rels',
     'word/document.xml',
     'word/styles.xml',
+    'word/numbering.xml',
+    'word/settings.xml',
     'word/_rels/document.xml.rels',
   ]);
   const document = parts.get('word/document.xml') ?? '';
   expect(document).toContain('<w:pStyle w:val="Heading1"/>');
   expect(document).toContain('Converting a Document');
   expect(document).toContain('<w:pageBreakBefore/>');
+});
+
+test('converts drawn tables to Word tables', async ({ page }) => {
+  await page.goto('./#/pdf-to-word');
+  await opened(page, 'PDF to Word');
+  await page.locator('input[type=file]').setInputFiles(fixture('tables.pdf'));
+  await page.getByRole('button', { name: 'Convert to Word' }).click();
+
+  const result = page.getByRole('region', { name: 'Result' });
+  await expect(result).toContainText('tables.docx');
+  const download = page.waitForEvent('download');
+  await result.getByRole('button', { name: 'Download' }).click();
+  const document =
+    unzip(await readFile(await (await download).path())).get('word/document.xml') ?? '';
+  expect(document.split('<w:tbl>')).toHaveLength(4);
+  expect(document).toContain('<w:tblHeader/>');
+  expect(document).toContain('<w:gridSpan w:val="2"/>');
 });
 
 test('explains a PDF that needs a password', async ({ page }) => {
