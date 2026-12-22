@@ -3,12 +3,6 @@
 use crate::xml::{Element, Ns};
 use typeset::model::NumberFormat;
 
-impl Default for NoteNumbering {
-    fn default() -> Self {
-        NoteNumbering::new(false)
-    }
-}
-
 /// How a kind of note is numbered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NoteNumbering {
@@ -17,6 +11,12 @@ pub struct NoteNumbering {
     start: u32,
     /// Numbering starts again in each section.
     pub each_section: bool,
+}
+
+impl Default for NoteNumbering {
+    fn default() -> Self {
+        NoteNumbering::new(false)
+    }
 }
 
 impl NoteNumbering {
@@ -64,7 +64,11 @@ impl NoteNumbering {
             None => {
                 let i = n.max(1) as usize - 1;
                 let symbol = "*\u{2020}\u{2021}\u{A7}".chars().nth(i % 4).unwrap_or('*');
-                std::iter::repeat_n(symbol, (i / 4 + 1).min(10)).collect()
+                let mut mark = String::new();
+                for _ in 0..(i / 4 + 1).min(10) {
+                    mark.push(symbol);
+                }
+                mark
             }
         }
     }

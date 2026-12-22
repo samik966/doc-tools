@@ -7,7 +7,7 @@ use crate::notes::NoteNumbering;
 use crate::numbering::{Numbering, Suffix};
 use crate::styles::{twips, ParaProps, RunProps, Styles, TabKind};
 use crate::table::{self, CellStyle};
-use crate::xml::{Element, Ns};
+use crate::xml::{Element, Node, Ns};
 use crate::Report;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -190,6 +190,10 @@ pub struct Walker<'a> {
     note_count: [u32; 2],
     /// The mark of the note being read.
     note_mark: Option<String>,
+    /// Where the last footnote and endnote were found in their parts.
+    next_note: [usize; 2],
+    /// Reading a header, footer or note: notes referred to there aren't read.
+    in_part: bool,
 }
 
 impl<'a> Walker<'a> {
@@ -227,6 +231,8 @@ impl<'a> Walker<'a> {
             endnotes: Vec::new(),
             note_count: [0; 2],
             note_mark: None,
+            next_note: [0; 2],
+            in_part: false,
             cell: Default::default(),
             depth: 0,
         }
@@ -336,50 +342,69 @@ impl<'a> Walker<'a> {
             std::mem::take(&mut self.next_hyperlink),
             std::mem::take(&mut self.wrapped),
             std::mem::take(&mut self.cell),
+            std::mem::replace(&mut self.in_part, true),
         );
         self.blocks_of(root);
         let blocks = std::mem::replace(&mut self.blocks, outer.0);
         (self.anchors, self.fields, self.link) = (outer.1, outer.2, outer.3);
         (self.rels, self.next_hyperlink) = (outer.4, outer.5);
-        (self.wrapped, self.cell) = (outer.6, outer.7);
+        (self.wrapped, self.cell, self.in_part) = (outer.6, outer.7, outer.8);
         blocks
     }
 
-    /// A footnote or endnote reference in a run with `style`: the note is
-    /// read here, numbered in order. A footnote's mark refers to it; an
-    /// endnote's links to it at the end of the document.
-    fn note(&mut self, e: &Element, style: &RunStyle, out: &mut Vec<Inline>) {
+    /// A footnote or endnote reference `e` in run `r` with `style`: the
+    /// note is read here, numbered in order. A footnote's mark refers to it;
+    /// an endnote's links to it at the end of the document. Notes referred
+    /// to from headers, footers or other notes are left out and reported.
+    fn note(&mut self, r: &Element, e: &Element, style: &RunStyle, out: &mut Vec<Inline>) {
         let endnote = e.name == "endnoteReference";
         let parts = self.parts;
         let ([foot, end], [foot_numbering, end_numbering]) = (&parts.notes, parts.note_numbering);
         let [foot_count, end_count] = &mut self.note_count;
-        let (part, numbering, count, tag) = if endnote {
-            (end, end_numbering, end_count, "endnote")
+        let [foot_next, end_next] = &mut self.next_note;
+        let (part, numbering, count, next, tag) = if endnote {
+            (end, end_numbering, end_count, end_next, "endnote")
         } else {
-            (foot, foot_numbering, foot_count, "footnote")
+            (foot, foot_numbering, foot_count, foot_next, "footnote")
         };
-        let found = part.as_ref().and_then(|(root, rels)| {
-            let id = e.attr(Ns::W, "id")?;
-            let note = root
-                .children_named(Ns::W, tag)
-                .find(|n| n.attr(Ns::W, "id") == Some(id))?;
-            Some((note, rels))
-        });
+        // Searched from after the last found: notes are stored in order.
+        let found =
+            part.as_ref()
+                .filter(|_| !self.in_part)
+                .and_then(|(root, rels)| {
+                    let id = e.attr(Ns::W, "id")?;
+                    let n = root.children.len();
+                    let start = *next;
+                    let note = (0..n).map(|k| (start + k) % n).find_map(|i| {
+                        match root.children.get(i) {
+                            Some(Node::Element(c))
+                                if c.is(Ns::W, tag) && c.attr(Ns::W, "id") == Some(id) =>
+                            {
+                                *next = i + 1;
+                                Some(c)
+                            }
+                            _ => None,
+                        }
+                    })?;
+                    Some((note, rels))
+                });
         let Some((note, rels)) = found else {
             self.report.footnotes += 1;
             return;
         };
-        // A custom mark is the run text that follows.
+        // A custom mark is the run text after the reference, already in the text.
         let custom = e
             .attr(Ns::W, "customMarkFollows")
             .is_some_and(|v| matches!(v, "1" | "true" | "on"));
-        let mark = if custom {
-            String::new()
+        let (mark, shown) = if custom {
+            let after = r.children_named(Ns::W, "t").map(Element::text).collect();
+            (String::new(), after)
         } else {
             *count += 1;
-            numbering.mark(*count)
+            let mark = numbering.mark(*count);
+            (mark.clone(), mark)
         };
-        let outer = self.note_mark.replace(mark.clone());
+        let outer = self.note_mark.replace(shown);
         let mut blocks = self.part_blocks(note, rels);
         self.note_mark = outer;
         if !endnote {
@@ -388,13 +413,15 @@ impl<'a> Walker<'a> {
             return;
         }
         let anchor = format!("_Endnote{}", self.endnotes.len());
+        let mut style = style.clone();
+        // The mark links to the note's first paragraph; one starting with a
+        // table has nowhere to link to.
         if let Some(Block::Paragraph(first)) = blocks.first_mut() {
             first.anchors.push(anchor.clone());
-            if !mark.is_empty() {
-                let mut style = style.clone();
-                style.link = Some(self.link_index(Link::Anchor(anchor)));
-                out.push(Inline::Text(mark, style));
-            }
+            style.link = Some(self.link_index(Link::Anchor(anchor)));
+        }
+        if !mark.is_empty() {
+            out.push(Inline::Text(mark, style));
         }
         self.endnotes.extend(blocks);
     }
@@ -672,7 +699,7 @@ impl<'a> Walker<'a> {
             }
             match e.name.as_str() {
                 _ if hidden => {}
-                "footnoteReference" | "endnoteReference" => self.note(e, &style, out),
+                "footnoteReference" | "endnoteReference" => self.note(r, e, &style, out),
                 "footnoteRef" | "endnoteRef" => {
                     if let Some(mark) = self.note_mark.clone() {
                         out.push(Inline::Text(mark, style.clone()));

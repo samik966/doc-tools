@@ -8,7 +8,7 @@
   "image": 45000,
   "documentFont": 110000,
   "wasm": {
-    "docx": 172000,
+    "docx": 173000,
     "pdf": 168000,
     "render": 1330000
   }

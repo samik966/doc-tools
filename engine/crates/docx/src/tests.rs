@@ -1089,12 +1089,18 @@ fn reads_footnotes_and_endnotes_where_they_are_referred_to() {
         r#"<w:footnotes {{W}}><w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>{}{}</w:footnotes>"#,
         note("footnote", "1", "A note."),
         note("footnote", "2", "Custom.")
+    )
+    // A note referring to itself is read once.
+    .replace(
+        "</w:footnotes>",
+        r#"<w:footnote w:id="3"><w:p><w:r><w:t>Self</w:t></w:r><w:r><w:footnoteReference w:id="3"/></w:r></w:p></w:footnote></w:footnotes>"#,
     );
     let endnotes = format!(
-        "<w:endnotes {{W}}>{}</w:endnotes>",
+        // The second starts with a table.
+        r#"<w:endnotes {{W}}>{}<w:endnote w:id="2"><w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:endnote></w:endnotes>"#,
         note("endnote", "1", "The end.")
     );
-    let body = r#"<w:p><w:r><w:t>Body</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:endnoteReference w:id="1"/></w:r><w:r><w:footnoteReference w:customMarkFollows="1" w:id="2"/><w:t>*</w:t></w:r><w:r><w:footnoteReference w:id="9"/></w:r></w:p>"#;
+    let body = r#"<w:p><w:r><w:t>Body</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:endnoteReference w:id="1"/></w:r><w:r><w:footnoteReference w:customMarkFollows="1" w:id="2"/><w:t>*</w:t></w:r><w:r><w:footnoteReference w:id="9"/></w:r><w:r><w:footnoteReference w:id="3"/></w:r><w:r><w:endnoteReference w:id="2"/></w:r></w:p><w:sectPr><w:footnotePr><w:numFmt w:val="upperLetter"/></w:footnotePr></w:sectPr>"#;
     let file = package(
         body,
         "",
@@ -1106,10 +1112,14 @@ fn reads_footnotes_and_endnotes_where_they_are_referred_to() {
         ],
     );
     let (doc, report) = read(&file).unwrap();
-    assert_eq!(report.footnotes, 1, "the one without a note");
+    assert_eq!(
+        report.footnotes, 2,
+        "the one without a note, the one in a note"
+    );
     let ps = paragraphs(&doc);
-    assert_eq!(text(ps[0]), "Bodyai*");
-    assert!(matches!(ps[0].inlines[1], Inline::Note(0, ref m, _) if m == "a"));
+    // The section's own numbering wins over the settings'.
+    assert_eq!(text(ps[0]), "BodyAi*Bii");
+    assert!(matches!(ps[0].inlines[1], Inline::Note(0, ref m, _) if m == "A"));
     assert!(matches!(ps[0].inlines[3], Inline::Note(1, ref m, _) if m.is_empty()));
     let Inline::Text(_, ref style) = ps[0].inlines[2] else {
         panic!("the endnote's mark");
@@ -1122,14 +1132,16 @@ fn reads_footnotes_and_endnotes_where_they_are_referred_to() {
         Block::Paragraph(p) => text(p),
         Block::Table(_) => String::new(),
     };
-    assert_eq!(doc.footnotes.len(), 2);
-    assert_eq!(note_text(&doc.footnotes[0]), "a A note.");
-    assert_eq!(note_text(&doc.footnotes[1]), " Custom.");
+    assert_eq!(doc.footnotes.len(), 3);
+    assert_eq!(note_text(&doc.footnotes[0]), "A A note.");
+    assert_eq!(note_text(&doc.footnotes[1]), "* Custom.", "the custom mark");
+    assert_eq!(note_text(&doc.footnotes[2]), "Self");
     assert_eq!(note_text(&doc.endnotes), "i The end.");
     let Block::Paragraph(end) = &doc.endnotes[0] else {
         panic!("a paragraph");
     };
     assert_eq!(end.anchors, ["_Endnote0"]);
+    assert!(matches!(doc.endnotes[1], Block::Table(_)), "its mark kept");
 }
 
 /// The tables of the first section.

@@ -220,7 +220,9 @@ pub fn read(data: &[u8]) -> Result<(Document, Report), Error> {
         .zip([(false, "footnotePr"), (true, "endnotePr")])
     {
         let defaults = notes::NoteNumbering::new(endnote);
-        *numbering = match settings.as_ref().and_then(|s| s.child(Ns::W, pr)) {
+        // The last section's own settings, else the document's.
+        let last = body.child(Ns::W, "sectPr").and_then(|s| s.child(Ns::W, pr));
+        *numbering = match last.or(settings.as_ref().and_then(|s| s.child(Ns::W, pr))) {
             Some(pr) => defaults.parse(pr),
             None => defaults,
         };
