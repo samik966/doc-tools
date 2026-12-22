@@ -48,6 +48,34 @@ test('converts drawn tables to Word tables', async ({ page }) => {
   expect(document).toContain('<w:gridSpan w:val="2"/>');
 });
 
+test('carries links, headers and footers', async ({ page }) => {
+  await page.goto('./#/pdf-to-word');
+  await opened(page, 'PDF to Word');
+  await page.locator('input[type=file]').setInputFiles(fixture('headers.pdf'));
+  await page.getByRole('button', { name: 'Convert to Word' }).click();
+  const result = page.getByRole('region', { name: 'Result' });
+  await expect(result).toContainText('headers.docx');
+  const download = page.waitForEvent('download');
+  await result.getByRole('button', { name: 'Download' }).click();
+  const parts = unzip(await readFile(await (await download).path()));
+  expect(parts.get('word/footer1.xml')).toContain('w:instr=" NUMPAGES "');
+  expect(parts.get('word/_rels/document.xml.rels')).toContain('Target="https://example.com/"');
+});
+
+test('carries pictures', async ({ page }) => {
+  await page.goto('./#/pdf-to-word');
+  await opened(page, 'PDF to Word');
+  await page.locator('input[type=file]').setInputFiles(fixture('pictures.pdf'));
+  await page.getByRole('button', { name: 'Convert to Word' }).click();
+  const result = page.getByRole('region', { name: 'Result' });
+  await expect(result).toContainText('pictures.docx');
+  const download = page.waitForEvent('download');
+  await result.getByRole('button', { name: 'Download' }).click();
+  const parts = unzip(await readFile(await (await download).path()));
+  expect([...parts.keys()].filter((n) => n.startsWith('word/media/'))).toHaveLength(4);
+  expect(parts.get('word/document.xml')?.split('<w:drawing>')).toHaveLength(6);
+});
+
 test('explains a PDF that needs a password', async ({ page }) => {
   await page.goto('./#/pdf-to-word');
   await opened(page, 'PDF to Word');

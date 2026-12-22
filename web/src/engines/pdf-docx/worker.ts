@@ -1,7 +1,8 @@
 /// <reference lib="webworker" />
 /**
  * PDF to Word engine worker (ADR 0010): the engine returns the document's
- * parts, which are deflated by the browser's own compressor and zipped here.
+ * parts, which are deflated by the browser's own compressor (but for JPEG
+ * pictures) and zipped here.
  */
 import { exposeWorker } from '@/platform/worker-rpc';
 import { zipDeflated } from '@/platform/zip';
@@ -13,12 +14,14 @@ const load = () => (ready ??= init());
 /** What the conversion couldn't carry over. */
 export interface ConvertReport {
   pages: number;
-  /** Pages that are a picture without text: scans, which need OCR. */
+  /** Pages that are a picture without text: scans, kept as pictures. */
   scanned: number;
   /** Characters whose font doesn't say what they are. */
   unknown: number;
   /** Characters not upright on the page, left out. */
   turned: number;
+  /** Pictures left out: in a format the engine doesn't read, or turned. */
+  pictures: number;
 }
 
 export interface ConvertResult {
@@ -28,7 +31,7 @@ export interface ConvertResult {
 
 /** Reads `Document.report()`'s tab-separated lines. */
 function parseReport(text: string): ConvertReport {
-  const report: ConvertReport = { pages: 0, scanned: 0, unknown: 0, turned: 0 };
+  const report: ConvertReport = { pages: 0, scanned: 0, unknown: 0, turned: 0, pictures: 0 };
   for (const line of text.split('\n')) {
     const [key = '', value = ''] = line.split('\t');
     if (key in report) report[key as keyof ConvertReport] = Number(value);
@@ -42,7 +45,12 @@ const api = {
     const document = new wasm.Document(new Uint8Array(file));
     try {
       const parts = document.names().split('\n');
-      const entries = parts.map((name, i) => ({ name, data: document.take(i) }));
+      // JPEG pictures are compressed already: stored as they are.
+      const entries = parts.map((name, i) => ({
+        name,
+        data: document.take(i),
+        store: name.endsWith('.jpeg'),
+      }));
       const report = parseReport(document.report());
       return { data: await zipDeflated(entries), report };
     } finally {

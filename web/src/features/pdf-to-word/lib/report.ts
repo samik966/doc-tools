@@ -11,13 +11,18 @@ export function describeDifferences(report: ConvertReport): string[] {
   if (report.scanned) {
     notes.push(
       report.scanned === report.pages
-        ? 'This PDF is scanned: its pages are pictures without text, so the document is empty.'
-        : `${count(report.scanned, 'page is', 'pages are')} scanned, pictures without text, and left out.`,
+        ? 'This PDF is scanned: its pages come across as pictures, with no text to edit.'
+        : `${count(report.scanned, 'page is', 'pages are')} scanned and kept as ${report.scanned === 1 ? 'a picture' : 'pictures'}, with no text to edit.`,
     );
   }
   if (report.turned) {
     notes.push(
       `${count(report.turned, 'character is', 'characters are')} set at an angle and left out.`,
+    );
+  }
+  if (report.pictures) {
+    notes.push(
+      `${count(report.pictures, 'picture is', 'pictures are')} in a format this tool can't read, or turned, and left out.`,
     );
   }
   if (report.unknown) {
