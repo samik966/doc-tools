@@ -7,19 +7,30 @@ import { FilePicker } from '@/components/FilePicker';
 import { ResultCard } from '@/components/ResultCard';
 import { Status } from '@/components/Status';
 import { ToolLayout } from '@/components/ToolLayout';
-import { type CompressResult, compress, type PictureLevel, pageCount } from '@/engines/pdf/client';
+import {
+  type CompressResult,
+  compress,
+  type PictureOptions,
+  pageCount,
+} from '@/engines/pdf/client';
 import { useJob } from '@/hooks/useJob';
 import { useSingleFile } from '@/hooks/useSingleFile';
 import { isPdf, stripExtension } from '@/platform/files';
 import { describeSaving } from './lib/saving';
 
-type Pictures = 'keep' | PictureLevel;
+type Pictures = 'keep' | 'good' | 'smallest';
 
 const PICTURES = [
   { value: 'keep', label: 'Keep exactly' },
   { value: 'good', label: 'Good quality' },
   { value: 'smallest', label: 'Smallest file' },
 ] as const satisfies readonly { value: Pictures; label: string }[];
+
+/** Resolution kept and JPEG quality for each level (ADR 0012). */
+const LEVELS: Record<Exclude<Pictures, 'keep'>, PictureOptions> = {
+  good: { ppi: 150, quality: 0.8 },
+  smallest: { ppi: 96, quality: 0.6 },
+};
 
 const EXPLAINED: Record<Pictures, string> = {
   keep: "Removes unused data and packs the file's structure more tightly. Images, fonts and text are kept exactly as they are.",
@@ -37,7 +48,7 @@ export default function CompressPdf() {
 
   const run = () => {
     if (!file || !ready) return;
-    const level = pictures === 'keep' ? undefined : pictures;
+    const level = pictures === 'keep' ? undefined : LEVELS[pictures];
     job.run(async (progress) => compress(await file.arrayBuffer(), level, progress));
   };
 

@@ -12,7 +12,7 @@ import type {
   PageLayout,
   PageNumberOptions,
   PdfWorkerApi,
-  PictureLevel,
+  PictureOptions,
   ProtectOptions,
   SplitResult,
   WatermarkOptions,
@@ -24,7 +24,7 @@ export type {
   OrganizedPage,
   PageLayout,
   PageNumberOptions,
-  PictureLevel,
+  PictureOptions,
   ProtectOptions,
   SplitResult,
   WatermarkOptions,
@@ -114,7 +114,7 @@ export function watermark(file: ArrayBuffer, options: WatermarkOptions): Promise
  */
 export function compress(
   file: ArrayBuffer,
-  pictures?: PictureLevel,
+  pictures?: PictureOptions,
   onProgress?: Progress,
 ): Promise<CompressResult> {
   return client.call('compress', [file, pictures], [file], onProgress);
