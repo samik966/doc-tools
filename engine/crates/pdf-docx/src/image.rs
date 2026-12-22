@@ -30,36 +30,77 @@ impl Media {
 /// left out.
 const MAX_MEDIA: usize = 192 << 20;
 
+/// Bytes of image and mask data a conversion decodes at most: decoding
+/// takes time and memory whether or not the picture is then shown.
+const MAX_DECODED: usize = 512 << 20;
+
+/// A mask's values at its own size: width, height, one byte a pixel.
+type MaskValues = (usize, usize, Vec<u8>);
+
 /// Pictures met so far, shared by every page, by object: a picture drawn
-/// on many pages is read once.
+/// on many pages is read once, and only when the document keeps it.
 #[derive(Default)]
-pub struct Images {
-    /// Each picture read, or `None` where it can't be shown.
-    pub list: Vec<Option<Media>>,
+pub struct Images<'a> {
+    streams: Vec<Stream<'a>>,
     keys: HashMap<ObjectIdentifier, usize>,
+    /// Each picture read, `None` where it can't be shown or isn't read.
+    pub list: Vec<Option<Media>>,
+    tried: Vec<bool>,
+    /// Masks read, by object and whether a stencil: shared by pictures.
+    masks: HashMap<(ObjectIdentifier, bool), Option<MaskValues>>,
+    /// Bytes of pictures and masks kept, and of data decoded.
     spent: usize,
+    decoded: usize,
     /// Pictures left out: in a form Word can't show, or past the budget.
     pub left_out: usize,
 }
 
-impl Images {
-    /// The picture's index, when it can be shown.
-    pub fn index(&mut self, stream: &Stream) -> Option<usize> {
-        let key = stream.obj_id();
-        let at = match self.keys.get(&key) {
-            Some(&at) => at,
-            None => {
-                let media = read(stream, MAX_MEDIA.saturating_sub(self.spent));
-                match &media {
-                    Some(m) => self.spent += m.data.len(),
-                    None => self.left_out += 1,
-                }
-                self.list.push(media);
-                self.keys.insert(key, self.list.len() - 1);
-                self.list.len() - 1
+impl<'a> Images<'a> {
+    /// The picture's index, without reading it yet.
+    pub fn index(&mut self, stream: &Stream<'a>) -> usize {
+        *self.keys.entry(stream.obj_id()).or_insert_with(|| {
+            self.streams.push(stream.clone());
+            self.list.push(None);
+            self.tried.push(false);
+            self.streams.len() - 1
+        })
+    }
+
+    /// Read picture `at`, once; whether it can be shown.
+    pub fn read(&mut self, at: usize) -> bool {
+        if self.tried.get(at) == Some(&false) {
+            if let Some(t) = self.tried.get_mut(at) {
+                *t = true;
             }
-        };
-        self.list.get(at)?.as_ref().map(|_| at)
+            let media = self.streams.get(at).cloned().and_then(|s| self.picture(&s));
+            match &media {
+                Some(m) => self.spent += m.data.len(),
+                None => self.left_out += 1,
+            }
+            if let Some(slot) = self.list.get_mut(at) {
+                *slot = media;
+            }
+        }
+        self.list.get(at).is_some_and(Option::is_some)
+    }
+
+    /// Bytes pictures may still take.
+    fn room(&self) -> usize {
+        MAX_MEDIA.saturating_sub(self.spent)
+    }
+
+    /// The stream's data, decoded, while the decoding budget lasts.
+    /// Encoded data far larger than the `expected` samples is refused
+    /// before decoding: no filter grows data much, so it would inflate
+    /// into far more than the picture needs.
+    fn decode(&mut self, stream: &Stream, expected: usize) -> Option<Vec<u8>> {
+        let raw = stream.raw_data().len();
+        if self.decoded >= MAX_DECODED || raw > expected.saturating_mul(4).saturating_add(4096) {
+            return None;
+        }
+        let data = stream.decoded_data().ok()?.into_owned();
+        self.decoded += data.len();
+        (self.decoded <= MAX_DECODED).then_some(data)
     }
 }
 
@@ -144,142 +185,228 @@ fn array_space(a: &Array, depth: u8) -> Option<Space> {
 }
 
 fn cmyk([c, m, y, k]: [u8; 4]) -> [u8; 3] {
-    let k = 255 - u32::from(k);
-    let f = |v: u8| ((255 - u32::from(v)) * k / 255) as u8;
-    [f(c), f(m), f(y)]
+    let f = |v: u8| f32::from(v) / 255.0;
+    crate::text::cmyk(f(c), f(m), f(y), f(k))
 }
 
-/// The picture of `stream`, if it can be shown in at most `room` bytes.
-fn read(stream: &Stream, room: usize) -> Option<Media> {
-    let dict = stream.dict();
-    if dict.get::<bool>(b"ImageMask") == Some(true) {
-        return None;
-    }
-    let dim = |key: &[u8]| {
-        let v = dict.get::<f32>(key)?;
-        (1.0..=65_535.0).contains(&v).then_some(v as u32)
-    };
-    let (width, height) = (dim(b"Width")?, dim(b"Height")?);
-    let filters: Vec<String> = match dict.get::<Object>(b"Filter") {
-        Some(Object::Name(n)) => vec![n.as_str().to_owned()],
-        Some(Object::Array(a)) => a.iter::<Name>().map(|n| n.as_str().to_owned()).collect(),
-        _ => Vec::new(),
-    };
-    let filters: Vec<&str> = filters
-        .iter()
-        .map(String::as_str)
-        .filter(|f| *f != "Crypt")
-        .collect();
-    if matches!(filters.as_slice(), ["DCTDecode" | "DCT"]) {
-        let data = stream.raw_data().into_owned();
-        if data.len() > room || data.get(..2) != Some(&[0xFF, 0xD8]) {
+/// What hides parts of a picture (8.9.6, 11.6.5.3).
+enum Alpha<'s> {
+    /// A soft mask, or a stencil mask (`/Mask` stream), whose 1 hides.
+    Mask(Stream<'s>, bool),
+    /// Colour key masking: the ranges of raw samples that hide a pixel.
+    Key(Vec<u32>),
+}
+
+impl Images<'_> {
+    /// The picture of `stream`, if it fits in the room left.
+    fn picture(&mut self, stream: &Stream) -> Option<Media> {
+        let dict = stream.dict();
+        if dict.get::<bool>(b"ImageMask") == Some(true) {
             return None;
         }
-        return Some(Media {
-            data,
-            jpeg: true,
+        let dim = |key: &[u8]| {
+            let v = dict.get::<f32>(key)?;
+            (1.0..=65_535.0).contains(&v).then_some(v as u32)
+        };
+        let (width, height) = (dim(b"Width")?, dim(b"Height")?);
+        let filters: Vec<String> = match dict.get::<Object>(b"Filter") {
+            Some(Object::Name(n)) => vec![n.as_str().to_owned()],
+            Some(Object::Array(a)) => a.iter::<Name>().map(|n| n.as_str().to_owned()).collect(),
+            _ => Vec::new(),
+        };
+        let filters: Vec<&str> = filters
+            .iter()
+            .map(String::as_str)
+            .filter(|f| *f != "Crypt")
+            .collect();
+        let space = dict.get::<Object>(b"ColorSpace").and_then(|o| space(o, 0));
+        let bits = dict.get::<f32>(b"BitsPerComponent").unwrap_or(8.0) as u32;
+        if matches!(filters.as_slice(), ["DCTDecode" | "DCT"]) {
+            // Copied as it is: a soft mask is lost, and an inverting
+            // `Decode` can't be applied but to CMYK, whose JPEGs are often
+            // stored inverted.
+            let n = space.as_ref().map_or(3, Space::components);
+            if space != Some(Space::Cmyk) && inverted(dict, n, 1.0) {
+                return None;
+            }
+            let data = stream.raw_data().into_owned();
+            if data.len() > self.room() || data.get(..2) != Some(&[0xFF, 0xD8]) {
+                return None;
+            }
+            return Some(Media {
+                data,
+                jpeg: true,
+                width,
+                height,
+            });
+        }
+        let space = space?;
+        let indexed = matches!(space, Space::Indexed(_));
+        if !matches!(bits, 1 | 2 | 4 | 8 | 16) || (indexed && bits == 16) {
+            return None;
+        }
+        let (w, h) = (width as usize, height as usize);
+        let alpha = match (dict.get::<Stream>(b"SMask"), dict.get::<Object>(b"Mask")) {
+            (Some(m), _) => Some(Alpha::Mask(m, false)),
+            (None, Some(Object::Stream(m))) => Some(Alpha::Mask(m, true)),
+            (None, Some(Object::Array(a))) => Some(Alpha::Key(
+                a.iter::<f32>().map(|v| v.max(0.0) as u32).collect(),
+            )),
+            _ => None,
+        };
+        // PNG: gray at any depth, RGB at 8 or 16, palettes up to 8; anything
+        // else, or with alpha, as 8-bit samples.
+        let direct = alpha.is_none()
+            && match space {
+                Space::Gray | Space::Indexed(_) => true,
+                Space::Rgb => bits >= 8,
+                Space::Cmyk => false,
+            };
+        let channels = match (&space, direct) {
+            (Space::Indexed(_), true) => 1,
+            (s, true) => s.components(),
+            (Space::Gray, false) => 1,
+            _ => 3,
+        } + usize::from(alpha.is_some());
+        let depth = if direct { bits as usize } else { 8 };
+        let row = (w * channels * depth).div_ceil(8);
+        let n = space.components();
+        let packed = (w * n * bits as usize).div_ceil(8);
+        // The samples and the PNG both fit.
+        let room = self.room();
+        if (row + 1).checked_mul(h)? > room || packed.checked_mul(h)? > room {
+            return None;
+        }
+        let mut data = self.decode(stream, packed * h)?;
+        data.resize(packed * h, 0);
+        let mask = match &alpha {
+            None => None,
+            Some(Alpha::Mask(m, stencil)) => Some(self.mask(m, *stencil, w, h)?),
+            Some(Alpha::Key(ranges)) => Some(key(&data, w, h, n, bits, ranges)),
+        };
+        let max = if indexed {
+            ((1u32 << bits) - 1) as f32
+        } else {
+            1.0
+        };
+        if inverted(dict, n, max) {
+            data.iter_mut().for_each(|b| *b = !*b);
+        }
+        let kind = match (&space, channels) {
+            (Space::Indexed(_), 1) if direct => 3,
+            (_, 1) => 0,
+            (_, 2) => 4,
+            (_, 3) => 2,
+            _ => 6,
+        };
+        let rows = if direct {
+            data
+        } else {
+            expand(&data, w, h, &space, bits, mask.as_deref())
+        };
+        // A palette holds no more colours than the depth can name.
+        let palette = match (&space, kind) {
+            (Space::Indexed(colors), 3) => colors.get(..colors.len().min(1 << depth)),
+            _ => None,
+        };
+        Some(Media {
+            data: png(width, height, depth as u8, kind, palette, &rows, row),
+            jpeg: false,
             width,
             height,
-        });
+        })
     }
-    let space = space(dict.get::<Object>(b"ColorSpace")?, 0)?;
-    let bits = dict.get::<f32>(b"BitsPerComponent").unwrap_or(8.0) as u32;
-    if !matches!(bits, 1 | 2 | 4 | 8 | 16) || (matches!(space, Space::Indexed(_)) && bits == 16) {
-        return None;
+
+    /// The mask's alpha, one byte per pixel of a `w` × `h` picture: a mask
+    /// of another size is scaled to it. Read once per mask.
+    fn mask(&mut self, mask: &Stream, stencil: bool, w: usize, h: usize) -> Option<Vec<u8>> {
+        let key = (mask.obj_id(), stencil);
+        if !self.masks.contains_key(&key) {
+            let values = self.mask_values(mask, stencil);
+            if let Some((_, _, v)) = &values {
+                self.spent += v.len();
+            }
+            self.masks.insert(key, values);
+        }
+        let (mw, mh, values) = self.masks.get(&key)?.as_ref()?;
+        let mut out = Vec::with_capacity(w * h);
+        for y in 0..h {
+            let my = y * mh / h;
+            for x in 0..w {
+                out.push(values.get(my * mw + x * mw / w).copied().unwrap_or(255));
+            }
+        }
+        Some(out)
     }
-    let (w, h) = (width as usize, height as usize);
-    let alpha = dict.get::<Stream>(b"SMask");
-    // PNG: gray at any depth, RGB at 8 or 16, palettes up to 8; anything
-    // else, or with a mask, as 8-bit samples.
-    let direct = alpha.is_none()
-        && match space {
-            Space::Gray | Space::Indexed(_) => true,
-            Space::Rgb => bits >= 8,
-            Space::Cmyk => false,
+
+    fn mask_values(&mut self, mask: &Stream, stencil: bool) -> Option<MaskValues> {
+        let dict = mask.dict();
+        let dim = |key: &[u8]| {
+            let v = dict.get::<f32>(key)?;
+            (1.0..=65_535.0).contains(&v).then_some(v as usize)
         };
-    let channels = match (&space, direct) {
-        (Space::Indexed(_), true) => 1,
-        (s, true) => s.components(),
-        (Space::Gray, false) => 1,
-        _ => 3,
-    } + usize::from(alpha.is_some());
-    let depth = if direct { bits as usize } else { 8 };
-    let row = (w * channels * depth).div_ceil(8);
-    if (row + 1).checked_mul(h)? > room {
-        return None;
-    }
-    let mut data = stream.decoded_data().ok()?.into_owned();
-    let n = space.components();
-    let packed = (w * n * bits as usize).div_ceil(8);
-    data.resize(packed * h, 0);
-    if inverted(dict, n) {
-        data.iter_mut().for_each(|b| *b = !*b);
-    }
-    let kind = match (&space, channels) {
-        (Space::Indexed(_), 1) if direct => 3,
-        (_, 1) => 0,
-        (_, 2) => 4,
-        (_, 3) => 2,
-        _ => 6,
-    };
-    let rows = if direct {
-        data
-    } else {
-        let mask = alpha.as_ref().and_then(|m| soft_mask(m, w, h));
-        if alpha.is_some() && mask.is_none() {
+        let (mw, mh) = (dim(b"Width")?, dim(b"Height")?);
+        let bits = if stencil {
+            1
+        } else {
+            dict.get::<f32>(b"BitsPerComponent").unwrap_or(8.0) as u32
+        };
+        if !matches!(bits, 1 | 2 | 4 | 8 | 16) || mw.checked_mul(mh)? > self.room() {
             return None;
         }
-        expand(&data, w, h, &space, bits, mask.as_deref())
-    };
-    let palette = match (&space, kind) {
-        (Space::Indexed(colors), 3) => Some(colors.as_slice()),
-        _ => None,
-    };
-    Some(Media {
-        data: png(width, height, depth as u8, kind, palette, &rows, row),
-        jpeg: false,
-        width,
-        height,
-    })
+        let row = (mw * bits as usize).div_ceil(8);
+        let mut data = self.decode(mask, row * mh)?;
+        data.resize(row * mh, 0);
+        // A stencil's 1 hides: as alpha, its samples are reversed.
+        if inverted(dict, 1, 1.0) != stencil {
+            data.iter_mut().for_each(|b| *b = !*b);
+        }
+        Some((mw, mh, expand(&data, mw, mh, &Space::Gray, bits, None)))
+    }
 }
 
-/// `Decode` reverses every component, as in `[1 0]` for gray.
-fn inverted(dict: &Dict, n: usize) -> bool {
+/// `Decode` reverses every component: `[max 0]` each, `max` being 1, or
+/// the highest index for a palette.
+fn inverted(dict: &Dict, n: usize, max: f32) -> bool {
     let Some(d) = dict.get::<Array>(b"Decode") else {
         return false;
     };
     let v: Vec<f32> = d.iter::<f32>().collect();
-    v.len() == 2 * n && v.chunks(2).all(|p| p == [1.0, 0.0])
+    v.len() == 2 * n && v.chunks(2).all(|p| p == [max, 0.0])
 }
 
-/// The soft mask's values, one byte per pixel of a `w` × `h` picture:
-/// a mask of another size is scaled to it.
-fn soft_mask(mask: &Stream, w: usize, h: usize) -> Option<Vec<u8>> {
-    let dict = mask.dict();
-    let dim = |key: &[u8]| {
-        let v = dict.get::<f32>(key)?;
-        (1.0..=65_535.0).contains(&v).then_some(v as usize)
-    };
-    let (mw, mh) = (dim(b"Width")?, dim(b"Height")?);
-    let bits = dict.get::<f32>(b"BitsPerComponent").unwrap_or(8.0) as u32;
-    if !matches!(bits, 1 | 2 | 4 | 8 | 16) || mw.checked_mul(mh)? > MAX_MEDIA {
-        return None;
-    }
-    let mut data = mask.decoded_data().ok()?.into_owned();
-    let row = (mw * bits as usize).div_ceil(8);
-    data.resize(row * mh, 0);
-    if inverted(dict, 1) {
-        data.iter_mut().for_each(|b| *b = !*b);
-    }
-    let values = expand(&data, mw, mh, &Space::Gray, bits, None);
-    let mut out = Vec::with_capacity(w * h);
-    for y in 0..h {
-        let my = y * mh / h;
-        for x in 0..w {
-            out.push(values.get(my * mw + x * mw / w).copied().unwrap_or(255));
+/// Sample `i` of a row of `bits`-bit samples.
+fn sample(line: &[u8], i: usize, bits: u32) -> u32 {
+    let byte = |k: usize| line.get(k).map_or(0, |&b| u32::from(b));
+    match bits {
+        16 => (byte(2 * i) << 8) | byte(2 * i + 1),
+        8 => byte(i),
+        _ => {
+            let bit = i * bits as usize;
+            (byte(bit / 8) >> (8 - bits as usize - bit % 8)) & ((1 << bits) - 1)
         }
     }
-    Some(out)
+}
+
+/// Colour key masking: a pixel whose every raw sample lies in its range
+/// is hidden (alpha 0).
+fn key(data: &[u8], w: usize, h: usize, n: usize, bits: u32, ranges: &[u32]) -> Vec<u8> {
+    let row = (w * n * bits as usize).div_ceil(8);
+    let mut out = Vec::with_capacity(w * h);
+    for y in 0..h {
+        let line = data.get(y * row..(y + 1) * row).unwrap_or(&[]);
+        for x in 0..w {
+            let hidden = (0..n).all(|k| {
+                let v = sample(line, x * n + k, bits);
+                match (ranges.get(2 * k), ranges.get(2 * k + 1)) {
+                    (Some(&lo), Some(&hi)) => (lo..=hi).contains(&v),
+                    _ => false,
+                }
+            });
+            out.push(if hidden { 0 } else { 255 });
+        }
+    }
+    out
 }
 
 /// `bits`-bit samples of `space` as 8-bit gray or RGB, followed by the
@@ -295,23 +422,13 @@ fn expand(
     let n = space.components();
     let row = (w * n * bits as usize).div_ceil(8);
     let max = (1u32 << bits) - 1;
-    let sample = |line: &[u8], i: usize| -> u32 {
-        let bit = i * bits as usize;
-        match bits {
-            16 => line.get(bit / 8).map_or(0, |&b| u32::from(b) * 257),
-            8 => line.get(i).map_or(0, |&b| u32::from(b)),
-            _ => line.get(bit / 8).map_or(0, |&b| {
-                (u32::from(b) >> (8 - bits as usize - bit % 8)) & max
-            }),
-        }
-    };
-    let scale = |v: u32| (v * 255 / if bits == 16 { 65_535 } else { max }) as u8;
+    let scale = |v: u32| (v * 255 / max) as u8;
     let out_n = if matches!(space, Space::Gray) { 1 } else { 3 } + usize::from(mask.is_some());
     let mut out = Vec::with_capacity(w * h * out_n);
     for y in 0..h {
         let line = data.get(y * row..(y + 1) * row).unwrap_or(&[]);
         for x in 0..w {
-            let c = |k: usize| sample(line, x * n + k);
+            let c = |k: usize| sample(line, x * n + k, bits);
             match space {
                 Space::Gray => out.push(scale(c(0))),
                 Space::Rgb => out.extend([scale(c(0)), scale(c(1)), scale(c(2))]),
@@ -331,6 +448,7 @@ fn expand(
 /// A PNG of `rows`, each `row` bytes: `kind` is the colour type, and
 /// `palette` the colours of type 3. Rows of 8-bit samples or more are
 /// written with the Sub filter, which suits the compression that follows.
+/// The rows go straight into the stored blocks, with no copy between.
 fn png(
     width: u32,
     height: u32,
@@ -347,24 +465,8 @@ fn png(
         _ => 4,
     };
     let step = (channels * usize::from(depth)).div_ceil(8);
-    let mut filtered = Vec::with_capacity((row + 1) * height as usize);
-    for line in rows.chunks(row.max(1)).take(height as usize) {
-        if depth >= 8 {
-            filtered.push(1);
-            filtered.extend(line.iter().enumerate().map(|(i, &b)| {
-                b.wrapping_sub(
-                    i.checked_sub(step)
-                        .and_then(|j| line.get(j))
-                        .copied()
-                        .unwrap_or(0),
-                )
-            }));
-        } else {
-            filtered.push(0);
-            filtered.extend_from_slice(line);
-        }
-    }
-    let mut out = Vec::with_capacity(filtered.len() + filtered.len() / 65_535 * 5 + 1024);
+    let size = (row + 1) * height as usize;
+    let mut out = Vec::with_capacity(size + size / 65_535 * 5 + 1024);
     out.extend_from_slice(b"\x89PNG\r\n\x1a\n");
     let mut header = Vec::with_capacity(13);
     header.extend(width.to_be_bytes());
@@ -375,7 +477,34 @@ fn png(
         let flat: Vec<u8> = colors.iter().flatten().copied().collect();
         chunk(&mut out, b"PLTE", &flat);
     }
-    chunk(&mut out, b"IDAT", &stored(&filtered));
+    let blocks = size.div_ceil(65_535).max(1);
+    out.extend(((2 + 5 * blocks + size + 4) as u32).to_be_bytes());
+    let start = out.len();
+    out.extend_from_slice(b"IDAT");
+    let mut z = Stored::new(&mut out, size);
+    let mut line_out = Vec::with_capacity(row + 1);
+    for line in rows.chunks(row.max(1)).take(height as usize) {
+        line_out.clear();
+        if depth >= 8 {
+            line_out.push(1);
+            line_out.extend(line.iter().enumerate().map(|(i, &b)| {
+                b.wrapping_sub(
+                    i.checked_sub(step)
+                        .and_then(|j| line.get(j))
+                        .copied()
+                        .unwrap_or(0),
+                )
+            }));
+        } else {
+            line_out.push(0);
+            line_out.extend_from_slice(line);
+        }
+        line_out.resize(row + 1, 0);
+        z.push(&line_out);
+    }
+    z.finish();
+    let crc = crc32(out.get(start..).unwrap_or(&[]));
+    out.extend(crc.to_be_bytes());
     chunk(&mut out, b"IEND", &[]);
     out
 }
@@ -389,31 +518,72 @@ fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     out.extend(crc.to_be_bytes());
 }
 
-/// `data` as a zlib stream (RFC 1950) of stored DEFLATE blocks.
-fn stored(data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(data.len() + data.len() / 65_535 * 5 + 11);
-    out.extend([0x78, 0x01]);
-    let mut blocks = data.chunks(65_535).peekable();
-    if blocks.peek().is_none() {
-        out.extend([1, 0, 0, 0xFF, 0xFF]);
-    }
-    while let Some(block) = blocks.next() {
-        let len = block.len() as u16;
-        out.push(u8::from(blocks.peek().is_none()));
-        out.extend(len.to_le_bytes());
-        out.extend((!len).to_le_bytes());
-        out.extend_from_slice(block);
-    }
-    let (mut a, mut b) = (1u32, 0u32);
-    for part in data.chunks(5552) {
-        for &byte in part {
-            a += u32::from(byte);
-            b += a;
+/// A zlib stream (RFC 1950) of stored DEFLATE blocks, written into `out`
+/// as data comes, `left` bytes of it in all.
+struct Stored<'o> {
+    out: &'o mut Vec<u8>,
+    left: usize,
+    /// Bytes still to come in the open block.
+    block: usize,
+    adler: (u32, u32),
+    /// Bytes summed since the sums were last reduced.
+    since: usize,
+}
+
+impl<'o> Stored<'o> {
+    fn new(out: &'o mut Vec<u8>, left: usize) -> Self {
+        out.extend([0x78, 0x01]);
+        if left == 0 {
+            out.extend([1, 0, 0, 0xFF, 0xFF]);
         }
-        a %= 65_521;
-        b %= 65_521;
+        Stored {
+            out,
+            left,
+            block: 0,
+            adler: (1, 0),
+            since: 0,
+        }
     }
-    out.extend(((b << 16) | a).to_be_bytes());
+
+    fn push(&mut self, mut data: &[u8]) {
+        while !data.is_empty() && self.left > 0 {
+            if self.block == 0 {
+                self.block = self.left.min(65_535);
+                let len = self.block as u16;
+                self.out.push(u8::from(self.block == self.left));
+                self.out.extend(len.to_le_bytes());
+                self.out.extend((!len).to_le_bytes());
+            }
+            let (head, rest) = data.split_at(self.block.min(data.len()));
+            self.out.extend_from_slice(head);
+            let (a, b) = &mut self.adler;
+            for &byte in head {
+                *a += u32::from(byte);
+                *b += *a;
+                self.since += 1;
+                if self.since == 5552 {
+                    (*a, *b, self.since) = (*a % 65_521, *b % 65_521, 0);
+                }
+            }
+            self.block -= head.len();
+            self.left -= head.len();
+            data = rest;
+        }
+    }
+
+    fn finish(self) {
+        let (a, b) = (self.adler.0 % 65_521, self.adler.1 % 65_521);
+        self.out.extend(((b << 16) | a).to_be_bytes());
+    }
+}
+
+/// `data` as a zlib stream of stored blocks.
+#[cfg(test)]
+fn stored(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut z = Stored::new(&mut out, data.len());
+    z.push(data);
+    z.finish();
     out
 }
 
