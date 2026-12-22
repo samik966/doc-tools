@@ -311,7 +311,17 @@ fn table(out: &mut String, t: &Table, fonts: &[Font], defaults: &Defaults) {
         let _ = write!(out, r#"<w:gridCol w:w="{}"/>"#, twips(*w));
     }
     out.push_str("</w:tblGrid>");
-    for (row, height) in t.rows.iter().enumerate() {
+    // The cells in each row, left to right: a merged cell in each it covers.
+    let mut by_row: Vec<Vec<&Cell>> = vec![Vec::new(); t.rows.len()];
+    for c in &t.cells {
+        for row in by_row.iter_mut().take(c.grid.r1).skip(c.grid.r0) {
+            row.push(c);
+        }
+    }
+    for row in &mut by_row {
+        row.sort_by_key(|c| c.grid.c0);
+    }
+    for ((row, height), cells) in t.rows.iter().enumerate().zip(by_row) {
         out.push_str("<w:tr><w:trPr>");
         if row == 0 && t.header {
             out.push_str("<w:tblHeader/>");
@@ -321,12 +331,6 @@ fn table(out: &mut String, t: &Table, fonts: &[Font], defaults: &Defaults) {
             r#"<w:trHeight w:val="{}" w:hRule="atLeast"/></w:trPr>"#,
             twips(*height)
         );
-        let mut cells: Vec<&Cell> = t
-            .cells
-            .iter()
-            .filter(|c| c.grid.r0 <= row && row < c.grid.r1)
-            .collect();
-        cells.sort_by_key(|c| c.grid.c0);
         for c in cells {
             cell(out, t, c, row, fonts, defaults);
         }

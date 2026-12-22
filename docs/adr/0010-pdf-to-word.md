@@ -33,8 +33,8 @@ A spike with `hayro-syntax`, `hayro-cmap` and a minimal text loop measured 115 K
 - **Fonts.** Run fonts keep the PDF's family name without subset tag or style suffix; the standard 14 map to Arial, Times New Roman and Courier New. Bold and italic come from the name, the descriptor's flags, weight and italic angle, and from fill-and-stroke rendering. The most used font and size become the document defaults, so runs carry only differences.
 
 ## Consequences
-- The engine is a separate wasm, 168 KB gzip, loaded only by PDF to Word.
-- Drawings are bounded: rules and shading boxes count against the work budget as characters do, a page keeps at most 20,000 rules, tables are looked for among at most 2,000 joined lines, each pair of lines compared counting against the budget, and a grid has at most 5,000 units.
+- The engine is a separate wasm, 173 KB gzip, loaded only by PDF to Word.
+- Drawings are bounded: rules and shading boxes count against the work budget as characters do, a page keeps at most 20,000 rules, tables are looked for among at most 2,000 joined lines, each pair of lines compared and each grid unit shaded counting against the budget, and a grid has at most 5,000 units. Placing text in cells and writing rows are linear in cells.
 - Untrusted input is bounded by a work budget of 16 million operators and characters over the whole document, each form drawn counting 128 more, which covers about 3,000 full pages and forms nested and drawn over and over; past it the conversion fails with `too_large`. Nested form XObjects stop at depth 8 and saved graphics states at 256; a form's unmatched `q` doesn't reach outside it.
 - Scanned pages are reported; OCR is out of scope.
 - Pictures, links, and headers and footers repeated on every page come in a later step.

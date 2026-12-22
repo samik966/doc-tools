@@ -39,6 +39,8 @@ pub struct Grid {
     pub xs: Vec<f32>,
     pub ys: Vec<f32>,
     pub cells: Vec<GridCell>,
+    /// For each grid unit, row by row, the cell it is in.
+    units: Vec<usize>,
 }
 
 impl Grid {
@@ -61,11 +63,13 @@ impl Grid {
 
     /// The cell the point lies in.
     pub fn cell_at(&self, x: f32, y: f32) -> Option<usize> {
+        let cols = self.xs.len().checked_sub(1)?;
         let c = self.xs.partition_point(|&v| v <= x).checked_sub(1)?;
         let r = self.ys.partition_point(|&v| v <= y).checked_sub(1)?;
-        self.cells
-            .iter()
-            .position(|cell| (cell.r0..cell.r1).contains(&r) && (cell.c0..cell.c1).contains(&c))
+        if c >= cols {
+            return None;
+        }
+        self.units.get(r * cols + c).copied()
     }
 }
 
@@ -81,7 +85,7 @@ pub fn grids(rules: &[Rule], fills: &[Fill], work: &mut usize) -> Vec<Grid> {
     };
     let mut out: Vec<Grid> = parts
         .into_iter()
-        .filter_map(|part| grid(&part, fills))
+        .filter_map(|part| grid(&part, fills, work))
         .collect();
     out.sort_by(|a, b| b.area().total_cmp(&a.area()));
     out
@@ -230,7 +234,7 @@ fn border(s: Option<&Rule>) -> Option<Border> {
 /// The grid of one group of lines, if it makes a table: two lines or more
 /// each way, two columns or more, and two cells or more, each a rectangle
 /// of the grid.
-fn grid(part: &[Rule], fills: &[Fill]) -> Option<Grid> {
+fn grid(part: &[Rule], fills: &[Fill], work: &mut usize) -> Option<Grid> {
     let (hs, vs): (Vec<&Rule>, Vec<&Rule>) = part.iter().partition(|s| s.horizontal);
     // A rule meeting a divider is a page layout, not a table.
     if hs.len() < 2 || vs.len() < 2 {
@@ -251,7 +255,6 @@ fn grid(part: &[Rule], fills: &[Fill]) -> Option<Grid> {
         (Some(a), Some(b)) => (a + b) / 2.0,
         _ => 0.0,
     };
-    let at = |v: &[f32], i: usize| v.get(i).copied().unwrap_or(0.0);
     // The lines at each boundary.
     let (by_x, by_y) = (index(&vs, &xs), index(&hs, &ys));
     // Merge grid units no line separates; a group's root is its first unit.
@@ -281,13 +284,29 @@ fn grid(part: &[Rule], fills: &[Fill]) -> Option<Grid> {
             *e = (e.0.min(c), e.1.max(c), e.2.max(r), e.3 + 1);
         }
     }
-    let fills: Vec<&Fill> = {
-        let (x0, x1, y0, y1) = (at(&xs, 0), at(&xs, cols), at(&ys, 0), at(&ys, rows));
-        fills
-            .iter()
-            .filter(|f| f.x0 < x1 && x0 < f.x1 && f.y0 < y1 && y0 < f.y1)
-            .collect()
-    };
+    // Shading: each unit takes the smallest box over its middle. Boxes
+    // are painted largest first, each unit painted counting as work.
+    let mids = |v: &[f32], n: usize| (0..n).map(|i| mid(v, i)).collect::<Vec<f32>>();
+    let (mx, my) = (mids(&xs, cols), mids(&ys, rows));
+    let mut boxes: Vec<&Fill> = fills.iter().collect();
+    boxes.sort_by(|a, b| {
+        ((b.x1 - b.x0) * (b.y1 - b.y0)).total_cmp(&((a.x1 - a.x0) * (a.y1 - a.y0)))
+    });
+    let mut shade: Vec<Option<[u8; 3]>> = vec![None; rows * cols];
+    for f in boxes {
+        let span = |m: &[f32], lo: f32, hi: f32| {
+            m.partition_point(|&v| v < lo - SNAP)..m.partition_point(|&v| v <= hi + SNAP)
+        };
+        let (rs, cs) = (span(&my, f.y0, f.y1), span(&mx, f.x0, f.x1));
+        for r in rs {
+            for c in cs.clone() {
+                *work = work.checked_sub(1)?;
+                if let Some(slot) = shade.get_mut(r * cols + c) {
+                    *slot = Some(f.color);
+                }
+            }
+        }
+    }
     let mut cells: Vec<GridCell> = Vec::new();
     for unit in 0..rows * cols {
         if find(&mut group, unit) != unit {
@@ -301,10 +320,6 @@ fn grid(part: &[Rule], fills: &[Fill]) -> Option<Grid> {
         if first_col != c0 || size != (r1 - r0) * (c1 - c0) {
             return None;
         }
-        let (cx, cy) = (
-            (at(&xs, c0) + at(&xs, c1)) / 2.0,
-            (at(&ys, r0) + at(&ys, r1)) / 2.0,
-        );
         let (first_y, first_x) = (mid(&ys, r0), mid(&xs, c0));
         let borders = [
             border(line_at(by_y.get(r0), first_x)),
@@ -312,15 +327,10 @@ fn grid(part: &[Rule], fills: &[Fill]) -> Option<Grid> {
             border(line_at(by_y.get(r1), first_x)),
             border(line_at(by_x.get(c0), first_y)),
         ];
-        let fill = fills
-            .iter()
-            .filter(|f| {
-                f.x0 - SNAP <= cx && cx <= f.x1 + SNAP && f.y0 - SNAP <= cy && cy <= f.y1 + SNAP
-            })
-            .min_by(|a, b| {
-                ((a.x1 - a.x0) * (a.y1 - a.y0)).total_cmp(&((b.x1 - b.x0) * (b.y1 - b.y0)))
-            })
-            .map(|f| f.color);
+        let fill = shade
+            .get((r0 + r1 - 1) / 2 * cols + (c0 + c1 - 1) / 2)
+            .copied()
+            .flatten();
         cells.push(GridCell {
             r0,
             c0,
@@ -334,7 +344,22 @@ fn grid(part: &[Rule], fills: &[Fill]) -> Option<Grid> {
     if cells.len() < 2 {
         return None;
     }
-    Some(Grid { xs, ys, cells })
+    let mut units = vec![0; rows * cols];
+    for (k, cell) in cells.iter().enumerate() {
+        for r in cell.r0..cell.r1 {
+            for c in cell.c0..cell.c1 {
+                if let Some(u) = units.get_mut(r * cols + c) {
+                    *u = k;
+                }
+            }
+        }
+    }
+    Some(Grid {
+        xs,
+        ys,
+        cells,
+        units,
+    })
 }
 
 #[cfg(test)]

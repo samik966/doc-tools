@@ -315,12 +315,18 @@ impl Context<'_> {
     /// The bullet or number a paragraph starts with, apart from its text,
     /// which the lines after the first, if any, line up with.
     pub(super) fn marker(&self, line: &Line, left: f32, rest: &[Line]) -> Option<Marker> {
+        // Most lines start with a word: no marker, nothing to collect.
+        let mut chars = line.parts.iter().flat_map(|f| self.chars(f));
+        let lead = chars.find(|g| g.ch != ' ')?.ch;
+        if lead.is_ascii() && !(lead.is_ascii_alphanumeric() || matches!(lead, '(' | '-' | '*')) {
+            return None;
+        }
         // A marker and the start of the text: the first few characters do.
         let glyphs: Vec<&Glyph> = line
             .parts
             .iter()
             .flat_map(|f| self.chars(f))
-            .take(40)
+            .take(24)
             .collect();
         let start = glyphs.iter().position(|g| g.ch != ' ')?;
         let size = line.size;
@@ -335,7 +341,12 @@ impl Context<'_> {
             }
             end += 1;
         }
-        let token: String = glyphs.get(start..end)?.iter().map(|g| g.ch).collect();
+        let marks = glyphs.get(start..end)?;
+        // A marker is one character, or ends in `.` or `)`.
+        if marks.len() > 1 && !marks.last().is_some_and(|g| matches!(g.ch, '.' | ')')) {
+            return None;
+        }
+        let token: String = marks.iter().map(|g| g.ch).collect();
         let (first, mark_end) = (glyphs.get(start)?, glyphs.get(end.checked_sub(1)?)?);
         let next = glyphs.get(end..)?.iter().find(|g| g.ch != ' ')?;
         if next.x - (mark_end.x + mark_end.width) < 0.2 * size {

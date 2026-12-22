@@ -23,6 +23,8 @@ pub(super) struct Draft {
     pub(super) cells: Vec<(GridCell, Vec<Line>)>,
     pub(super) margin: f32,
     pub(super) header: bool,
+    /// Its first row's text, once a table on the next page is joined on.
+    pub(super) first: Option<Option<String>>,
 }
 
 /// Of overlapping grids, largest first, the outer one: a table drawn
@@ -155,6 +157,7 @@ pub(super) fn draft(
         cells,
         margin,
         header: false,
+        first: None,
     })
 }
 
@@ -321,7 +324,8 @@ fn aligned(run: &[Line]) -> Option<Draft> {
                         x0,
                         x1,
                         frame,
-                        ..line.clone()
+                        baseline: line.baseline,
+                        size: line.size,
                     }]
                 })
                 .unwrap_or_default();
@@ -352,6 +356,7 @@ fn aligned(run: &[Line]) -> Option<Draft> {
         cells,
         margin,
         header: false,
+        first: None,
     })
 }
 
@@ -441,8 +446,11 @@ impl Context<'_> {
                 && prev.xs.iter().zip(&d.xs).all(|(a, b)| (a - b).abs() < 2.0);
             if fits {
                 let rows = prev.heights.len();
-                let repeated =
-                    self.first_row(prev).is_some() && self.first_row(prev) == self.first_row(&d);
+                if prev.first.is_none() {
+                    prev.first = Some(self.first_row(prev));
+                }
+                let first = prev.first.as_ref().and_then(Option::as_ref);
+                let repeated = first.is_some() && first == self.first_row(&d).as_ref();
                 let skip = usize::from(repeated);
                 prev.header |= repeated;
                 for (mut c, lines) in d.cells {
