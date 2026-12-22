@@ -24,7 +24,7 @@ mod tables;
 
 use crate::table;
 pub use crate::table::{Border, GridCell};
-use crate::text::{Glyph, PageText};
+use crate::text::{Glyph, PageText, View};
 use lists::{lists, Marker};
 pub use margins::{Field, Margin, MarginLine, Margins, Piece};
 use pictures::Pic;
@@ -58,6 +58,7 @@ pub struct Run {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Figure {
     pub image: usize,
+    pub view: View,
     pub width: f32,
     pub height: f32,
 }
@@ -839,7 +840,12 @@ fn median(mut values: Vec<f32>) -> Option<f32> {
 /// The blocks of `pages` in reading order, the setup of each page, and
 /// the lists. Finding drawn tables spends `work`; out of it, no more are
 /// found, and the caller fails the conversion.
-pub fn reflow(pages: &[PageText], styles: &Styles, work: &mut usize) -> Flow {
+pub fn reflow(
+    pages: &[PageText],
+    styles: &Styles,
+    work: &mut usize,
+    read: &mut dyn FnMut(usize) -> bool,
+) -> Flow {
     let cx = Context { pages, styles };
     let mut items: Vec<Item> = Vec::new();
     let mut areas = Vec::with_capacity(pages.len());
@@ -848,7 +854,7 @@ pub fn reflow(pages: &[PageText], styles: &Styles, work: &mut usize) -> Flow {
         .enumerate()
         .map(|(n, p)| fragments(n, &p.glyphs))
         .collect();
-    let found = margins::find(&cx, &all, pages);
+    let found = margins::find(&cx, &all, pages, read);
     for (n, (page, frags)) in pages.iter().zip(all).enumerate() {
         let skip = found.frags.get(n).map_or(&[][..], Vec::as_slice);
         let mut frags: Vec<Fragment> = frags
@@ -857,7 +863,7 @@ pub fn reflow(pages: &[PageText], styles: &Styles, work: &mut usize) -> Flow {
             .filter_map(|(f, s)| (!s).then_some(f))
             .collect();
         let skip = found.pics.get(n).map_or(&[][..], Vec::as_slice);
-        let pics = pictures::keep(page, n, &frags, skip, work);
+        let pics = pictures::keep(page, n, &frags, skip, work, read);
         let grids = if frags.len() > MAX_FRAGMENTS {
             Vec::new()
         } else {
@@ -1282,7 +1288,7 @@ mod tests {
 
     fn flow(pages: &[PageText]) -> Flow {
         let mut work = usize::MAX;
-        reflow(pages, &[(false, false, false)], &mut work)
+        reflow(pages, &[(false, false, false)], &mut work, &mut |_| true)
     }
 
     fn reflowed(pages: &[PageText]) -> Vec<Paragraph> {

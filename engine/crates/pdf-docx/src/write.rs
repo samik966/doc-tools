@@ -14,14 +14,13 @@ use std::fmt::Write;
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const WP: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
-const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
 /// What a package's parts share: the pictures written, by their index in
 /// the document's pictures, in the order the media parts are named, and
 /// the last drawing's id.
 #[derive(Default)]
-pub struct Package {
-    pub media: Vec<usize>,
+struct Package {
+    media: Vec<usize>,
     drawings: u32,
 }
 
@@ -86,7 +85,7 @@ pub struct Defaults {
 
 /// The defaults: the style with the most characters, and the most common
 /// pitch of paragraphs in it.
-pub fn defaults(paragraphs: &[&Paragraph]) -> Defaults {
+fn defaults(paragraphs: &[&Paragraph]) -> Defaults {
     let mut counts: Vec<((u16, f32), usize)> = Vec::new();
     let mut lines: Vec<(i32, usize)> = Vec::new();
     for p in paragraphs {
@@ -209,9 +208,27 @@ impl Writer<'_> {
         let n = self.package.drawings;
         let emu = |v: f32| ((v * 12_700.0).round() as i64).max(1);
         let (cx, cy) = (emu(f.width), emu(f.height));
+        // The share cut off each side, in thousandths of a percent; under
+        // half a percent is a clip drawn just inside the picture's edge.
+        let mut crop = String::new();
+        for (side, v) in ["l", "t", "r", "b"].iter().zip(f.view.crop) {
+            let v = (v.clamp(0.0, 1.0) * 100_000.0).round() as u32;
+            if v >= 500 {
+                let _ = write!(crop, r#" {side}="{v}""#);
+            }
+        }
+        if !crop.is_empty() {
+            crop = format!("<a:srcRect{crop}/>");
+        }
+        let flip = match f.view.flip {
+            (true, true) => r#" flipH="1" flipV="1""#,
+            (true, false) => r#" flipH="1""#,
+            (false, true) => r#" flipV="1""#,
+            (false, false) => "",
+        };
         let _ = write!(
             self.out,
-            r#"<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{n}" name="Picture {n}"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="{n}" name="Picture {n}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{id}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
+            r#"<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{n}" name="Picture {n}"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="{n}" name="Picture {n}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="{id}"/>{crop}<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm{flip}><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
         );
     }
 
@@ -443,7 +460,7 @@ impl Writer<'_> {
 }
 
 /// The header and footer parts' relationship ids, by kind and page.
-pub const MARGIN_PARTS: [(&str, &str, &str); 6] = [
+const MARGIN_PARTS: [(&str, &str, &str); 6] = [
     ("header", "default", "rIdHeader"),
     ("header", "first", "rIdHeaderFirst"),
     ("header", "even", "rIdHeaderEven"),
@@ -453,7 +470,7 @@ pub const MARGIN_PARTS: [(&str, &str, &str); 6] = [
 ];
 
 /// Which of `MARGIN_PARTS` the document has, with their lines and width.
-pub fn margin_parts(m: &Margins) -> [Option<(&[MarginLine], f32)>; 6] {
+fn margin_parts(m: &Margins) -> [Option<(&[MarginLine], f32)>; 6] {
     let [a, b, c] = band_parts(m.header.as_ref());
     let [d, e, f] = band_parts(m.footer.as_ref());
     [a, b, c, d, e, f]
@@ -471,7 +488,7 @@ fn band_parts(band: Option<&Margin>) -> [Option<(&[MarginLine], f32)>; 3] {
 
 /// `word/document.xml`: the blocks, in a section per run of pages of one
 /// size, with its relationships to pictures and links.
-pub fn document(
+fn document(
     flow: &Flow,
     fonts: &[Font],
     defaults: &Defaults,
@@ -564,7 +581,7 @@ const DEFAULT: Setup = Setup {
 /// A header or footer part (`kind` is `hdr` or `ftr`) of `lines`, with
 /// the tab stops that set its middle and right parts, and its
 /// relationships.
-pub fn margin(
+fn margin(
     kind: &str,
     lines: &[MarginLine],
     width: f32,
@@ -586,10 +603,19 @@ pub fn margin(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:{kind} xmlns:w="{W}" xmlns:r="{R}" xmlns:wp="{WP}">"#
     );
     for line in lines {
+        // A centre stop only for a middle part: left text running past
+        // it would otherwise send the right part to the next line.
+        w.out.push_str("<w:p><w:pPr><w:tabs>");
+        if !line.center.is_empty() {
+            let _ = write!(
+                w.out,
+                r#"<w:tab w:val="center" w:pos="{}"/>"#,
+                twips(width / 2.0)
+            );
+        }
         let _ = write!(
             w.out,
-            r#"<w:p><w:pPr><w:tabs><w:tab w:val="center" w:pos="{}"/><w:tab w:val="right" w:pos="{}"/></w:tabs></w:pPr>"#,
-            twips(width / 2.0),
+            r#"<w:tab w:val="right" w:pos="{}"/></w:tabs></w:pPr>"#,
             twips(width)
         );
         w.pieces(&line.left);
@@ -598,11 +624,7 @@ pub fn margin(
             w.pieces(&line.center);
         }
         if !line.right.is_empty() {
-            w.out.push_str(if line.center.is_empty() {
-                "<w:r><w:tab/><w:tab/></w:r>"
-            } else {
-                "<w:r><w:tab/></w:r>"
-            });
+            w.out.push_str("<w:r><w:tab/></w:r>");
             w.pieces(&line.right);
         }
         w.out.push_str("</w:p>");
@@ -635,7 +657,7 @@ impl Writer<'_> {
 }
 
 /// A part's relationships: `fixed` ones, then its pictures and links.
-pub fn rels(
+fn rels(
     fixed: &str,
     rels: &[Rel],
     package: &Package,
@@ -656,16 +678,19 @@ pub fn rels(
                     .map_or("png", Media::extension);
                 let _ = write!(
                     out,
-                    r#"<Relationship Id="{}" Type="{REL}/image" Target="media/image{}.{ext}"/>"#,
+                    r#"<Relationship Id="{}" Type="{R}/image" Target="media/image{}.{ext}"/>"#,
                     rel.id(),
                     slot + 1
                 );
             }
             Rel::Link(l) => {
-                let target = links.get(l as usize - 1).map_or("", String::as_str);
+                let target = l
+                    .checked_sub(1)
+                    .and_then(|i| links.get(i as usize))
+                    .map_or("", String::as_str);
                 let _ = write!(
                     out,
-                    r#"<Relationship Id="{}" Type="{REL}/hyperlink" Target=""#,
+                    r#"<Relationship Id="{}" Type="{R}/hyperlink" Target=""#,
                     rel.id()
                 );
                 escape(&mut out, target);
@@ -679,14 +704,9 @@ pub fn rels(
 
 /// `[Content_Types].xml` for the parts present: pictures by extension,
 /// and the header and footer parts named.
-pub fn content_types(margins: &[String]) -> String {
+fn content_types(margins: &[(String, &str)]) -> String {
     let mut out = String::from(CONTENT_TYPES_START);
-    for name in margins {
-        let kind = if name.contains("header") {
-            "header"
-        } else {
-            "footer"
-        };
+    for (name, kind) in margins {
         let _ = write!(
             out,
             r#"<Override PartName="/word/{name}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"/>"#
@@ -697,7 +717,7 @@ pub fn content_types(margins: &[String]) -> String {
 }
 
 /// `word/numbering.xml`: a definition and an instance per list.
-pub fn numbering(lists: &[List]) -> String {
+fn numbering(lists: &[List]) -> String {
     let mut out = String::with_capacity(lists.len() * 600 + 256);
     let _ = write!(
         out,
@@ -749,7 +769,7 @@ pub fn numbering(lists: &[List]) -> String {
 
 /// `word/styles.xml`: the defaults and heading styles that put headings in
 /// Word's navigation pane.
-pub fn styles(fonts: &[Font], defaults: &Defaults) -> String {
+fn styles(fonts: &[Font], defaults: &Defaults) -> String {
     let mut out = String::with_capacity(4096);
     let _ = write!(
         out,
@@ -792,17 +812,82 @@ pub fn styles(fonts: &[Font], defaults: &Defaults) -> String {
 
 const CONTENT_TYPES_START: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/><Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>"#;
 
-pub const PACKAGE_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+const PACKAGE_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
 
 /// The document's own relationships, before its header, footer, pictures
 /// and links.
-pub const DOCUMENT_RELS: &str = r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>"#;
+const DOCUMENT_RELS: &str = r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>"#;
 
 /// `word/settings.xml`: Word 2013 layout, so that a table's indent is to
 /// its border, and even pages' own headers and footers when `even`.
-pub fn settings(even: bool) -> String {
+fn settings(even: bool) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings xmlns:w="{W}">{}<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat></w:settings>"#,
         if even { "<w:evenAndOddHeaders/>" } else { "" }
     )
+}
+
+/// The Word package for `flow`: each part's name and contents. Pictures
+/// written are taken out of `images`.
+pub fn package(
+    flow: &Flow,
+    fonts: &[Font],
+    images: &mut [Option<Media>],
+    links: &[String],
+) -> Vec<(String, Vec<u8>)> {
+    let defaults = defaults(&flow.paragraphs());
+    let mut package = Package::default();
+    let (document, document_rels) = document(flow, fonts, &defaults, &mut package);
+    let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
+    // The header and footer variants present, each a part.
+    let mut fixed = String::from(DOCUMENT_RELS);
+    let mut margins = Vec::new();
+    let variants = margin_parts(&flow.margins);
+    let even = variants.iter().skip(2).step_by(3).any(Option::is_some);
+    for (i, ((kind, _, id), variant)) in MARGIN_PARTS.iter().zip(variants).enumerate() {
+        let Some((lines, width)) = variant else {
+            continue;
+        };
+        let name = format!("{kind}{}.xml", i % 3 + 1);
+        let tag = if *kind == "header" { "hdr" } else { "ftr" };
+        let (xml, rels) = margin(tag, lines, width, fonts, &defaults, &mut package);
+        let _ = write!(
+            fixed,
+            r#"<Relationship Id="{id}" Type="{R}/{kind}" Target="{name}"/>"#
+        );
+        if !rels.is_empty() {
+            let rels = self::rels("", &rels, &package, images, links);
+            parts.push((format!("word/_rels/{name}.rels"), rels.into_bytes()));
+        }
+        parts.push((format!("word/{name}"), xml.into_bytes()));
+        margins.push((name, *kind));
+    }
+    let rels = rels(&fixed, &document_rels, &package, images, links);
+    let mut out: Vec<(String, Vec<u8>)> = vec![
+        (
+            "[Content_Types].xml".into(),
+            content_types(&margins).into_bytes(),
+        ),
+        ("_rels/.rels".into(), PACKAGE_RELS.as_bytes().to_vec()),
+        ("word/document.xml".into(), document.into_bytes()),
+        (
+            "word/styles.xml".into(),
+            styles(fonts, &defaults).into_bytes(),
+        ),
+        (
+            "word/numbering.xml".into(),
+            numbering(&flow.lists).into_bytes(),
+        ),
+        ("word/settings.xml".into(), settings(even).into_bytes()),
+        ("word/_rels/document.xml.rels".into(), rels.into_bytes()),
+    ];
+    out.extend(parts);
+    // Each picture written once, in the order the media parts are named.
+    for (slot, &image) in package.media.iter().enumerate() {
+        if let Some(media) = images.get_mut(image).and_then(Option::take) {
+            let name = format!("word/media/image{}.{}", slot + 1, media.extension());
+            out.push((name, media.data));
+        }
+    }
+    out
 }

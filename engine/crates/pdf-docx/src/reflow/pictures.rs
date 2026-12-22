@@ -13,6 +13,7 @@ pub(super) struct Pic {
     pub(super) top: f32,
     pub(super) bottom: f32,
     pub(super) image: usize,
+    pub(super) view: View,
 }
 
 /// Pictures a page keeps at most.
@@ -21,13 +22,15 @@ const MAX_PICTURES: usize = 200;
 /// The page's pictures, less those `skip` marks (headers and footers),
 /// those drawn twice in one place, and backgrounds: a picture behind most
 /// of the page with text on it, or one with lines of text running across
-/// it, as a watermark has. Comparing pictures with text spends `work`.
+/// it, as a watermark has. Comparing pictures with text spends `work`;
+/// `read` reads a picture kept, and says whether Word can show it.
 pub(super) fn keep(
     page: &PageText,
     n: usize,
     frags: &[Fragment],
     skip: &[bool],
     work: &mut usize,
+    read: &mut dyn FnMut(usize) -> bool,
 ) -> Vec<Pic> {
     let mut out: Vec<Pic> = Vec::new();
     let area = page.width * page.height;
@@ -42,6 +45,7 @@ pub(super) fn keep(
             top: p.y0,
             bottom: p.y1,
             image: p.image,
+            view: p.view,
         };
         if pic.x1 - pic.x0 < 4.0 || pic.bottom - pic.top < 4.0 {
             continue;
@@ -68,7 +72,10 @@ pub(super) fn keep(
         if across >= 2 || (big && frags.iter().any(|f| over(&f))) {
             continue;
         }
-        out.push(pic);
+        // Read only now, so pictures left out take no memory.
+        if read(pic.image) {
+            out.push(pic);
+        }
     }
     out
 }
@@ -99,6 +106,7 @@ impl Context<'_> {
             .iter()
             .map(|p| Figure {
                 image: p.image,
+                view: p.view,
                 width: (p.x1 - p.x0) * scale,
                 height: (p.bottom - p.top) * scale,
             })

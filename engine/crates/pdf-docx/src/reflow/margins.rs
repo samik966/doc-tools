@@ -143,7 +143,12 @@ const MAX_BAND: usize = 16;
 /// page, or on every odd and every even page; or found on three in five
 /// of the odd pages, or of the even ones, and on no others, lined up and
 /// at one height.
-pub(super) fn find(cx: &Context, frags: &[Vec<Fragment>], pages: &[PageText]) -> Found {
+pub(super) fn find(
+    cx: &Context,
+    frags: &[Vec<Fragment>],
+    pages: &[PageText],
+    read: &mut dyn FnMut(usize) -> bool,
+) -> Found {
     let mut found = Found {
         frags: frags.iter().map(|f| vec![false; f.len()]).collect(),
         pics: pages
@@ -232,6 +237,14 @@ pub(super) fn find(cx: &Context, frags: &[Vec<Fragment>], pages: &[PageText]) ->
             Some(parity)
         };
         let fields = if picture {
+            // A picture Word can't show is no part of a header.
+            let image = entries.first().and_then(|e| match e.kind {
+                Kind::Picture(i) => Some(pages.get(e.page)?.pictures.get(i)?.image),
+                Kind::Text(_) => None,
+            });
+            if !image.is_some_and(&mut *read) {
+                continue;
+            }
             Vec::new()
         } else {
             match fields(&entries, n, &mut found.start) {
@@ -269,7 +282,10 @@ pub(super) fn find(cx: &Context, frags: &[Vec<Fragment>], pages: &[PageText]) ->
                 .filter(|p| parity.is_none_or(|q| p % 2 == q))
                 .max_by_key(|&p| (count.get(p).copied(), std::cmp::Reverse(p)))
         };
-        let Some(page) = most(sided.then_some(0)) else {
+        // Word gives even-numbered pages the even variant: with the first
+        // page numbered `start`, those are the pages of index parity `odd`.
+        let odd = usize::from(found.start.unwrap_or(1) % 2 == 1);
+        let Some(page) = most(sided.then_some(1 - odd)) else {
             continue;
         };
         let on = |p: usize| -> Vec<Element> {
@@ -290,7 +306,7 @@ pub(super) fn find(cx: &Context, frags: &[Vec<Fragment>], pages: &[PageText]) ->
                 page,
                 elements: on(page),
                 first: on(0),
-                even: sided.then(|| most(Some(1)).map(on).unwrap_or_default()),
+                even: sided.then(|| most(Some(odd)).map(on).unwrap_or_default()),
             });
         }
     }
@@ -356,10 +372,14 @@ fn normal(text: &str) -> String {
         if !out.is_empty() {
             out.push(' ');
         }
-        out.extend(
-            word.chars()
-                .map(|c| if c.is_ascii_digit() { '#' } else { c }),
-        );
+        // A run of digits is one '#', so "Page 9" and "Page 10" match.
+        let mut digits = false;
+        for c in word.chars() {
+            if !(c.is_ascii_digit() && digits) {
+                out.push(if c.is_ascii_digit() { '#' } else { c });
+            }
+            digits = c.is_ascii_digit();
+        }
     }
     out
 }
@@ -417,6 +437,8 @@ fn fields(entries: &[Entry], n: usize, start: &mut Option<u32>) -> Option<Vec<Op
         return None;
     }
     let mut out = Vec::with_capacity(count);
+    // Written to `start` only once the whole group is accepted.
+    let mut found = *start;
     for k in 0..count {
         let at: Vec<(usize, u32)> = values
             .iter()
@@ -433,13 +455,23 @@ fn fields(entries: &[Entry], n: usize, start: &mut Option<u32>) -> Option<Vec<Op
                 return None;
             }
             let offset = offset as u32;
-            if start.is_some_and(|s| s != offset) {
+            if found.is_some_and(|s| s != offset) {
                 return None;
             }
-            *start = Some(offset);
+            found = Some(offset);
             out.push(Some(Field::Page));
         }
     }
+    // A fixed number counts the pages only beside the page's own number,
+    // as in "Page 3 of 9": alone, as in "Version 2", it is text.
+    if !out.contains(&Some(Field::Page)) {
+        for f in &mut out {
+            if *f == Some(Field::Pages) {
+                *f = None;
+            }
+        }
+    }
+    *start = found;
     Some(out)
 }
 
@@ -533,6 +565,7 @@ impl Context<'_> {
                             let scale = 1.0_f32.min((right - left).max(1.0) / (x1 - x0).max(1.0));
                             slot.push(Piece::Figure(Figure {
                                 image: p.image,
+                                view: p.view,
                                 width: (x1 - x0) * scale,
                                 height: (bottom - top) * scale,
                             }));
@@ -654,6 +687,28 @@ mod tests {
             entry(2, "#", 300.0),
         ];
         assert!(!placed(&es, false));
+    }
+
+    #[test]
+    fn matches_numbers_of_any_length() {
+        assert_eq!(normal("Page 9"), normal("Page 10"));
+        assert_eq!(normal("Page  1 of 12"), "Page # of #");
+    }
+
+    #[test]
+    fn keeps_the_start_of_a_group_rejected() {
+        // The second number follows the pages, the first doesn't.
+        let es = [
+            entry(0, "Chapter 1 page 5", 0.0),
+            entry(1, "Chapter 2 page 6", 0.0),
+            entry(2, "Chapter 2 page 7", 0.0),
+        ];
+        let mut start = None;
+        assert_eq!(fields(&es, 3, &mut start), None);
+        assert_eq!(start, None);
+        // A fixed number equal to the page count, alone, is text.
+        let es: Vec<Entry> = (0..2).map(|p| entry(p, "Version 2", 0.0)).collect();
+        assert_eq!(fields(&es, 2, &mut start), Some(vec![None]));
     }
 
     #[test]

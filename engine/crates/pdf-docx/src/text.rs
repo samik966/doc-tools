@@ -10,6 +10,7 @@ use hayro_syntax::content::ops::TypedInstruction as Op;
 use hayro_syntax::content::TypedIter;
 use hayro_syntax::object::{Array, Dict, Name, Object, Stream};
 use hayro_syntax::page::{Page, Resources};
+use std::collections::HashMap;
 use std::fmt::Write;
 
 /// An affine matrix `[a b c d e f]`, as PDF writes them.
@@ -63,14 +64,26 @@ pub struct Picture {
     pub y1: f32,
     /// Index in the document's pictures.
     pub image: usize,
+    pub view: View,
+}
+
+/// How a picture shows its image: the share cut off each side, left, top,
+/// right and bottom of the image as stored, and whether it is mirrored
+/// across and upside down.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct View {
+    pub crop: [f32; 4],
+    pub flip: (bool, bool),
 }
 
 /// What pages share besides fonts: pictures, and link targets.
 #[derive(Default)]
-pub struct Assets {
-    pub images: Images,
+pub struct Assets<'a> {
+    pub images: Images<'a>,
     /// Web and mail addresses, each once.
     pub links: Vec<String>,
+    /// Each address's index in `links`.
+    known: HashMap<String, u32>,
 }
 
 /// A straight, upright line the page draws: a stroked segment, or a filled
@@ -114,6 +127,8 @@ pub struct PageText {
     pub unknown: usize,
     /// An image covers most of the page: a scan, when it has no text.
     pub covered: bool,
+    /// Pictures drawn turned or skewed, left out.
+    pub skewed: usize,
 }
 
 /// Fonts met so far, shared by every page, with the dictionary each was
@@ -170,6 +185,8 @@ struct State {
     line_width: f32,
     /// Strokes are dashed or dotted.
     dashed: bool,
+    /// The clipping path's bounds, on the page.
+    clip: [f32; 4],
 }
 
 /// The path being built, in page space: its straight segments and boxes.
@@ -179,6 +196,10 @@ struct Path {
     boxes: Vec<[f32; 4]>,
     start: (f32, f32),
     current: (f32, f32),
+    /// The bounds of every point given, curves' control points included.
+    extent: Option<[f32; 4]>,
+    /// `W` or `W*` makes the path the clipping path when it ends.
+    clip: bool,
 }
 
 /// Lines and boxes a page keeps at most: past that it is a drawing, not
@@ -193,9 +214,9 @@ const MAX_DEPTH: u32 = 8;
 /// Saved states at most: a stream of unmatched `q` stops saving.
 const MAX_SAVED: usize = 256;
 
-struct Reader<'f> {
+struct Reader<'f, 'a> {
     fonts: &'f mut Fonts,
-    assets: &'f mut Assets,
+    assets: &'f mut Assets<'a>,
     /// Work left, shared by every page; at 0 reading stops.
     work: &'f mut usize,
     /// Fonts given as direct dictionaries, by resource name: they have no
@@ -210,7 +231,12 @@ struct Reader<'f> {
 }
 
 /// The text page `page` shows.
-pub fn read(page: &Page, fonts: &mut Fonts, assets: &mut Assets, work: &mut usize) -> PageText {
+pub fn read<'a>(
+    page: &Page<'a>,
+    fonts: &mut Fonts,
+    assets: &mut Assets<'a>,
+    work: &mut usize,
+) -> PageText {
     let (width, height) = page.render_dimensions();
     let base = page.initial_transform(true).as_coeffs().map(|v| v as f32);
     let shown = read_as(page, fonts, assets, work, base, width, height);
@@ -233,10 +259,10 @@ pub fn read(page: &Page, fonts: &mut Fonts, assets: &mut Assets, work: &mut usiz
 }
 
 /// The page's text with `base` mapping it to a `width` × `height` page.
-fn read_as(
-    page: &Page,
+fn read_as<'a>(
+    page: &Page<'a>,
     fonts: &mut Fonts,
-    assets: &mut Assets,
+    assets: &mut Assets<'a>,
     work: &mut usize,
     base: Matrix,
     width: f32,
@@ -268,6 +294,7 @@ fn read_as(
             stroke_device: true,
             line_width: 1.0,
             dashed: false,
+            clip: [0.0, 0.0, width, height],
         },
         saved: Vec::new(),
         tm: IDENTITY,
@@ -276,7 +303,7 @@ fn read_as(
     };
     let mut ops = page.typed_operations();
     reader.run(&mut ops, page.resources(), 0);
-    let links = links(page, base, reader.assets);
+    let links = links(page, base, reader.assets, reader.work);
     let mut out = reader.out;
     mark(&mut out, &links);
     out.glyphs.shrink_to_fit();
@@ -284,22 +311,31 @@ fn read_as(
     out
 }
 
+/// Pictures a page records at most.
+const MAX_PICTURES: usize = 1000;
+
 /// Link annotations a page keeps at most.
 const MAX_LINKS: usize = 500;
 
-/// The page's links to web and mail addresses: where each lies, mapped by
-/// `base`, and its index in `assets.links`, from 1.
-fn links(page: &Page, base: Matrix, assets: &mut Assets) -> Vec<([f32; 4], u32)> {
+/// The page's links to web and mail addresses: the boxes each covers, its
+/// quadrilaterals' bounds or else its rectangle, mapped by `base`, and its
+/// index in `assets.links`, from 1. Each annotation spends `work`.
+fn links(page: &Page, base: Matrix, assets: &mut Assets, work: &mut usize) -> Vec<([f32; 4], u32)> {
     let Some(annots) = page.raw().get::<Array>(b"Annots") else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for annot in annots.iter::<Dict>().take(MAX_LINKS) {
+    let mut seen = 0;
+    for annot in annots.iter::<Dict>() {
+        if seen >= MAX_LINKS || *work == 0 {
+            break;
+        }
+        *work -= 1;
         if annot.get::<Name>(b"Subtype").as_ref().map(|n| n.as_str()) != Some("Link") {
             continue;
         }
-        let (Some(rect), Some(action)) = (annot.get::<[f32; 4]>(b"Rect"), annot.get::<Dict>(b"A"))
-        else {
+        seen += 1;
+        let Some(action) = annot.get::<Dict>(b"A") else {
             continue;
         };
         if action.get::<Name>(b"S").as_ref().map(|n| n.as_str()) != Some("URI") {
@@ -311,20 +347,40 @@ fn links(page: &Page, base: Matrix, assets: &mut Assets) -> Vec<([f32; 4], u32)>
         else {
             continue;
         };
-        let [ax, ay, bx, by] = rect;
-        let (x0, y0) = apply(base, (ax, ay));
-        let (x1, y1) = apply(base, (bx, by));
-        let at = match assets.links.iter().position(|l| *l == uri) {
-            Some(at) => at,
-            None => {
-                assets.links.push(uri);
-                assets.links.len() - 1
+        // Each quadrilateral's corners, or the rectangle's.
+        let quads: Vec<f32> = annot
+            .get::<Array>(b"QuadPoints")
+            .map(|q| q.iter::<f32>().take(8 * 64).collect())
+            .unwrap_or_default();
+        let mut shapes: Vec<Vec<(f32, f32)>> = quads
+            .chunks_exact(8)
+            .map(|q| {
+                q.chunks_exact(2)
+                    .filter_map(|p| match p {
+                        &[x, y] => Some(apply(base, (x, y))),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .collect();
+        if shapes.is_empty() {
+            let Some([ax, ay, bx, by]) = annot.get::<[f32; 4]>(b"Rect") else {
+                continue;
+            };
+            shapes.push(vec![apply(base, (ax, ay)), apply(base, (bx, by))]);
+        }
+        let next = assets.links.len() as u32;
+        let at = *assets.known.entry(uri).or_insert_with_key(|uri| {
+            assets.links.push(uri.clone());
+            next
+        });
+        for points in shapes {
+            let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+            for (x, y) in points {
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
             }
-        };
-        out.push((
-            [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)],
-            at as u32 + 1,
-        ));
+            out.push(([x0, y0, x1, y1], at + 1));
+        }
     }
     out
 }
@@ -404,7 +460,7 @@ fn gray(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-fn cmyk(c: f32, m: f32, y: f32, k: f32) -> [u8; 3] {
+pub(crate) fn cmyk(c: f32, m: f32, y: f32, k: f32) -> [u8; 3] {
     let k = 1.0 - k.clamp(0.0, 1.0);
     [
         gray((1.0 - c.clamp(0.0, 1.0)) * k),
@@ -413,8 +469,8 @@ fn cmyk(c: f32, m: f32, y: f32, k: f32) -> [u8; 3] {
     ]
 }
 
-impl Reader<'_> {
-    fn run(&mut self, ops: &mut TypedIter, resources: &Resources, depth: u32) {
+impl<'a> Reader<'_, 'a> {
+    fn run(&mut self, ops: &mut TypedIter, resources: &Resources<'a>, depth: u32) {
         while let Some(op) = ops.next() {
             if *self.work == 0 {
                 return;
@@ -475,20 +531,18 @@ impl Reader<'_> {
                     let at = apply(self.state.ctm, (number(p.0), number(p.1)));
                     self.path.start = at;
                     self.path.current = at;
+                    self.reach(&[at]);
                 }
                 Op::LineTo(p) => {
                     let at = apply(self.state.ctm, (number(p.0), number(p.1)));
                     self.segment(at);
                 }
                 Op::CubicTo(c) => {
-                    self.path.current = apply(self.state.ctm, (number(c.4), number(c.5)))
+                    self.curve(&[c.0, c.1, c.2, c.3, c.4, c.5].map(number));
                 }
-                Op::CubicStartTo(c) => {
-                    self.path.current = apply(self.state.ctm, (number(c.2), number(c.3)));
-                }
-                Op::CubicEndTo(c) => {
-                    self.path.current = apply(self.state.ctm, (number(c.2), number(c.3)));
-                }
+                Op::CubicStartTo(c) => self.curve(&[c.0, c.1, c.2, c.3].map(number)),
+                Op::CubicEndTo(c) => self.curve(&[c.0, c.1, c.2, c.3].map(number)),
+                Op::ClipNonZero(_) | Op::ClipEvenOdd(_) => self.path.clip = true,
                 Op::ClosePath(_) => self.segment(self.path.start),
                 Op::RectPath(r) => self.rect([r.0, r.1, r.2, r.3].map(number)),
                 Op::StrokePath(_) => self.paint(true, false),
@@ -506,7 +560,10 @@ impl Reader<'_> {
                     self.segment(self.path.start);
                     self.paint(true, true);
                 }
-                Op::EndPath(_) => self.path = Path::default(),
+                Op::EndPath(_) => {
+                    let path = std::mem::take(&mut self.path);
+                    self.clip(&path);
+                }
                 Op::BeginText(_) => {
                     self.tm = IDENTITY;
                     self.tlm = IDENTITY;
@@ -585,7 +642,41 @@ impl Reader<'_> {
         self.state.color = device_color(&v).unwrap_or(self.state.color);
     }
 
+    /// A curve's points, the last its end, in user space.
+    fn curve(&mut self, xy: &[f32]) {
+        let points: Vec<(f32, f32)> = xy
+            .chunks_exact(2)
+            .filter_map(|p| Some(apply(self.state.ctm, (*p.first()?, *p.get(1)?))))
+            .collect();
+        self.reach(&points);
+        if let Some(&end) = points.last() {
+            self.path.current = end;
+        }
+    }
+
+    /// Widen the path's bounds to take `points`.
+    fn reach(&mut self, points: &[(f32, f32)]) {
+        for &(x, y) in points {
+            let e = self.path.extent.get_or_insert([x, y, x, y]);
+            *e = [e[0].min(x), e[1].min(y), e[2].max(x), e[3].max(y)];
+        }
+    }
+
+    /// A path ending as the clipping path: the clip narrows to its bounds.
+    fn clip(&mut self, path: &Path) {
+        if let (true, Some(e)) = (path.clip, path.extent) {
+            let c = &mut self.state.clip;
+            *c = [
+                c[0].max(e[0]),
+                c[1].max(e[1]),
+                c[2].min(e[2]),
+                c[3].min(e[3]),
+            ];
+        }
+    }
+
     fn segment(&mut self, to: (f32, f32)) {
+        self.reach(&[to]);
         let (x, y) = self.path.current;
         if self.path.segments.len() < MAX_RULES {
             self.path.segments.push([x, y, to.0, to.1]);
@@ -617,6 +708,7 @@ impl Reader<'_> {
     /// of no width, which bound cells drawn by shading alone.
     fn paint(&mut self, stroke: bool, fill: bool) {
         let path = std::mem::take(&mut self.path);
+        self.clip(&path);
         let out = &mut self.out;
         let kept = out.rules.len() + out.fills.len();
         let full = |out: &PageText| out.rules.len() >= MAX_RULES;
@@ -748,7 +840,7 @@ impl Reader<'_> {
     }
 
     /// A form is read in place; an image is only checked for covering the page.
-    fn x_object(&mut self, name: &Name, resources: &Resources, depth: u32) {
+    fn x_object(&mut self, name: &Name, resources: &Resources<'a>, depth: u32) {
         let Some(stream) = resources.get_x_object(name) else {
             return;
         };
@@ -760,40 +852,56 @@ impl Reader<'_> {
         }
     }
 
-    /// An image drawn: the unit square, as the CTM maps it onto the page.
-    fn picture(&mut self, stream: &Stream) {
+    /// An image drawn: the unit square, as the CTM maps it onto the page,
+    /// cut to the clipping path's bounds and the page.
+    fn picture(&mut self, stream: &Stream<'a>) {
         let m = self.state.ctm;
-        let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|p| apply(m, p));
-        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        for (x, y) in corners {
-            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
-        }
-        let (w, h) = (self.out.width, self.out.height);
-        if (x1 - x0) * (y1 - y0) > 0.5 * w * h {
-            self.out.covered = true;
-        }
-        // What shows of it on the page; specks and spacers aren't pictures.
-        let (x0, y0, x1, y1) = (x0.max(0.0), y0.max(0.0), x1.min(w), y1.min(h));
-        if !(x1 - x0 >= 2.0 && y1 - y0 >= 2.0) {
+        // The image's top-left and bottom-right corners (8.9.5).
+        let (ax, ay) = apply(m, (0.0, 1.0));
+        let (bx, by) = apply(m, (1.0, 0.0));
+        let (x0, y0, x1, y1) = (ax.min(bx), ay.min(by), ax.max(bx), ay.max(by));
+        let c = self.state.clip;
+        let shown = [x0.max(c[0]), y0.max(c[1]), x1.min(c[2]), y1.min(c[3])];
+        let [sx0, sy0, sx1, sy1] = shown;
+        // Specks and spacers aren't pictures; past the cap, a page draws a
+        // pattern, not pictures.
+        if !(sx1 - sx0 >= 2.0 && sy1 - sy0 >= 2.0) || self.out.pictures.len() >= MAX_PICTURES {
             return;
         }
         // Turned pictures would show unturned.
         if m[1].abs() + m[2].abs() > 0.01 * (m[0].abs() + m[3].abs()) {
-            self.assets.images.left_out += 1;
+            self.out.skewed += 1;
             return;
         }
-        if let Some(image) = self.assets.images.index(stream) {
-            self.out.pictures.push(Picture {
-                x0,
-                y0,
-                x1,
-                y1,
-                image,
-            });
+        if (sx1 - sx0) * (sy1 - sy0) > 0.5 * self.out.width * self.out.height {
+            self.out.covered = true;
         }
+        let (w, h) = ((x1 - x0).max(1e-3), (y1 - y0).max(1e-3));
+        let cut = [
+            (sx0 - x0) / w,
+            (sy0 - y0) / h,
+            (x1 - sx1) / w,
+            (y1 - sy1) / h,
+        ];
+        let flip = (bx < ax, by < ay);
+        let [l, t, r, b] = cut;
+        let (l, r) = if flip.0 { (r, l) } else { (l, r) };
+        let (t, b) = if flip.1 { (b, t) } else { (t, b) };
+        let image = self.assets.images.index(stream);
+        self.out.pictures.push(Picture {
+            x0: sx0,
+            y0: sy0,
+            x1: sx1,
+            y1: sy1,
+            image,
+            view: View {
+                crop: [l, t, r, b],
+                flip,
+            },
+        });
     }
 
-    fn form(&mut self, stream: &Stream, resources: &Resources, depth: u32) {
+    fn form(&mut self, stream: &Stream<'a>, resources: &Resources<'a>, depth: u32) {
         if *self.work < FORM_WORK {
             *self.work = 0;
             return;

@@ -63,7 +63,7 @@ impl fmt::Display for Error {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Report {
     pub pages: usize,
-    /// Pages that are a picture without text: scans, which need OCR.
+    /// Pages that are a picture without text: scans, kept as pictures.
     pub scanned: usize,
     /// Characters whose font doesn't say what they are.
     pub unknown: usize,
@@ -100,6 +100,7 @@ pub fn convert(data: Vec<u8>) -> Result<Converted, Error> {
         report.pages += 1;
         report.unknown += read.unknown;
         report.turned += read.turned;
+        report.pictures += read.skewed;
         if read.covered && read.glyphs.iter().all(|g| g.ch.is_whitespace()) {
             report.scanned += 1;
         }
@@ -110,74 +111,14 @@ pub fn convert(data: Vec<u8>) -> Result<Converted, Error> {
         .iter()
         .map(|f| (f.bold, f.italic, f.fixed))
         .collect();
-    let flow = reflow::reflow(&pages, &styles, &mut work);
+    let flow = reflow::reflow(&pages, &styles, &mut work, &mut |i| assets.images.read(i));
     drop(pages);
     if work == 0 {
         return Err(Error::TooLarge);
     }
-    report.pictures = assets.images.left_out;
-    let defaults = write::defaults(&flow.paragraphs());
-    let mut package = write::Package::default();
-    let (document, document_rels) = write::document(&flow, &fonts.list, &defaults, &mut package);
-    let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
-    // The header and footer, default and first page, as present.
-    let mut fixed = String::from(write::DOCUMENT_RELS);
-    let mut margins = Vec::new();
-    let variants = write::margin_parts(&flow.margins);
-    let even = variants.iter().skip(2).step_by(3).any(Option::is_some);
-    for (i, ((kind, _, id), variant)) in write::MARGIN_PARTS.iter().zip(variants).enumerate() {
-        let Some((lines, width)) = variant else {
-            continue;
-        };
-        let name = format!("{kind}{}.xml", i % 3 + 1);
-        let tag = if *kind == "header" { "hdr" } else { "ftr" };
-        let (xml, rels) = write::margin(tag, lines, width, &fonts.list, &defaults, &mut package);
-        fixed.push_str(&format!(
-            r#"<Relationship Id="{id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}" Target="{name}"/>"#
-        ));
-        if !rels.is_empty() {
-            let rels = write::rels("", &rels, &package, &assets.images.list, &assets.links);
-            parts.push((format!("word/_rels/{name}.rels"), rels.into_bytes()));
-        }
-        parts.push((format!("word/{name}"), xml.into_bytes()));
-        margins.push(name);
-    }
-    let rels = write::rels(
-        &fixed,
-        &document_rels,
-        &package,
-        &assets.images.list,
-        &assets.links,
-    );
-    let numbering = write::numbering(&flow.lists);
-    let styles = write::styles(&fonts.list, &defaults);
-    let mut out: Vec<(String, Vec<u8>)> = vec![
-        (
-            "[Content_Types].xml".into(),
-            write::content_types(&margins).into_bytes(),
-        ),
-        (
-            "_rels/.rels".into(),
-            write::PACKAGE_RELS.as_bytes().to_vec(),
-        ),
-        ("word/document.xml".into(), document.into_bytes()),
-        ("word/styles.xml".into(), styles.into_bytes()),
-        ("word/numbering.xml".into(), numbering.into_bytes()),
-        (
-            "word/settings.xml".into(),
-            write::settings(even).into_bytes(),
-        ),
-        ("word/_rels/document.xml.rels".into(), rels.into_bytes()),
-    ];
-    out.extend(parts);
-    // Each picture written once, taken out of the document's pictures.
-    for (slot, &image) in package.media.iter().enumerate() {
-        if let Some(media) = assets.images.list.get_mut(image).and_then(Option::take) {
-            let name = format!("word/media/image{}.{}", slot + 1, media.extension());
-            out.push((name, media.data));
-        }
-    }
-    Ok(Converted { parts: out, report })
+    report.pictures += assets.images.left_out;
+    let parts = write::package(&flow, &fonts.list, &mut assets.images.list, &assets.links);
+    Ok(Converted { parts, report })
 }
 
 #[cfg(test)]
