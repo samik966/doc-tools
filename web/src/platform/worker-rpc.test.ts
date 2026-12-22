@@ -38,6 +38,24 @@ describe('createWorkerClient', () => {
     expect(spawned).toHaveLength(2);
   });
 
+  it('reports an engine that fails to load offline as needing a connection', async () => {
+    vi.stubGlobal('navigator', { onLine: false });
+    try {
+      const client = createWorkerClient<{ count: () => number }>(
+        () =>
+          new FakeWorker(() => ({
+            ok: false,
+            code: 'unexpected',
+            message: 'Failed to fetch.',
+            fatal: false,
+          })) as unknown as Worker,
+      );
+      await expect(client.call('count', [])).rejects.toMatchObject({ code: 'offline' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('terminates an idle worker and starts a new one on the next call', async () => {
     vi.useFakeTimers();
     try {

@@ -15,7 +15,7 @@
  *   after the call's arguments (so worker functions take no optional
  *   parameters), and the caller passes `onProgress` to `call`.
  */
-import { EngineError } from './errors';
+import { EngineError, offlineError } from './errors';
 
 type AnyFn = (...args: never[]) => unknown;
 
@@ -94,6 +94,9 @@ export interface WorkerClientOptions {
   idleMs?: number;
 }
 
+/** Only a browser that knows it has no network says so; elsewhere `onLine` is undefined. */
+const offline = () => globalThis.navigator?.onLine === false;
+
 /** Main-thread side. Creates the worker lazily on the first call. */
 export function createWorkerClient<T extends WorkerApi>(
   spawn: () => Worker,
@@ -109,11 +112,11 @@ export function createWorkerClient<T extends WorkerApi>(
 
   /** Fail every pending call and start a fresh worker on the next one. */
   const discard = (w: Worker) => {
-    for (const entry of pending.values()) {
-      entry.reject(
-        new EngineError('worker_crashed', 'The engine stopped unexpectedly. Please try again.'),
-      );
-    }
+    // A worker script that can't be fetched fails the same way as one that crashes.
+    const error = offline()
+      ? offlineError()
+      : new EngineError('worker_crashed', 'The engine stopped unexpectedly. Please try again.');
+    for (const entry of pending.values()) entry.reject(error);
     pending.clear();
     w.terminate();
     if (worker === w) worker = undefined;
@@ -139,6 +142,8 @@ export function createWorkerClient<T extends WorkerApi>(
       }
       pending.delete(res.id);
       if (res.ok) entry.resolve(res.value);
+      // An engine's files that failed to download arrive as an unexpected error.
+      else if (res.code === 'unexpected' && offline()) entry.reject(offlineError());
       else entry.reject(new EngineError(res.code, res.message));
       if (!res.ok && res.fatal) discard(w);
       else settled(w);

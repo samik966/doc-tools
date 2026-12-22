@@ -233,6 +233,26 @@
           }
         }
       }
+    },
+    {
+      "includes": ["src/sw/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": ["@/**", "../**"],
+                    "message": "The service worker runs apart from the app: only its own files."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
     }
   ]
 }

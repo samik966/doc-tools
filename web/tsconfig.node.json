@@ -2,7 +2,8 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "lib": ["ES2023"],
-    "types": ["node"]
+    "types": ["node"],
+    "allowImportingTsExtensions": true
   },
-  "include": ["e2e", "vite.config.ts", "playwright.config.ts"]
+  "include": ["e2e", "vite", "vite.config.ts", "playwright.config.ts"]
 }
