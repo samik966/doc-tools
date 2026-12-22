@@ -12,9 +12,7 @@ export function UpdateNotice() {
     <div className={styles.notice} role="status">
       <div className={`${styles.row} wrap`}>
         <span className={styles.text}>A new version is ready.</span>
-        <Button onClick={applyUpdate}>
-          Reload
-        </Button>
+        <Button onClick={applyUpdate}>Reload</Button>
         <Button variant="quiet" onClick={() => setLater(true)}>
           Later
         </Button>
