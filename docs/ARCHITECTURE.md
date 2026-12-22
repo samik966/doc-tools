@@ -34,7 +34,7 @@ doc-tools/
 │  │                         pdf-render: page rendering; typeset: fonts, line breaking,
 │  │                         pagination, PDF output; docx: reads Word documents into typeset;
 │  │                         pdf-image: JPEG and PNG embedding (Images to PDF, Word to PDF);
-│  │                         pdf-docx: reads a PDF's text, lists and tables into a Word document
+│  │                         pdf-docx: reads a PDF's text, lists, tables, pictures and links into a Word document
 │  └─ wasm/<engine>/         pdf, render, docx, pdf-docx: one wasm module each, built separately
 ├─ web/                      Vite + React app
 │  └─ src/
