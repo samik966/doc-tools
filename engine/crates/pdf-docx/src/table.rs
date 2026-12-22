@@ -9,12 +9,15 @@ use crate::text::{Fill, Rule};
 const SNAP: f32 = 2.0;
 /// Lines a page may have for tables to be looked for: past it, a drawing.
 const MAX_SEGMENTS: usize = 2_000;
+/// Grid units a table may have.
+const MAX_UNITS: usize = 5_000;
 
 /// A border: thickness in points and colour.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Border {
     pub width: f32,
     pub color: [u8; 3],
+    pub dashed: bool,
 }
 
 /// A cell of a grid: the rows and columns it covers (end exclusive), its
@@ -66,25 +69,17 @@ impl Grid {
     }
 }
 
-/// Lines merged along their length: horizontal or vertical, the position
-/// across, extent, and the thickest width and its colour.
-#[derive(Debug, Clone, Copy)]
-struct Segment {
-    horizontal: bool,
-    at: f32,
-    from: f32,
-    to: f32,
-    width: f32,
-    color: [u8; 3],
-}
-
-/// The tables a page's lines draw, largest first.
-pub fn grids(rules: &[Rule], fills: &[Fill]) -> Vec<Grid> {
+/// The tables a page's lines draw, largest first. Finding which lines
+/// meet costs `work`, one per pair compared; out of it, none are found.
+pub fn grids(rules: &[Rule], fills: &[Fill], work: &mut usize) -> Vec<Grid> {
     let segments = merge(rules);
     if segments.len() > MAX_SEGMENTS {
         return Vec::new();
     }
-    let mut out: Vec<Grid> = components(&segments)
+    let Some(parts) = components(&segments, work) else {
+        return Vec::new();
+    };
+    let mut out: Vec<Grid> = parts
         .into_iter()
         .filter_map(|part| grid(&part, fills))
         .collect();
@@ -92,26 +87,17 @@ pub fn grids(rules: &[Rule], fills: &[Fill]) -> Vec<Grid> {
     out
 }
 
-/// Collinear lines that touch or overlap, joined.
-fn merge(rules: &[Rule]) -> Vec<Segment> {
-    let mut sorted: Vec<Segment> = rules
-        .iter()
-        .map(|r| Segment {
-            horizontal: r.horizontal,
-            at: r.at,
-            from: r.from,
-            to: r.to,
-            width: r.width,
-            color: r.color,
-        })
-        .collect();
+/// Collinear lines that touch or overlap, joined; the thickest gives the
+/// width, colour and dash.
+fn merge(rules: &[Rule]) -> Vec<Rule> {
+    let mut sorted: Vec<Rule> = rules.to_vec();
     sorted.sort_by(|a, b| {
         a.horizontal
             .cmp(&b.horizontal)
             .then(a.at.total_cmp(&b.at))
             .then(a.from.total_cmp(&b.from))
     });
-    let mut out: Vec<Segment> = Vec::with_capacity(sorted.len());
+    let mut out: Vec<Rule> = Vec::with_capacity(sorted.len());
     for s in sorted {
         // Compare with the last few kept at about this position: those
         // at one position are apart and in order, so the last reaches
@@ -127,8 +113,7 @@ fn merge(rules: &[Rule]) -> Vec<Segment> {
                 o.from = o.from.min(s.from);
                 o.to = o.to.max(s.to);
                 if s.width > o.width {
-                    o.width = s.width;
-                    o.color = s.color;
+                    (o.width, o.color, o.dashed) = (s.width, s.color, s.dashed);
                 }
             }
             None => out.push(s),
@@ -137,22 +122,24 @@ fn merge(rules: &[Rule]) -> Vec<Segment> {
     out
 }
 
-/// Whether a horizontal and a vertical line meet.
-fn meet(h: &Segment, v: &Segment) -> bool {
-    v.at >= h.from - SNAP && v.at <= h.to + SNAP && h.at >= v.from - SNAP && h.at <= v.to + SNAP
-}
-
-/// Lines that meet, in groups.
-fn components(segments: &[Segment]) -> Vec<Vec<Segment>> {
+/// Lines that meet, in groups: each horizontal line against the vertical
+/// ones within its length, found by position. `None` when out of work.
+fn components(segments: &[Rule], work: &mut usize) -> Option<Vec<Vec<Rule>>> {
     let mut parent: Vec<usize> = (0..segments.len()).collect();
-    for (i, a) in segments.iter().enumerate() {
-        for (j, b) in segments.iter().enumerate().skip(i + 1) {
-            let touch = match (a.horizontal, b.horizontal) {
-                (true, false) => meet(a, b),
-                (false, true) => meet(b, a),
-                _ => false,
-            };
-            if touch {
+    let mut verticals: Vec<usize> = (0..segments.len())
+        .filter(|&i| segments.get(i).is_some_and(|s| !s.horizontal))
+        .collect();
+    let at = |i: &usize| segments.get(*i).map_or(0.0, |s| s.at);
+    verticals.sort_by(|a, b| at(a).total_cmp(&at(b)));
+    for (i, h) in segments.iter().enumerate().filter(|(_, s)| s.horizontal) {
+        let start = verticals.partition_point(|j| at(j) < h.from - SNAP);
+        for &j in verticals.iter().skip(start) {
+            let Some(v) = segments.get(j) else { continue };
+            if v.at > h.to + SNAP {
+                break;
+            }
+            *work = work.checked_sub(1)?;
+            if h.at >= v.from - SNAP && h.at <= v.to + SNAP {
                 let (ra, rb) = (find(&mut parent, i), find(&mut parent, j));
                 if let Some(slot) = parent.get_mut(ra) {
                     *slot = rb;
@@ -160,15 +147,21 @@ fn components(segments: &[Segment]) -> Vec<Vec<Segment>> {
             }
         }
     }
-    let mut groups: Vec<(usize, Vec<Segment>)> = Vec::new();
-    for (i, s) in segments.iter().enumerate() {
-        let r = find(&mut parent, i);
-        match groups.iter_mut().find(|g| g.0 == r) {
-            Some(g) => g.1.push(*s),
-            None => groups.push((r, vec![*s])),
+    let mut roots: Vec<(usize, usize)> = (0..segments.len())
+        .map(|i| (find(&mut parent, i), i))
+        .collect();
+    roots.sort_unstable();
+    let mut groups: Vec<Vec<Rule>> = Vec::new();
+    let mut last = None;
+    for (root, i) in roots {
+        let Some(s) = segments.get(i) else { continue };
+        match groups.last_mut() {
+            Some(g) if last == Some(root) => g.push(*s),
+            _ => groups.push(vec![*s]),
         }
+        last = Some(root);
     }
-    groups.into_iter().map(|g| g.1).collect()
+    Some(groups)
 }
 
 /// Positions closer than `SNAP`, as one: the mean of each cluster.
@@ -189,7 +182,7 @@ fn cluster(mut values: Vec<f32>) -> Vec<f32> {
 }
 
 /// Of `lines` at one position, the thickest that covers `mid`.
-fn line_at<'a>(lines: Option<&Vec<&'a Segment>>, mid: f32) -> Option<&'a Segment> {
+fn line_at<'a>(lines: Option<&Vec<&'a Rule>>, mid: f32) -> Option<&'a Rule> {
     lines?
         .iter()
         .copied()
@@ -198,7 +191,7 @@ fn line_at<'a>(lines: Option<&Vec<&'a Segment>>, mid: f32) -> Option<&'a Segment
 }
 
 /// The lines at each of `bounds`.
-fn index<'a>(lines: &[&'a Segment], bounds: &[f32]) -> Vec<Vec<&'a Segment>> {
+fn index<'a>(lines: &[&'a Rule], bounds: &[f32]) -> Vec<Vec<&'a Rule>> {
     bounds
         .iter()
         .map(|&b| {
@@ -226,18 +219,21 @@ fn find(group: &mut [usize], mut i: usize) -> usize {
     i
 }
 
-fn border(s: Option<&Segment>) -> Option<Border> {
+fn border(s: Option<&Rule>) -> Option<Border> {
     s.filter(|s| s.width > 0.0).map(|s| Border {
         width: s.width,
         color: s.color,
+        dashed: s.dashed,
     })
 }
 
-/// The grid of one group of lines, if it makes a table: two columns or
-/// more, and two cells or more, each a rectangle of the grid.
-fn grid(part: &[Segment], fills: &[Fill]) -> Option<Grid> {
-    let (hs, vs): (Vec<&Segment>, Vec<&Segment>) = part.iter().partition(|s| s.horizontal);
-    if hs.is_empty() || vs.is_empty() {
+/// The grid of one group of lines, if it makes a table: two lines or more
+/// each way, two columns or more, and two cells or more, each a rectangle
+/// of the grid.
+fn grid(part: &[Rule], fills: &[Fill]) -> Option<Grid> {
+    let (hs, vs): (Vec<&Rule>, Vec<&Rule>) = part.iter().partition(|s| s.horizontal);
+    // A rule meeting a divider is a page layout, not a table.
+    if hs.len() < 2 || vs.len() < 2 {
         return None;
     }
     // Boundaries: where the lines run, and the ends of the other way's
@@ -248,7 +244,7 @@ fn grid(part: &[Segment], fills: &[Fill]) -> Option<Grid> {
     ys.extend(vs.iter().flat_map(|s| [s.from, s.to]));
     let (xs, ys) = (cluster(xs), cluster(ys));
     let (cols, rows) = (xs.len().checked_sub(1)?, ys.len().checked_sub(1)?);
-    if cols < 2 || rows < 1 || cols * rows > 5_000 {
+    if cols < 2 || rows < 1 || cols * rows > MAX_UNITS {
         return None;
     }
     let mid = |v: &[f32], i: usize| match (v.get(i), v.get(i + 1)) {
@@ -276,12 +272,13 @@ fn grid(part: &[Segment], fills: &[Fill]) -> Option<Grid> {
             }
         }
     }
-    // Each group's last row and column, and its size.
-    let mut extent: Vec<(usize, usize, usize)> = vec![(0, 0, 0); rows * cols];
+    // Each group's first and last column, last row, and size.
+    let mut extent: Vec<(usize, usize, usize, usize)> = vec![(usize::MAX, 0, 0, 0); rows * cols];
     for unit in 0..rows * cols {
         let root = find(&mut group, unit);
         if let Some(e) = extent.get_mut(root) {
-            *e = (e.0.max(unit / cols), e.1.max(unit % cols), e.2 + 1);
+            let (r, c) = (unit / cols, unit % cols);
+            *e = (e.0.min(c), e.1.max(c), e.2.max(r), e.3 + 1);
         }
     }
     let fills: Vec<&Fill> = {
@@ -297,10 +294,11 @@ fn grid(part: &[Segment], fills: &[Fill]) -> Option<Grid> {
             continue;
         }
         let (r0, c0) = (unit / cols, unit % cols);
-        let (last_row, last_col, size) = extent.get(unit).copied()?;
+        let (first_col, last_col, last_row, size) = extent.get(unit).copied()?;
         let (r1, c1) = (last_row + 1, last_col + 1);
-        // Groups that aren't rectangles: not a table.
-        if size != (r1 - r0) * (c1 - c0) {
+        // A group is a rectangle when it starts at its root's column and
+        // fills its bounds; otherwise this isn't a table.
+        if first_col != c0 || size != (r1 - r0) * (c1 - c0) {
             return None;
         }
         let (cx, cy) = (
@@ -357,7 +355,13 @@ mod tests {
             to,
             width: 0.5,
             color: [0, 0, 0],
+            dashed: false,
         }
+    }
+
+    fn found(rules: &[Rule], fills: &[Fill]) -> Vec<Grid> {
+        let mut work = usize::MAX;
+        grids(rules, fills, &mut work)
     }
 
     fn v(at: f32, from: f32, to: f32) -> Rule {
@@ -381,7 +385,7 @@ mod tests {
             v(250.0, 120.0, 160.0),
             v(350.0, 100.0, 160.0),
         ];
-        let grids = grids(&rules, &[]);
+        let grids = found(&rules, &[]);
         assert_eq!(grids.len(), 1);
         let g = &grids[0];
         assert_eq!(g.xs, [50.0, 150.0, 250.0, 350.0]);
@@ -405,6 +409,37 @@ mod tests {
     }
 
     #[test]
+    fn leaves_cells_that_are_not_rectangles() {
+        // Two by three, with lines left out so that a staircase of four
+        // units is one region: (0,1), (0,2), (1,1) and (1,0).
+        let rules = [
+            h(100.0, 50.0, 350.0),
+            h(120.0, 50.0, 150.0),
+            h(120.0, 250.0, 350.0),
+            h(140.0, 50.0, 350.0),
+            v(50.0, 100.0, 140.0),
+            v(150.0, 100.0, 120.0),
+            v(250.0, 120.0, 140.0),
+            v(350.0, 100.0, 140.0),
+        ];
+        assert!(found(&rules, &[]).is_empty());
+    }
+
+    #[test]
+    fn stops_when_out_of_work() {
+        let rules = [
+            h(100.0, 50.0, 350.0),
+            h(200.0, 50.0, 350.0),
+            v(50.0, 100.0, 200.0),
+            v(200.0, 100.0, 200.0),
+            v(350.0, 100.0, 200.0),
+        ];
+        let mut work = 3;
+        assert!(grids(&rules, &[], &mut work).is_empty());
+        assert_eq!(work, 0);
+    }
+
+    #[test]
     fn leaves_a_lone_box_and_separate_lines() {
         let frame = [
             h(100.0, 50.0, 350.0),
@@ -412,8 +447,10 @@ mod tests {
             v(50.0, 100.0, 200.0),
             v(350.0, 100.0, 200.0),
         ];
-        assert!(grids(&frame, &[]).is_empty());
-        assert!(grids(&[h(100.0, 50.0, 350.0), h(300.0, 50.0, 350.0)], &[]).is_empty());
+        assert!(found(&frame, &[]).is_empty());
+        assert!(found(&[h(100.0, 50.0, 350.0), h(300.0, 50.0, 350.0)], &[]).is_empty());
+        // A rule under a heading meeting a column divider: a page layout.
+        assert!(found(&[h(50.0, 50.0, 550.0), v(200.0, 50.0, 800.0)], &[]).is_empty());
     }
 
     #[test]
@@ -447,7 +484,7 @@ mod tests {
                 .map(|r| Rule { width: 0.0, ..r }),
             );
         }
-        let g = &grids(&rules, &fills)[0];
+        let g = &found(&rules, &fills)[0];
         assert_eq!(g.cells.len(), 2);
         assert_eq!(g.cells[1].fill, Some([100, 100, 100]));
         assert_eq!(g.cells[0].borders, [None; 4]);

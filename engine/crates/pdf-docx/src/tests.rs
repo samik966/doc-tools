@@ -282,3 +282,41 @@ fn writes_separation_text_black_and_drops_text_off_the_page() {
     assert_eq!(ps[0].1, "Shown");
     assert!(!doc.contains("w:color"), "{doc}");
 }
+
+#[test]
+fn writes_a_drawn_table_before_a_page_of_another_size() {
+    // A two-by-two grid, dashed, its top row shaded in a spot colour, then
+    // a landscape page.
+    let grid = "/CS0 cs 1 scn 72 680 100 20 re 172 680 100 20 re f \
+                0 G 0.5 w [2 2] 0 d \
+                72 700 m 272 700 l 72 680 m 272 680 l 72 660 m 272 660 l \
+                72 700 m 72 660 l 172 700 m 172 660 l 272 700 m 272 660 l S \
+                BT /F 10 Tf 76 686 Td (A) Tj 100 0 Td (B) Tj -100 -20 Td (C) Tj 100 0 Td (D) Tj ET";
+    let bodies = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R \
+         /Resources << /Font << /F 5 0 R >> \
+         /ColorSpace << /CS0 [/Separation /Spot /DeviceCMYK 6 0 R] >> >> >>"
+            .to_string(),
+        stream("", grid),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 1] /N 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 792 612] /Contents 8 0 R \
+         /Resources << /Font << /F 5 0 R >> >> >>"
+            .to_string(),
+        stream("", "BT /F 10 Tf 72 500 Td (Wide) Tj ET"),
+    ];
+    let c = convert(pdf(&bodies)).unwrap();
+    let doc = part(&c, "word/document.xml");
+    assert_eq!(doc.matches("<w:tbl>").count(), 1, "{doc}");
+    // The spot colour can't be read: no shading, rather than black.
+    assert!(!doc.contains("<w:shd"), "{doc}");
+    assert!(doc.contains(r#"<w:top w:val="dashed" w:sz="4""#), "{doc}");
+    // The section ends in the paragraph after the table, its run
+    // properties first.
+    assert!(
+        doc.contains(r#"</w:tbl><w:p><w:pPr><w:spacing w:line="20" w:lineRule="exact"/><w:rPr><w:sz w:val="2"/></w:rPr><w:sectPr>"#),
+        "{doc}"
+    );
+}

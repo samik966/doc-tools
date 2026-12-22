@@ -62,6 +62,7 @@ pub struct Rule {
     /// Thickness; 0 for an edge of a filled box, which shows no line.
     pub width: f32,
     pub color: [u8; 3],
+    pub dashed: bool,
 }
 
 /// A filled upright box larger than a line: a cell's shading.
@@ -142,6 +143,8 @@ struct State {
     stroke: [u8; 3],
     stroke_device: bool,
     line_width: f32,
+    /// Strokes are dashed or dotted.
+    dashed: bool,
 }
 
 /// The path being built, in page space: its straight segments and boxes.
@@ -236,6 +239,7 @@ fn read_as(
             stroke: [0, 0, 0],
             stroke_device: true,
             line_width: 1.0,
+            dashed: false,
         },
         saved: Vec::new(),
         tm: IDENTITY,
@@ -325,6 +329,11 @@ impl Reader<'_> {
                     self.state.stroke = device_color(&v).unwrap_or(self.state.stroke);
                 }
                 Op::LineWidth(w) => self.state.line_width = number(w.0).abs(),
+                Op::DashPattern(d) => {
+                    self.state.dashed =
+                        d.0.iter::<hayro_syntax::object::Number>()
+                            .any(|n| number(n) > 0.0);
+                }
                 Op::MoveTo(p) => {
                     let at = apply(self.state.ctm, (number(p.0), number(p.1)));
                     self.path.start = at;
@@ -472,6 +481,7 @@ impl Reader<'_> {
     fn paint(&mut self, stroke: bool, fill: bool) {
         let path = std::mem::take(&mut self.path);
         let out = &mut self.out;
+        let kept = out.rules.len() + out.fills.len();
         let full = |out: &PageText| out.rules.len() >= MAX_RULES;
         if stroke {
             let [a, b, c, d, ..] = self.state.ctm;
@@ -481,11 +491,14 @@ impl Reader<'_> {
                     break;
                 }
                 if let Some(rule) = upright(x0, y0, x1, y1, width, self.state.stroke) {
-                    out.rules.push(rule);
+                    out.rules.push(Rule {
+                        dashed: self.state.dashed,
+                        ..rule
+                    });
                 }
             }
         }
-        if fill && !(self.state.color == [255, 255, 255]) {
+        if fill && self.state.color != [255, 255, 255] {
             let color = self.state.color;
             for [x0, y0, x1, y1] in path.boxes {
                 if full(out) {
@@ -501,13 +514,17 @@ impl Reader<'_> {
                     };
                     out.rules.extend(rule);
                 } else if w * h < 0.5 * out.width * out.height {
-                    out.fills.push(Fill {
-                        x0,
-                        y0,
-                        x1,
-                        y1,
-                        color,
-                    });
+                    // Shading in a colour read from a device space; a box in
+                    // another (a spot colour, a pattern) still bounds a cell.
+                    if self.state.device {
+                        out.fills.push(Fill {
+                            x0,
+                            y0,
+                            x1,
+                            y1,
+                            color,
+                        });
+                    }
                     for (sx0, sy0, sx1, sy1) in [
                         (x0, y0, x1, y0),
                         (x0, y1, x1, y1),
@@ -519,6 +536,9 @@ impl Reader<'_> {
                 }
             }
         }
+        // What a page keeps counts against the work, as its characters do.
+        let added = out.rules.len() + out.fills.len() - kept;
+        *self.work = self.work.saturating_sub(added);
     }
 
     fn next_line(&mut self, tx: f32, ty: f32) {
@@ -689,6 +709,7 @@ fn upright(x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: [u8; 3]) -> Op
         to: a.max(b),
         width,
         color,
+        dashed: false,
     };
     if dy < 0.5 && dx >= 1.0 {
         Some(rule(true, (y0 + y1) / 2.0, x0, x1))

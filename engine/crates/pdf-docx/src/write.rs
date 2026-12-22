@@ -5,9 +5,8 @@
 
 use crate::font::Font;
 use crate::reflow::{
-    Align, Block, Cell, Flow, Format, List, Numbering, Paragraph, Punct, Run, Setup, Table,
+    Align, Block, Border, Cell, Flow, Format, List, Numbering, Paragraph, Punct, Run, Setup, Table,
 };
-use crate::table::Border;
 use std::fmt::Write;
 
 const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -228,10 +227,12 @@ fn spacer(out: &mut String, page_break: bool, height: f32, end: Option<&Setup>) 
         r#"<w:spacing w:line="{}" w:lineRule="exact"/>"#,
         twips(height.max(1.0))
     );
+    // Run properties come before a section's in a paragraph's.
+    out.push_str(r#"<w:rPr><w:sz w:val="2"/></w:rPr>"#);
     if let Some(setup) = end {
         section(out, setup);
     }
-    out.push_str(r#"<w:rPr><w:sz w:val="2"/></w:rPr></w:pPr></w:p>"#);
+    out.push_str("</w:pPr></w:p>");
 }
 
 fn border(out: &mut String, side: &str, border: Option<Border>) {
@@ -240,7 +241,8 @@ fn border(out: &mut String, side: &str, border: Option<Border>) {
             let [r, g, bl] = b.color;
             let _ = write!(
                 out,
-                r#"<w:{side} w:val="single" w:sz="{}" w:space="0" w:color="{r:02X}{g:02X}{bl:02X}"/>"#,
+                r#"<w:{side} w:val="{}" w:sz="{}" w:space="0" w:color="{r:02X}{g:02X}{bl:02X}"/>"#,
+                if b.dashed { "dashed" } else { "single" },
                 ((b.width * 8.0).round() as i32).clamp(2, 96)
             );
         }
@@ -251,37 +253,42 @@ fn border(out: &mut String, side: &str, border: Option<Border>) {
 }
 
 fn cell(out: &mut String, t: &Table, c: &Cell, row: usize, fonts: &[Font], defaults: &Defaults) {
-    let width: f32 = t.columns.iter().skip(c.c0).take(c.c1 - c.c0).sum();
+    let width: f32 = t
+        .columns
+        .iter()
+        .skip(c.grid.c0)
+        .take(c.grid.c1 - c.grid.c0)
+        .sum();
     let _ = write!(
         out,
         r#"<w:tc><w:tcPr><w:tcW w:w="{}" w:type="dxa"/>"#,
         twips(width)
     );
-    if c.c1 - c.c0 > 1 {
-        let _ = write!(out, r#"<w:gridSpan w:val="{}"/>"#, c.c1 - c.c0);
+    if c.grid.c1 - c.grid.c0 > 1 {
+        let _ = write!(out, r#"<w:gridSpan w:val="{}"/>"#, c.grid.c1 - c.grid.c0);
     }
-    if c.r1 - c.r0 > 1 {
-        out.push_str(if row == c.r0 {
+    if c.grid.r1 - c.grid.r0 > 1 {
+        out.push_str(if row == c.grid.r0 {
             r#"<w:vMerge w:val="restart"/>"#
         } else {
             "<w:vMerge/>"
         });
     }
     out.push_str("<w:tcBorders>");
-    let [top, right, bottom, left] = c.borders;
+    let [top, right, bottom, left] = c.grid.borders;
     border(out, "top", top);
     border(out, "left", left);
     border(out, "bottom", bottom);
     border(out, "right", right);
     out.push_str("</w:tcBorders>");
-    if let Some([r, g, b]) = c.fill {
+    if let Some([r, g, b]) = c.grid.fill {
         let _ = write!(
             out,
             r#"<w:shd w:val="clear" w:color="auto" w:fill="{r:02X}{g:02X}{b:02X}"/>"#
         );
     }
     out.push_str("</w:tcPr>");
-    if row == c.r0 && !c.paragraphs.is_empty() {
+    if row == c.grid.r0 && !c.paragraphs.is_empty() {
         for p in &c.paragraphs {
             paragraph(out, p, fonts, defaults, None);
         }
@@ -317,9 +324,9 @@ fn table(out: &mut String, t: &Table, fonts: &[Font], defaults: &Defaults) {
         let mut cells: Vec<&Cell> = t
             .cells
             .iter()
-            .filter(|c| c.r0 <= row && row < c.r1)
+            .filter(|c| c.grid.r0 <= row && row < c.grid.r1)
             .collect();
-        cells.sort_by_key(|c| c.c0);
+        cells.sort_by_key(|c| c.grid.c0);
         for c in cells {
             cell(out, t, c, row, fonts, defaults);
         }

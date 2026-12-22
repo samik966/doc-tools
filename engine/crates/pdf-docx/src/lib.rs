@@ -105,8 +105,11 @@ pub fn convert(data: Vec<u8>) -> Result<Converted, Error> {
         .iter()
         .map(|f| (f.bold, f.italic, f.fixed))
         .collect();
-    let flow = reflow::reflow(&pages, &styles);
+    let flow = reflow::reflow(&pages, &styles, &mut work);
     drop(pages);
+    if work == 0 {
+        return Err(Error::TooLarge);
+    }
     let defaults = write::defaults(&flow.paragraphs());
     let document = write::document(&flow, &fonts.list, &defaults);
     let numbering = write::numbering(&flow.lists);
