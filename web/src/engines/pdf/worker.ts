@@ -30,6 +30,9 @@ export interface PictureOptions {
   quality: number;
 }
 
+/** JPEG pictures encoded at once, and the pixels they may hold together. */
+const IN_FLIGHT = 2;
+const IN_FLIGHT_PIXELS = 50_000_000;
 /** A new JPEG must save at least this share of the old picture's bytes. */
 const MIN_SAVING = 0.1;
 
@@ -126,35 +129,70 @@ async function withPictures(
   progress?: Progress,
 ): Promise<Uint8Array> {
   const found = new wasm.Pictures(input, options.ppi);
-  const chosen: number[] = [];
-  const sizes: number[] = [];
-  const jpegs: Uint8Array[] = [];
+  const results: (Uint8Array | undefined)[] = [];
+  const running = new Map<number, Promise<void>>();
+  let pixels = 0;
+  let done = 0;
+  const list = found.list();
+  const count = list.length / 6;
+  const row = (i: number) =>
+    Array.from(list.subarray(i * 6, i * 6 + 6)) as [number, number, number, number, number, number];
   try {
-    const list = found.list();
-    const count = list.length / 6;
     for (let i = 0; i < count; i++) {
-      const [width, height, targetWidth, targetHeight, source, stored] = Array.from(
-        list.subarray(i * 6, i * 6 + 6),
-      ) as [number, number, number, number, number, number];
+      const [width, height, targetWidth, targetHeight, source] = row(i);
       const kind = SOURCES[source];
-      let jpeg: Uint8Array | undefined;
+      const size = width * height;
+      // JPEGs overlap; samples, which are large once inflated, go alone.
+      const limit = kind === 'jpeg' ? IN_FLIGHT : 1;
+      while (
+        running.size >= limit ||
+        (running.size > 0 && (kind !== 'jpeg' || pixels + size > IN_FLIGHT_PIXELS))
+      )
+        await Promise.race(running.values());
+      let data: Uint8Array | undefined;
       try {
-        const pixels = kind && { data: found.data(i), source: kind, width, height };
-        if (pixels) jpeg = await pictureToJpeg(pixels, targetWidth, targetHeight, options.quality);
+        data = kind && found.data(i);
       } catch {
-        // A picture that can't be read or encoded stays as it is.
+        // A picture that can't be read stays as it is.
       }
-      if (jpeg && jpeg.byteLength <= stored * (1 - MIN_SAVING)) {
-        chosen.push(i);
-        sizes.push(targetWidth, targetHeight);
-        jpegs.push(jpeg);
-      }
-      progress?.(i + 1, count);
+      const job = (async () => {
+        try {
+          if (kind && data)
+            results[i] = await pictureToJpeg(
+              { data, source: kind, width, height },
+              targetWidth,
+              targetHeight,
+              options.quality,
+            );
+        } catch {
+          // A picture that can't be encoded stays as it is.
+        }
+      })().finally(() => {
+        running.delete(i);
+        pixels -= size;
+        progress?.(++done, count);
+      });
+      pixels += size;
+      running.set(i, job);
     }
+    await Promise.all(running.values());
   } catch (error) {
     found.free();
     throw error;
   }
+  const chosen: number[] = [];
+  const sizes: number[] = [];
+  const jpegs: Uint8Array[] = [];
+  for (let i = 0; i < count; i++) {
+    const jpeg = results[i];
+    const [, , targetWidth, targetHeight, , stored] = row(i);
+    if (jpeg && jpeg.byteLength <= stored * (1 - MIN_SAVING)) {
+      chosen.push(i);
+      sizes.push(targetWidth, targetHeight);
+      jpegs.push(jpeg);
+    }
+  }
+  results.length = 0;
   const { data, lengths } = concat(jpegs);
   jpegs.length = 0;
   // Consumes `found`.

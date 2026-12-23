@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { toRgba, withoutProfiles } from './picture-jpeg';
+import { eighths, toRgba, withoutProfiles } from './picture-jpeg';
 
 describe('toRgba', () => {
   it('spreads gray to three channels, opaque', () => {
@@ -46,5 +46,14 @@ describe('withoutProfiles', () => {
   it('leaves data that is not a JPEG alone', () => {
     const data = new Uint8Array([1, 2, 3, 4, 5, 6]);
     expect(Array.from(withoutProfiles(data))).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+});
+
+describe('eighths', () => {
+  it('picks the smallest decoder scale that covers the target', () => {
+    expect(eighths(4000, 1125)).toBe(3); // 1500 px, not 1000
+    expect(eighths(4000, 1000)).toBe(2);
+    expect(eighths(4000, 4000)).toBe(8);
+    expect(eighths(4000, 1)).toBe(1);
   });
 });
