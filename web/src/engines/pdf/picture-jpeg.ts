@@ -96,12 +96,14 @@ async function decodeReduced(
     frame = (await decoder.decode()).image;
     const w = frame.displayWidth;
     const h = frame.displayHeight;
-    // Decoders round an eighth either way; anything else was turned or cropped.
-    const fits =
+    // Decoders round an eighth either way; one that ignores the request gives
+    // the full size. Anything else was turned or cropped.
+    const scaled =
       w >= width &&
       h >= height &&
       Math.abs(w - desiredWidth) <= 1 &&
       Math.abs(h - desiredHeight) <= 1;
+    const fits = scaled || (w === picture.width && h === picture.height);
     if (fits) return frame;
     frame.close();
     return undefined;

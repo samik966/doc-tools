@@ -120,8 +120,9 @@ export interface SplitResult {
 }
 
 /**
- * `compress_prepare` with pictures re-encoded as JPEG by the browser, one at
- * a time; a picture stays as it is unless its JPEG saves enough.
+ * `compress_prepare` with pictures re-encoded as JPEG by the browser: JPEG
+ * pictures two at a time, sample pictures alone. A picture stays as it is
+ * unless its JPEG saves enough.
  */
 async function withPictures(
   input: Uint8Array,
@@ -132,6 +133,7 @@ async function withPictures(
   const results: (Uint8Array | undefined)[] = [];
   const running = new Map<number, Promise<void>>();
   let pixels = 0;
+  let sampleRunning = false;
   let done = 0;
   const list = found.list();
   const count = list.length / 6;
@@ -139,14 +141,14 @@ async function withPictures(
     Array.from(list.subarray(i * 6, i * 6 + 6)) as [number, number, number, number, number, number];
   try {
     for (let i = 0; i < count; i++) {
-      const [width, height, targetWidth, targetHeight, source] = row(i);
+      const [width, height, targetWidth, targetHeight, source, stored] = row(i);
       const kind = SOURCES[source];
       const size = width * height;
       // JPEGs overlap; samples, which are large once inflated, go alone.
-      const limit = kind === 'jpeg' ? IN_FLIGHT : 1;
+      const sample = kind !== 'jpeg';
       while (
-        running.size >= limit ||
-        (running.size > 0 && (kind !== 'jpeg' || pixels + size > IN_FLIGHT_PIXELS))
+        running.size > 0 &&
+        (sample || sampleRunning || running.size >= IN_FLIGHT || pixels + size > IN_FLIGHT_PIXELS)
       )
         await Promise.race(running.values());
       let data: Uint8Array | undefined;
@@ -157,22 +159,27 @@ async function withPictures(
       }
       const job = (async () => {
         try {
-          if (kind && data)
-            results[i] = await pictureToJpeg(
+          const jpeg =
+            kind &&
+            data &&
+            (await pictureToJpeg(
               { data, source: kind, width, height },
               targetWidth,
               targetHeight,
               options.quality,
-            );
+            ));
+          if (jpeg && jpeg.byteLength <= stored * (1 - MIN_SAVING)) results[i] = jpeg;
         } catch {
           // A picture that can't be encoded stays as it is.
         }
       })().finally(() => {
         running.delete(i);
         pixels -= size;
+        if (sample) sampleRunning = false;
         progress?.(++done, count);
       });
       pixels += size;
+      if (sample) sampleRunning = true;
       running.set(i, job);
     }
     await Promise.all(running.values());
@@ -185,8 +192,8 @@ async function withPictures(
   const jpegs: Uint8Array[] = [];
   for (let i = 0; i < count; i++) {
     const jpeg = results[i];
-    const [, , targetWidth, targetHeight, , stored] = row(i);
-    if (jpeg && jpeg.byteLength <= stored * (1 - MIN_SAVING)) {
+    const [, , targetWidth, targetHeight] = row(i);
+    if (jpeg) {
       chosen.push(i);
       sizes.push(targetWidth, targetHeight);
       jpegs.push(jpeg);
