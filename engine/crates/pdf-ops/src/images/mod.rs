@@ -34,7 +34,14 @@ pub fn images_to_pdf(images: &[Image<'_>], layout: Layout) -> Result<Vec<u8>, Er
     if images.is_empty() {
         return Err(Error::NoInput);
     }
-    let mut out = Output::new();
+    let bytes = images
+        .iter()
+        .map(|image| match image {
+            Image::Encoded(data) => data.len(),
+            Image::Samples { rgb, alpha, .. } => rgb.len() + alpha.map_or(0, <[u8]>::len),
+        })
+        .sum();
+    let mut out = Output::with_capacity(crate::import::room_for(bytes));
     for (index, image) in images.iter().enumerate() {
         let xobject = out.alloc();
         let placed =

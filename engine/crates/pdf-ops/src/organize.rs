@@ -36,7 +36,9 @@ pub fn organize(file: &Files, pages: &[(usize, u8)]) -> Result<Vec<u8>, Error> {
             ..PageSpec::from(index)
         })
         .collect();
-    let mut out = Output::new();
+    // The kept pages' share of the file.
+    let share = file.size(0) / src.pages().len().max(1) * specs.len();
+    let mut out = Output::with_capacity(crate::import::room_for(share));
     let mut importer = out.importer(&src);
     importer.catalog();
     importer.pages(&specs);

@@ -9,7 +9,7 @@ pub fn merge(files: &Files) -> Result<Vec<u8>, Error> {
     if files.is_empty() {
         return Err(Error::NoInput);
     }
-    let mut out = Output::new();
+    let mut out = Output::with_capacity(crate::import::room_for(files.total_size()));
     for index in 0..files.len() {
         let src = files.open(index)?;
         let all: Vec<PageSpec> = (0..src.pages().len()).map(PageSpec::from).collect();
