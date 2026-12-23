@@ -221,7 +221,7 @@ where
     }
     let src = file.open(0)?;
     let count = src.pages().len();
-    let mut out = Output::with_capacity(crate::import::room_for(file.size(0)));
+    let mut out = Output::sized_for(file.size(0));
     let font_ref = out.alloc();
     out.writer()
         .type1_font(font_ref)

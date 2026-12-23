@@ -41,7 +41,7 @@ pub fn images_to_pdf(images: &[Image<'_>], layout: Layout) -> Result<Vec<u8>, Er
             Image::Samples { rgb, alpha, .. } => rgb.len() + alpha.map_or(0, <[u8]>::len),
         })
         .sum();
-    let mut out = Output::with_capacity(crate::import::room_for(bytes));
+    let mut out = Output::sized_for(bytes);
     for (index, image) in images.iter().enumerate() {
         let xobject = out.alloc();
         let placed =

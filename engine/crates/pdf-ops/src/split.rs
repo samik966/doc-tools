@@ -25,9 +25,7 @@ pub fn split(file: &Files, groups: &[Vec<usize>]) -> Result<Vec<Vec<u8>>, Error>
         .iter()
         .map(|group| {
             let specs: Vec<PageSpec> = group.iter().copied().map(PageSpec::from).collect();
-            // The part's share of the file, by pages.
-            let share = file.size(0) / count.max(1) * group.len();
-            let mut out = Output::with_capacity(crate::import::room_for(share));
+            let mut out = Output::sized_for(file.page_share(0, group.len(), count));
             out.import_pages(&src, &specs);
             out.finish()
         })

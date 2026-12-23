@@ -23,7 +23,7 @@ pub fn rotate(file: &Files, turns: &[u8]) -> Result<Vec<u8>, Error> {
             ..PageSpec::from(index)
         })
         .collect();
-    let mut out = Output::with_capacity(crate::import::room_for(file.size(0)));
+    let mut out = Output::sized_for(file.size(0));
     let mut importer = out.importer(&src);
     importer.catalog();
     importer.pages(&specs);
