@@ -9,8 +9,8 @@ interface Props {
   label: string;
   hint?: string;
   onFiles: (files: File[]) => void;
-  /** Size limit shown under the label: one file's, or several files' together. */
-  limit?: 'each' | 'total';
+  /** Size limit shown under the label: each file's, all files' together, or none. */
+  limit?: 'each' | 'total' | false;
 }
 
 /** Drop zone that is also a keyboard-accessible file picker. */
@@ -61,10 +61,12 @@ export function FilePicker({
         <span className={styles.drop}>
           or drop {multiple ? 'files' : 'a file'} anywhere on this page
         </span>
-        <span className={styles.limit}>
-          {limit === 'total' ? `Up to ${limitText()} in all` : `Up to ${limitText()}`}
-          {multiple && limit === 'each' ? ' each' : ''}
-        </span>
+        {limit && (
+          <span className={styles.limit}>
+            Up to {limitText()}
+            {multiple && (limit === 'total' ? ' in all' : ' each')}
+          </span>
+        )}
       </button>
       <input
         ref={input}

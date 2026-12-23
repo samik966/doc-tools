@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { limitText, tooLarge } from './limits';
+import { fitting, inputLimit, limitText, tooLarge } from './limits';
 
 const MB = 1024 * 1024;
 const file = (name: string, size: number) => ({ name, size }) as File;
@@ -19,6 +19,25 @@ describe('tooLarge', () => {
     expect(tooLarge([file('a.pdf', 60 * MB), file('b.pdf', 60 * MB)], 100 * MB)).toBe(
       'Together these files are 120 MB. Up to 100 MB at once works on this device.',
     );
+  });
+});
+
+describe('fitting', () => {
+  const limit = inputLimit();
+  const small = file('small.png', MB);
+  const big = (name: string) => file(name, limit + MB);
+
+  it('takes all added files or none when they count together', () => {
+    expect(fitting([small], [small], 'total')).toEqual({ fit: [small], problem: undefined });
+    const over = fitting([file('a.pdf', limit)], [small], 'total');
+    expect(over.fit).toEqual([]);
+    expect(over.problem).toMatch(/^Together these files are/);
+  });
+
+  it('keeps the files that fit when each counts alone, naming the rest', () => {
+    const result = fitting([], [small, big('a.png'), big('b.png'), big('c.png')], 'each');
+    expect(result.fit).toEqual([small]);
+    expect(result.problem).toMatch(/^a\.png is .* 2 more are too large too\.$/);
   });
 });
 

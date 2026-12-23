@@ -11,7 +11,7 @@ import { useHandoff } from '@/hooks/useHandoff';
 import { useJob } from '@/hooks/useJob';
 import { useWindowDrop } from '@/hooks/useWindowDrop';
 import { type FileItem, isPdf, toFileItems } from '@/platform/files';
-import { tooLarge } from '@/platform/limits';
+import { fitting } from '@/platform/limits';
 import styles from './Tool.module.css';
 
 export default function MergePdf() {
@@ -27,10 +27,13 @@ export default function MergePdf() {
   const add = (files: File[]) => {
     const pdfs = files.filter(isPdf);
     setSkipped(files.length - pdfs.length);
-    const problem = tooLarge([...items.map((item) => item.file), ...pdfs]);
+    const { fit, problem } = fitting(
+      items.map((item) => item.file),
+      pdfs,
+      'total',
+    );
     setTooBig(problem);
-    if (problem) return;
-    update([...items, ...toFileItems(pdfs)]);
+    update([...items, ...toFileItems(fit)]);
   };
   useHandoff(add);
   const dropping = useWindowDrop(add);

@@ -12,7 +12,7 @@ import { useHandoff } from '@/hooks/useHandoff';
 import { useJob } from '@/hooks/useJob';
 import { useWindowDrop } from '@/hooks/useWindowDrop';
 import { type FileItem, isImage, toFileItems } from '@/platform/files';
-import { tooLarge } from '@/platform/limits';
+import { fitting } from '@/platform/limits';
 import { outputNames } from './lib/names';
 
 const FORMATS = [
@@ -54,9 +54,8 @@ export default function ImageConvert() {
     const images = files.filter(isImage);
     setSkipped(files.length - images.length);
     // Images are converted one at a time, so the limit is per image.
-    const fit = images.filter((file) => !tooLarge([file]));
-    const [big] = images.filter((file) => tooLarge([file]));
-    setTooBig(big && tooLarge([big]));
+    const { fit, problem } = fitting([], images, 'each');
+    setTooBig(problem);
     edit(setItems)([...items, ...toFileItems(fit)]);
   };
   useHandoff(add);

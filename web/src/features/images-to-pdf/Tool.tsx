@@ -12,7 +12,7 @@ import { useHandoff } from '@/hooks/useHandoff';
 import { useJob } from '@/hooks/useJob';
 import { useWindowDrop } from '@/hooks/useWindowDrop';
 import { type FileItem, isImage, stripExtension, toFileItems } from '@/platform/files';
-import { tooLarge } from '@/platform/limits';
+import { fitting } from '@/platform/limits';
 
 const PAPERS = {
   fit: undefined,
@@ -49,10 +49,13 @@ export default function ImagesToPdf() {
   const add = (files: File[]) => {
     const images = files.filter(isImage);
     setSkipped(files.length - images.length);
-    const problem = tooLarge([...items.map((item) => item.file), ...images]);
+    const { fit, problem } = fitting(
+      items.map((item) => item.file),
+      images,
+      'total',
+    );
     setTooBig(problem);
-    if (problem) return;
-    edit(setItems)([...items, ...toFileItems(images)]);
+    edit(setItems)([...items, ...toFileItems(fit)]);
   };
   useHandoff(add);
   const dropping = useWindowDrop(add);

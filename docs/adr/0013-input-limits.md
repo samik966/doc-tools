@@ -19,10 +19,10 @@ Three causes, found by measuring engine memory in Node:
 PDF input can't be streamed in pieces: the cross-reference table is at the end and objects are read in any order.
 
 ## Decision
-- **Pre-sized output.** Each PDF operation sizes its output buffer from its input: the file, the share of its pages that is kept, or the images' bytes, plus 1/64 and 64 KB.
-- **Release after large jobs.** A worker whose memory is over 128 MB after a call asks to be ended; the client ends it once no call is pending and starts a fresh one on the next call. The render worker doesn't ask while documents are open for thumbnails.
+- **Pre-sized output.** Each pdf-ops operation sizes its output buffer from its input: the file, the share of its pages that is kept (at most the whole file, since a repeated page reuses its objects), or the images' bytes, plus 1/64 and 64 KB. Word to PDF's typesetter already sized its output from its pictures.
+- **Release after large jobs.** A worker whose wasm memory is over 128 MB after a call, successful or not, asks to be ended; the client ends it once no call is pending and starts a fresh one on the next call. The render worker doesn't ask while documents are open for thumbnails.
 - **Limits.** 250 MB per tool on a computer, 100 MB on devices that report 4 GB of memory or less, and on touch devices whose browser reports no memory (Safari, Firefox). Merge and Images to PDF count all files together; Convert Images, which converts one image at a time, counts each image. Each file picker shows its limit; a larger choice is refused with its size and the limit.
-- **Out of memory.** A trap in wasm or a failed allocation reads "This device ran out of memory for this file", not "Something went wrong".
+- **Out of memory.** A typed array or wasm memory the browser can't provide reads "This device ran out of memory for this file". A trap in wasm is either an allocation that aborted or a panic on a damaged file, which can't be told apart, so its message names both: close other tabs and try again, or the file may be damaged.
 
 ## Result
 Peak tab memory after the change, same files:

@@ -44,7 +44,7 @@ doc-tools/
 │     │                      components/, hooks/ and lib/ (pure logic, with tests)
 │     ├─ engines/<engine>/   client.ts (public API) · worker.ts · pkg/ (WASM engines; generated, git-ignored);
 │     │                      docx also holds fonts/ (cut by scripts/cut-fonts.py)
-│     ├─ platform/           worker RPC (with progress), files, errors, the home-to-tool file
+│     ├─ platform/           worker RPC (with progress), files, errors, input size limits, the home-to-tool file
 │     │                      handoff, view transitions, service worker registration, engine
 │     │                      loading (load-once); small
 │     │                      format helpers used by several
@@ -103,7 +103,7 @@ export const manifest: ToolManifest = {
 
 The home page takes files first. It offers the tools whose `accepts` matches them; for a single PDF it asks the PDF engine how the file is protected: a password-protected file is offered only the tools with `accepts.locked` (Unlock); one with permission limits lists them first. Choosing a tool parks the files in `platform/handoff.ts`, and the tool takes them on mount through `useHandoff` (built into `useSingleFile`), so it opens with the files loaded.
 
-- **Add a tool:** create `features/<id>/` with a manifest and a component. If it needs new engine work, add a module in `engine/crates/<domain>/` and one export in `engine/wasm/<engine>/`.
+- **Add a tool:** create `features/<id>/` with a manifest and a component. If it needs new engine work, add a module in `engine/crates/<domain>/` and one export in `engine/wasm/<engine>/`. A single-file tool gets the input size check from `useSingleFile`; a multi-file tool checks with `fitting` from `platform/limits.ts`, counting its files together or each alone as it processes them (ADR 0013).
 - **Remove a tool:** delete its feature folder, plus its engine module and export if nothing else uses them. Nothing else changes.
 - **A new kind of input file** (as `docx` in M4) is shared, not owned by one tool: its `Accepts` kind in `features/types.ts`, its check in `platform/files.ts`, `app/pages/Home/match.ts` and the home picker's `accept`.
 - **Add an engine** (as `render` in M2, `docx` in M4):
@@ -124,6 +124,7 @@ The home page takes files first. It offers the tools whose `accepts` matches the
 3. The worker lazily instantiates the WASM module (`instantiateStreaming`) and calls the Rust export.
 4. Rust works entirely in WASM memory and returns one `Vec<u8>`; the worker transfers it back. An engine that serves several queries on one file (render) exposes a wasm class instead: its constructor opens the file, its methods answer queries, and the worker frees it in `finally`.
 5. The main thread never parses or encodes files, so the UI never blocks.
+6. A worker whose wasm memory is over 128 MB after a call asks to be ended, since wasm memory never shrinks; the client ends it once no call is pending, and the next call starts a fresh one. The render worker doesn't ask while documents are open for thumbnails.
 
 Errors cross the boundary as `{ code, message }`. Rust returns `Result<_, JsError>`; the client turns it into a typed `EngineError`.
 
@@ -134,6 +135,8 @@ Errors cross the boundary as `{ code, message }`. Rust returns `Result<_, JsErro
 - No copies of file data on the main thread: pass `Uint8Array`s through, transfer buffers.
 - Rust release profile: `opt-level="z"`, LTO, one codegen unit, `panic="abort"`, stripped, then `wasm-opt -Oz`.
 - Prefer streaming and lazy parsing over loading everything up front.
+- PDF output is sized from its input (`Output::sized_for`), not grown by doubling.
+- Inputs are capped per device class, and each file picker shows the limit (ADR 0013).
 
 ## Styling
 
