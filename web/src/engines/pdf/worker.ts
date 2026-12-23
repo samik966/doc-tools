@@ -30,6 +30,9 @@ export interface PictureOptions {
   quality: number;
 }
 
+/** JPEG pictures encoded at once, and the pixels they may hold together. */
+const IN_FLIGHT = 2;
+const IN_FLIGHT_PIXELS = 50_000_000;
 /** A new JPEG must save at least this share of the old picture's bytes. */
 const MIN_SAVING = 0.1;
 
@@ -117,8 +120,9 @@ export interface SplitResult {
 }
 
 /**
- * `compress_prepare` with pictures re-encoded as JPEG by the browser, one at
- * a time; a picture stays as it is unless its JPEG saves enough.
+ * `compress_prepare` with pictures re-encoded as JPEG by the browser: JPEG
+ * pictures two at a time, sample pictures alone. A picture stays as it is
+ * unless its JPEG saves enough.
  */
 async function withPictures(
   input: Uint8Array,
@@ -126,35 +130,80 @@ async function withPictures(
   progress?: Progress,
 ): Promise<Uint8Array> {
   const found = new wasm.Pictures(input, options.ppi);
-  const chosen: number[] = [];
-  const sizes: number[] = [];
-  const jpegs: Uint8Array[] = [];
+  const results: (Uint8Array | undefined)[] = [];
+  const running = new Map<number, Promise<void>>();
+  let pixels = 0;
+  let sampleRunning = false;
+  let done = 0;
+  const list = found.list();
+  const count = list.length / 6;
+  const row = (i: number) =>
+    Array.from(list.subarray(i * 6, i * 6 + 6)) as [number, number, number, number, number, number];
   try {
-    const list = found.list();
-    const count = list.length / 6;
     for (let i = 0; i < count; i++) {
-      const [width, height, targetWidth, targetHeight, source, stored] = Array.from(
-        list.subarray(i * 6, i * 6 + 6),
-      ) as [number, number, number, number, number, number];
+      const [width, height, targetWidth, targetHeight, source, stored] = row(i);
       const kind = SOURCES[source];
-      let jpeg: Uint8Array | undefined;
+      // A source this build doesn't know stays as it is.
+      if (!kind) {
+        progress?.(++done, count);
+        continue;
+      }
+      const size = width * height;
+      // JPEGs overlap; samples, which are large once inflated, go alone.
+      const sample = kind !== 'jpeg';
+      while (
+        running.size > 0 &&
+        (sample || sampleRunning || running.size >= IN_FLIGHT || pixels + size > IN_FLIGHT_PIXELS)
+      )
+        await Promise.race(running.values());
+      let data: Uint8Array | undefined;
       try {
-        const pixels = kind && { data: found.data(i), source: kind, width, height };
-        if (pixels) jpeg = await pictureToJpeg(pixels, targetWidth, targetHeight, options.quality);
+        data = found.data(i);
       } catch {
-        // A picture that can't be read or encoded stays as it is.
+        // A picture that can't be read stays as it is.
       }
-      if (jpeg && jpeg.byteLength <= stored * (1 - MIN_SAVING)) {
-        chosen.push(i);
-        sizes.push(targetWidth, targetHeight);
-        jpegs.push(jpeg);
-      }
-      progress?.(i + 1, count);
+      const job = (async () => {
+        try {
+          const jpeg =
+            data &&
+            (await pictureToJpeg(
+              { data, source: kind, width, height },
+              targetWidth,
+              targetHeight,
+              options.quality,
+            ));
+          if (jpeg && jpeg.byteLength <= stored * (1 - MIN_SAVING)) results[i] = jpeg;
+        } catch {
+          // A picture that can't be encoded stays as it is.
+        }
+      })().finally(() => {
+        running.delete(i);
+        pixels -= size;
+        if (sample) sampleRunning = false;
+        progress?.(++done, count);
+      });
+      pixels += size;
+      if (sample) sampleRunning = true;
+      running.set(i, job);
     }
+    await Promise.all(running.values());
   } catch (error) {
     found.free();
     throw error;
   }
+  const chosen: number[] = [];
+  const sizes: number[] = [];
+  const jpegs: Uint8Array[] = [];
+  for (let i = 0; i < count; i++) {
+    const jpeg = results[i];
+    const [, , targetWidth, targetHeight] = row(i);
+    if (jpeg) {
+      chosen.push(i);
+      sizes.push(targetWidth, targetHeight);
+      jpegs.push(jpeg);
+    }
+  }
+  results.length = 0;
   const { data, lengths } = concat(jpegs);
   jpegs.length = 0;
   // Consumes `found`.

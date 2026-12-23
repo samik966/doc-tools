@@ -4,6 +4,10 @@
  *
  * Pixels are read as the PDF shows them: no EXIF orientation and no colour
  * conversion from an embedded profile, since PDF viewers apply neither.
+ *
+ * Where the browser has `ImageDecoder`, a JPEG is decoded at the smallest
+ * scale its format offers (eighths of the full size) that still covers the
+ * target: about half the time of a full decode, and less memory.
  */
 import { canvas2d, encodeCanvas } from '@/platform/image-encode';
 
@@ -29,14 +33,19 @@ export async function pictureToJpeg(
   height: number,
   quality: number,
 ): Promise<Uint8Array | undefined> {
-  const full = await decode(picture);
+  const jpeg = picture.source === 'jpeg' && withoutProfiles(picture.data);
+  const reduced = jpeg && (await decodeReduced(jpeg, picture, width, height));
+  const full = reduced || (await decode(picture));
   if (!full) return undefined;
   let scaled: ImageBitmap | undefined;
   try {
+    const [w, h] = reduced
+      ? [reduced.displayWidth, reduced.displayHeight]
+      : [(full as ImageBitmap).width, (full as ImageBitmap).height];
     // A decoder that turned or cropped it doesn't show what the PDF shows.
-    if (full.width !== picture.width || full.height !== picture.height) return undefined;
+    if (!reduced && (w !== picture.width || h !== picture.height)) return undefined;
     scaled =
-      width === full.width && height === full.height
+      width === w && height === h
         ? undefined
         : await createImageBitmap(full, {
             resizeWidth: width,
@@ -53,11 +62,64 @@ export async function pictureToJpeg(
   }
 }
 
+/** The scale, in eighths, that a JPEG decoder can reach and that covers the target. */
+export function eighths(full: number, target: number): number {
+  return Math.min(8, Math.max(1, Math.ceil((8 * target) / full)));
+}
+
+/**
+ * The JPEG decoded at a reduced scale that covers `width` × `height`, or
+ * `undefined` when `ImageDecoder` is missing, fails, or returns a size that
+ * isn't that scale of the picture (then the full decode is used).
+ */
+async function decodeReduced(
+  jpeg: Uint8Array,
+  picture: PicturePixels,
+  width: number,
+  height: number,
+): Promise<VideoFrame | undefined> {
+  if (typeof ImageDecoder === 'undefined') return undefined;
+  const k = Math.max(eighths(picture.width, width), eighths(picture.height, height));
+  if (k === 8) return undefined;
+  const desiredWidth = Math.ceil((picture.width * k) / 8);
+  const desiredHeight = Math.ceil((picture.height * k) / 8);
+  let decoder: ImageDecoder | undefined;
+  let frame: VideoFrame | undefined;
+  try {
+    decoder = new ImageDecoder({
+      data: jpeg as Uint8Array<ArrayBuffer>,
+      type: 'image/jpeg',
+      colorSpaceConversion: 'none',
+      desiredWidth,
+      desiredHeight,
+    });
+    frame = (await decoder.decode()).image;
+    const w = frame.displayWidth;
+    const h = frame.displayHeight;
+    // Decoders round an eighth either way; one that ignores the request gives
+    // the full size. Anything else was turned or cropped.
+    const scaled =
+      w >= width &&
+      h >= height &&
+      Math.abs(w - desiredWidth) <= 1 &&
+      Math.abs(h - desiredHeight) <= 1;
+    const fits = scaled || (w === picture.width && h === picture.height);
+    if (fits) return frame;
+    frame.close();
+    return undefined;
+  } catch {
+    frame?.close();
+    return undefined;
+  } finally {
+    decoder?.close();
+  }
+}
+
 async function decode(picture: PicturePixels): Promise<ImageBitmap | undefined> {
   try {
     if (picture.source === 'jpeg') {
-      const jpeg = withoutProfiles(picture.data) as Uint8Array<ArrayBuffer>;
-      const blob = new Blob([jpeg], { type: 'image/jpeg' });
+      // Profiles are already neutralised by `pictureToJpeg`.
+      const blob = new Blob([picture.data as Uint8Array<ArrayBuffer>], { type: 'image/jpeg' });
       return await createImageBitmap(blob, RAW);
     }
     const rgba = toRgba(picture.data, picture.source === 'gray');
