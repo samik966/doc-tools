@@ -125,7 +125,7 @@ const api = {
     open.delete(id);
   },
 
-  /** Render pages to images, encoding one page while the next renders, to bound memory. */
+  /** Render pages to images, one page at a time to bound memory. */
   async toImages(
     file: ArrayBuffer,
     options: ImageOptions,
@@ -139,25 +139,14 @@ const api = {
     await load();
     const doc = new Document(new Uint8Array(file));
     try {
-      const entries: { name: string; data: Blob }[] = [];
-      // The browser encodes one page while the next renders: `encode` copies
-      // the pixels out before it awaits, so at most two pages are held.
-      let encoding: Promise<void> | undefined;
-      let done = 0;
+      const entries = [];
       for (const [i, page] of pages.entries()) {
         if (job !== latestJob)
           throw new EngineError('cancelled', 'A newer conversion replaced this one.');
-        const next = encode(doc.render(page, dpi / 72), format, quality).then((data) => {
-          entries[i] = { name: names[i] as string, data };
-          progress?.(++done, pages.length);
-        });
-        // A failure surfaces when this page is awaited; if an earlier page
-        // fails first, this one's result is dropped.
-        next.catch(() => {});
-        await encoding;
-        encoding = next;
+        const data = await encode(doc.render(page, dpi / 72), format, quality);
+        entries.push({ name: names[i] as string, data });
+        progress?.(i + 1, pages.length);
       }
-      await encoding;
       const [only] = entries;
       return only && entries.length === 1
         ? { data: only.data, mime: IMAGE_MIME[format] }

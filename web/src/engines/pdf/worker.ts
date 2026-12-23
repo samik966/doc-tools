@@ -143,6 +143,11 @@ async function withPictures(
     for (let i = 0; i < count; i++) {
       const [width, height, targetWidth, targetHeight, source, stored] = row(i);
       const kind = SOURCES[source];
+      // A source this build doesn't know stays as it is.
+      if (!kind) {
+        progress?.(++done, count);
+        continue;
+      }
       const size = width * height;
       // JPEGs overlap; samples, which are large once inflated, go alone.
       const sample = kind !== 'jpeg';
@@ -153,14 +158,13 @@ async function withPictures(
         await Promise.race(running.values());
       let data: Uint8Array | undefined;
       try {
-        data = kind && found.data(i);
+        data = found.data(i);
       } catch {
         // A picture that can't be read stays as it is.
       }
       const job = (async () => {
         try {
           const jpeg =
-            kind &&
             data &&
             (await pictureToJpeg(
               { data, source: kind, width, height },
