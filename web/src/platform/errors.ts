@@ -14,6 +14,13 @@ export class EngineError extends Error {
    */
   static from(error: unknown): EngineError {
     if (error instanceof EngineError) return error;
+    // A trap: an allocation that aborted, or a panic on a damaged file.
+    if (error instanceof WebAssembly.RuntimeError) {
+      return new EngineError(
+        'engine_stopped',
+        'The engine stopped on this file. If it is large, close other tabs and try again; otherwise the file may be damaged.',
+      );
+    }
     if (outOfMemory(error)) {
       return new EngineError(
         'out_of_memory',
@@ -27,14 +34,7 @@ export class EngineError extends Error {
   }
 }
 
-/**
- * A failed allocation. Workspace lints rule out most panics, so a trap in
- * wasm is most often an allocation that aborted; a RangeError is a typed
- * array or wasm memory the browser couldn't provide.
- */
+/** A typed array or wasm memory the browser couldn't provide. */
 function outOfMemory(error: unknown): boolean {
-  return (
-    error instanceof WebAssembly.RuntimeError ||
-    (error instanceof RangeError && /alloc|memory/i.test(error.message))
-  );
+  return error instanceof RangeError && /alloc|memory/i.test(error.message);
 }

@@ -21,7 +21,6 @@ describe('EngineError.from', () => {
 
   it('reports a failed allocation as running out of memory', () => {
     for (const error of [
-      new WebAssembly.RuntimeError('unreachable'),
       new RangeError('Array buffer allocation failed'),
       new RangeError('WebAssembly.Memory.grow(): Maximum memory size exceeded'),
     ]) {
@@ -29,6 +28,10 @@ describe('EngineError.from', () => {
     }
     expect(EngineError.from(new RangeError('Maximum call stack size exceeded')).code).toBe(
       'unexpected',
+    );
+    // A trap may be memory or a damaged file: the message names both.
+    expect(EngineError.from(new WebAssembly.RuntimeError('unreachable')).code).toBe(
+      'engine_stopped',
     );
   });
 });
