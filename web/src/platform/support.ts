@@ -1,5 +1,5 @@
 /**
- * Browser features every tool relies on that a browser able to run this
+ * Browser features the tools rely on (some all, some only a few) that a browser able to run this
  * page's code (ES2022) may still lack, e.g. Safari before 16.4.
  * `ImageDecoder` is optional: the tools fall back to `createImageBitmap`.
  */

@@ -1,13 +1,16 @@
 import { Suspense, useEffect, useState } from 'react';
 import { ErrorBoundary } from '@/app/ErrorBoundary';
 import { toolComponent } from '@/app/tool-modules';
+import { UnlockHref } from '@/components/ErrorNotice';
 import { Icon } from '@/components/Icon';
 import { Status } from '@/components/Status';
-import type { ToolManifest } from '@/features/registry';
-import { homeHref } from '@/platform/routes';
+import { type ToolManifest, tools } from '@/features/registry';
+import { homeHref, toolHref } from '@/platform/routes';
 import styles from './ToolPage.module.css';
 
 export function ToolPage({ tool }: { tool: ToolManifest }) {
+  // Errors about a password offer the tool that opens protected PDFs.
+  const unlock = tools.find((t) => t.accepts.locked && t.id !== tool.id);
   // Chosen once per visit (App keys this page by tool id): switching from the
   // lazy component to the loaded one mid-visit would remount the tool.
   const [Tool] = useState(() => toolComponent(tool));
@@ -29,9 +32,11 @@ export function ToolPage({ tool }: { tool: ToolManifest }) {
       <h1 className={styles.title}>{tool.title}</h1>
       <p className={styles.summary}>{tool.summary}</p>
       <ErrorBoundary key={tool.id}>
-        <Suspense fallback={<Status tone="working">Loading tool…</Status>}>
-          <Tool />
-        </Suspense>
+        <UnlockHref value={unlock && toolHref(unlock.id)}>
+          <Suspense fallback={<Status tone="working">Loading tool…</Status>}>
+            <Tool />
+          </Suspense>
+        </UnlockHref>
       </ErrorBoundary>
     </main>
   );

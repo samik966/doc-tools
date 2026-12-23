@@ -5,6 +5,7 @@ import { Status } from '@/components/Status';
 import type { Encryption } from '@/engines/pdf/client';
 import { tools } from '@/features/registry';
 import { useJob } from '@/hooks/useJob';
+import { UNSUPPORTED_ENCRYPTION } from '@/platform/errors';
 import { formatBytes } from '@/platform/files';
 import { handOff } from '@/platform/handoff';
 import { tooLarge } from '@/platform/limits';
@@ -76,9 +77,7 @@ export function Matches({ files, onClear }: Props) {
       {state.status === 'error' && (
         <ErrorNotice error={state.error} onRetry={() => single && void checkPdf(single)} />
       )}
-      {result === 'unsupported' && (
-        <Status tone="error">This PDF uses an encryption method these tools can't open.</Status>
-      )}
+      {result === 'unsupported' && <Status tone="error">{UNSUPPORTED_ENCRYPTION}</Status>}
       {protection === 'password' && (
         <Status tone="info">
           This PDF needs its password. Unlock it first to use other tools.

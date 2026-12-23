@@ -1,1 +1,1 @@
-export { ErrorNotice } from './ErrorNotice';
+export { ErrorNotice, UnlockHref } from './ErrorNotice';

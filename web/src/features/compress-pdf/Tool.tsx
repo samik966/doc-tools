@@ -71,11 +71,7 @@ export default function CompressPdf() {
           <p>{EXPLAINED[pictures]}</p>
           <ActionBar>
             {input.info.status === 'error' && (
-              <ErrorNotice
-                error={input.info.error}
-                files={input.file && [input.file]}
-                onRetry={input.recheck}
-              />
+              <ErrorNotice error={input.info.error} file={input.file} onRetry={input.recheck} />
             )}
             {state.status === 'running' && (
               <Status tone="working" progress={state.progress}>
@@ -83,7 +79,7 @@ export default function CompressPdf() {
               </Status>
             )}
             {state.status === 'error' && (
-              <ErrorNotice error={state.error} files={input.file && [input.file]} onRetry={run} />
+              <ErrorNotice error={state.error} file={input.file} onRetry={run} />
             )}
             {state.status === 'done' ? (
               <ResultCard

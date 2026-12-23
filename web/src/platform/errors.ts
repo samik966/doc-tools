@@ -21,14 +21,15 @@ export class EngineError extends Error {
         'The engine stopped on this file. If it is large, close other tabs and try again; otherwise the file may be damaged.',
       );
     }
-    // Reading a File fails once it was moved, deleted or changed on disk.
+    // Reading a File fails once it was moved, deleted or changed on disk, and
+    // in some browsers when the buffer can't be allocated.
     if (
       error instanceof DOMException &&
       (error.name === 'NotReadableError' || error.name === 'NotFoundError')
     ) {
       return new EngineError(
         'file_unreadable',
-        "The file can't be read any more: it may have been moved, renamed or changed since you chose it. Choose it again.",
+        "The file can't be read. It may have been moved or changed since you chose it: choose it again. Or the device may be short of memory: close other tabs and try again.",
       );
     }
     if (outOfMemory(error)) {
@@ -43,6 +44,23 @@ export class EngineError extends Error {
     return new EngineError('unexpected', 'Something went wrong while processing the file.');
   }
 }
+
+/** Failures that may pass on a second try: memory, a crash, a download, a file read. */
+const RETRYABLE = new Set([
+  'out_of_memory',
+  'engine_stopped',
+  'worker_crashed',
+  'engine_download',
+  'font_download',
+  'file_unreadable',
+  'unexpected',
+]);
+
+export const retryable = (error: EngineError) => RETRYABLE.has(error.code);
+
+/** Said wherever a PDF's encryption can't be opened, as the engine says it. */
+export const UNSUPPORTED_ENCRYPTION =
+  "This PDF uses an encryption method that isn't supported. Open it in the app that made it and save a copy without a password.";
 
 /** A typed array or wasm memory the browser couldn't provide. */
 function outOfMemory(error: unknown): boolean {

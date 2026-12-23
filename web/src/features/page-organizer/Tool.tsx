@@ -22,13 +22,17 @@ const THUMBNAIL_PX = Math.round(160 * Math.min(globalThis.devicePixelRatio || 1,
 
 const missing = () => Promise.reject(new EngineError('bad_request', 'No such page.'));
 
-/** Opens `file` in the render engine while it is chosen; closes it after. */
+/** Opens `file` in the render engine while it is chosen; closes it after. `reopen` tries again after an error. */
 function useRenderDocument(file: File | undefined) {
   const [doc, setDoc] = useState<RenderDocument>();
   const [error, setError] = useState<EngineError>();
+  // A new object for each attempt, so reopening the same file runs the effect again.
+  const [attempt, setAttempt] = useState<{ file: File }>();
+  useEffect(() => setAttempt(file && { file }), [file]);
   useEffect(() => {
     setDoc(undefined);
     setError(undefined);
+    const file = attempt?.file;
     if (!file) return;
     let opened: RenderDocument | undefined;
     let cancelled = false;
@@ -44,8 +48,9 @@ function useRenderDocument(file: File | undefined) {
       cancelled = true;
       opened?.close();
     };
-  }, [file]);
-  return { doc, error };
+  }, [attempt]);
+  const reopen = () => setAttempt(file && { file });
+  return { doc, error, reopen };
 }
 
 export default function PageOrganizer() {
@@ -53,7 +58,7 @@ export default function PageOrganizer() {
   const job = useJob<Uint8Array>();
   const input = useSingleFile({ accept: isPdf, onChange: job.reset });
   const { file } = input;
-  const { doc, error } = useRenderDocument(file);
+  const { doc, error, reopen } = useRenderDocument(file);
 
   const { reset } = job;
   /** Any edit makes an earlier result stale. */
@@ -134,7 +139,7 @@ export default function PageOrganizer() {
             )}
             {state.status === 'running' && <Status tone="working">Saving…</Status>}
             {state.status === 'error' && (
-              <ErrorNotice error={state.error} files={input.file && [input.file]} onRetry={run} />
+              <ErrorNotice error={state.error} file={input.file} onRetry={run} />
             )}
             {state.status === 'done' && file ? (
               <ResultCard
@@ -162,7 +167,7 @@ export default function PageOrganizer() {
       {input.rejected && <Status tone="info">That file isn't a PDF.</Status>}
       {input.tooLarge && <Status tone="error">{input.tooLarge}</Status>}
       <FileList items={input.items} onChange={input.clear} />
-      {error && <Status tone="error">{error.message}</Status>}
+      {error && <ErrorNotice error={error} file={file} onRetry={reopen} />}
       {doc && (
         <ol className={styles.grid} aria-label="Pages">
           {list.map((card, at) => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EngineError } from './errors';
+import { EngineError, retryable } from './errors';
 
 describe('EngineError.from', () => {
   it('parses the engine "code: message" contract', () => {
@@ -23,6 +23,12 @@ describe('EngineError.from', () => {
     for (const name of ['NotReadableError', 'NotFoundError']) {
       expect(EngineError.from(new DOMException('', name)).code).toBe('file_unreadable');
     }
+  });
+
+  it('marks what a second try may fix', () => {
+    expect(retryable(new EngineError('out_of_memory', ''))).toBe(true);
+    expect(retryable(new EngineError('file_unreadable', ''))).toBe(true);
+    expect(retryable(new EngineError('password_required', ''))).toBe(false);
   });
 
   it('reports a failed allocation as running out of memory', () => {

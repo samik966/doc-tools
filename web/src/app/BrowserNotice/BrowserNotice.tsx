@@ -9,7 +9,7 @@ export function BrowserNotice() {
   return (
     <div className={styles.notice} role="alert">
       <p className={`${styles.text} wrap`}>
-        This browser is missing features the tools need ({missing.join(', ')}). Update it, or use a
+        This browser is missing features some tools need ({missing.join(', ')}). Update it, or use a
         current Chrome, Edge, Firefox or Safari.
       </p>
     </div>

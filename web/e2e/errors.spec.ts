@@ -10,6 +10,15 @@ test('offers to unlock a password-protected PDF, with the file loaded', async ({
   await expect(page.getByText('encrypted-user.pdf')).toBeVisible();
 });
 
+test('offers to unlock from the page organizer too', async ({ page }) => {
+  await page.goto('./#/page-organizer');
+  await opened(page, 'Organize Pages');
+  await page.locator('input[type=file]').setInputFiles(fixture('encrypted-user.pdf'));
+  await page.getByRole('link', { name: 'Unlock it first' }).click();
+  await opened(page, 'Unlock PDF');
+  await expect(page.getByText('encrypted-user.pdf')).toBeVisible();
+});
+
 test('offers to try again when an engine fails to download', async ({ page, context }) => {
   await context.route('**/*.wasm', (route) => route.abort('internetdisconnected'));
   await page.goto('./#/rotate-pdf');
@@ -30,6 +39,6 @@ test('says up front when the browser lacks what the tools need', async ({ page }
   });
   await page.goto('./');
   await expect(page.getByRole('alert')).toContainText(
-    'This browser is missing features the tools need (OffscreenCanvas)',
+    'This browser is missing features some tools need (OffscreenCanvas)',
   );
 });

@@ -55,13 +55,7 @@ export default function MergePdf() {
           </p>
           <ActionBar>
             {state.status === 'running' && <Status tone="working">Merging…</Status>}
-            {state.status === 'error' && (
-              <ErrorNotice
-                error={state.error}
-                files={items.map((item) => item.file)}
-                onRetry={run}
-              />
-            )}
+            {state.status === 'error' && <ErrorNotice error={state.error} onRetry={run} />}
             {state.status === 'done' ? (
               <ResultCard
                 name="merged.pdf"

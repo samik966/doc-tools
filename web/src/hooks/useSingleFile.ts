@@ -42,7 +42,7 @@ export function useSingleFile<T>({ accept, inspect, onChange }: Options<T>) {
     onChange?.();
   };
 
-  /** Reads the file again, after a failed check. */
+  /** Picks the same file again after a failed check: checks it anew and clears any stale result. */
   const recheck = () => {
     const file = items[0]?.file;
     if (file) choose([file]);

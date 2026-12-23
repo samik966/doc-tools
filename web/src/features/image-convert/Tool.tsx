@@ -105,13 +105,7 @@ export default function ImageConvert() {
                 Converting…
               </Status>
             )}
-            {state.status === 'error' && (
-              <ErrorNotice
-                error={state.error}
-                files={items.map((item) => item.file)}
-                onRetry={run}
-              />
-            )}
+            {state.status === 'error' && <ErrorNotice error={state.error} onRetry={run} />}
             {state.status === 'done' ? (
               <ResultCard
                 name={state.result.name}

@@ -36,7 +36,7 @@ export default function PdfToWord() {
           <ActionBar>
             {state.status === 'running' && <Status tone="working">Converting…</Status>}
             {state.status === 'error' && (
-              <ErrorNotice error={state.error} files={input.file && [input.file]} onRetry={run} />
+              <ErrorNotice error={state.error} file={input.file} onRetry={run} />
             )}
             {state.status === 'done' ? (
               <>

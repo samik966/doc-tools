@@ -11,6 +11,7 @@ import { ToolLayout } from '@/components/ToolLayout';
 import { encryption, unlock } from '@/engines/pdf/client';
 import { useJob } from '@/hooks/useJob';
 import { useSingleFile } from '@/hooks/useSingleFile';
+import { UNSUPPORTED_ENCRYPTION } from '@/platform/errors';
 import { isPdf, stripExtension } from '@/platform/files';
 
 export default function UnlockPdf() {
@@ -41,12 +42,7 @@ export default function UnlockPdf() {
         <>
           {kind === undefined && <p>Choose a PDF to unlock.</p>}
           {kind === 'none' && <Status tone="info">This PDF isn't protected.</Status>}
-          {kind === 'unsupported' && (
-            <Status tone="error">
-              This PDF uses an encryption method that isn't supported. Open it in the app that made
-              it and save a copy without a password.
-            </Status>
-          )}
+          {kind === 'unsupported' && <Status tone="error">{UNSUPPORTED_ENCRYPTION}</Status>}
           {kind === 'restricted' && (
             <p>It opens without a password but limits printing, copying or editing.</p>
           )}
@@ -72,15 +68,11 @@ export default function UnlockPdf() {
           )}
           <ActionBar>
             {input.info.status === 'error' && (
-              <ErrorNotice
-                error={input.info.error}
-                files={input.file && [input.file]}
-                onRetry={input.recheck}
-              />
+              <ErrorNotice error={input.info.error} file={input.file} onRetry={input.recheck} />
             )}
             {state.status === 'running' && <Status tone="working">Unlocking…</Status>}
             {state.status === 'error' && (
-              <ErrorNotice error={state.error} files={input.file && [input.file]} onRetry={run} />
+              <ErrorNotice error={state.error} file={input.file} onRetry={run} />
             )}
             {state.status === 'done' ? (
               <ResultCard
