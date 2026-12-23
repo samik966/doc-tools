@@ -95,7 +95,8 @@ export function Home() {
             <dt>Open source, no account</dt>
             <dd>
               The code is public on <a href="https://github.com/samik966/doc-tools">GitHub</a>.
-              There are no accounts, limits or tracking.
+              There are no accounts and no tracking. Files up to 250 MB work on a computer, 100 MB
+              on a phone.
             </dd>
           </div>
         </dl>

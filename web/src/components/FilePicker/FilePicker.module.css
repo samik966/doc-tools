@@ -39,6 +39,10 @@
 .drop {
   display: none;
 }
+.limit {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
 @media (hover: hover) and (pointer: fine) {
   .zone {
     border: 2px dashed var(--rule-strong);

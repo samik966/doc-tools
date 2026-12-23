@@ -3,6 +3,7 @@ import { useHandoff } from '@/hooks/useHandoff';
 import { type JobState, useJob } from '@/hooks/useJob';
 import { useWindowDrop } from '@/hooks/useWindowDrop';
 import { type FileItem, toFileItems } from '@/platform/files';
+import { tooLarge as sizeProblem } from '@/platform/limits';
 
 interface Options<T> {
   /** Whether a picked file is the right kind. */
@@ -17,6 +18,7 @@ interface Options<T> {
 export function useSingleFile<T>({ accept, inspect, onChange }: Options<T>) {
   const [items, setItems] = useState<FileItem[]>([]);
   const [rejected, setRejected] = useState(false);
+  const [tooLarge, setTooLarge] = useState<string>();
   const info = useJob<T>();
 
   const choose = (files: File[]) => {
@@ -24,7 +26,9 @@ export function useSingleFile<T>({ accept, inspect, onChange }: Options<T>) {
     if (!picked) return;
     const ok = accept(picked);
     setRejected(!ok);
-    if (!ok) return;
+    const problem = ok ? sizeProblem([picked]) : undefined;
+    setTooLarge(problem);
+    if (!ok || problem) return;
     setItems(toFileItems([picked]));
     onChange?.();
     if (inspect) info.run(async () => inspect(await picked.arrayBuffer()));
@@ -39,5 +43,5 @@ export function useSingleFile<T>({ accept, inspect, onChange }: Options<T>) {
   };
 
   const state: JobState<T> = info.state;
-  return { items, file: items[0]?.file, rejected, info: state, choose, clear, dropping };
+  return { items, file: items[0]?.file, rejected, tooLarge, info: state, choose, clear, dropping };
 }

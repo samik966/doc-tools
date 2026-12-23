@@ -157,6 +157,7 @@ export default function PageOrganizer() {
     >
       <FilePicker accept=".pdf,application/pdf" label="Choose a PDF" onFiles={input.choose} />
       {input.rejected && <Status tone="info">That file isn't a PDF.</Status>}
+      {input.tooLarge && <Status tone="error">{input.tooLarge}</Status>}
       <FileList items={input.items} onChange={input.clear} />
       {error && <Status tone="error">{error.message}</Status>}
       {doc && (

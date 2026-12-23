@@ -1,4 +1,5 @@
 import { type DragEvent, useId, useRef, useState } from 'react';
+import { limitText } from '@/platform/limits';
 import styles from './FilePicker.module.css';
 
 interface Props {
@@ -8,10 +9,19 @@ interface Props {
   label: string;
   hint?: string;
   onFiles: (files: File[]) => void;
+  /** Size limit shown under the label: one file's, or several files' together. */
+  limit?: 'each' | 'total';
 }
 
 /** Drop zone that is also a keyboard-accessible file picker. */
-export function FilePicker({ accept, multiple = false, label, hint, onFiles }: Props) {
+export function FilePicker({
+  accept,
+  multiple = false,
+  label,
+  hint,
+  onFiles,
+  limit = multiple ? 'total' : 'each',
+}: Props) {
   const input = useRef<HTMLInputElement>(null);
   const [over, setOver] = useState(false);
   const hintId = useId();
@@ -50,6 +60,10 @@ export function FilePicker({ accept, multiple = false, label, hint, onFiles }: P
         )}
         <span className={styles.drop}>
           or drop {multiple ? 'files' : 'a file'} anywhere on this page
+        </span>
+        <span className={styles.limit}>
+          {limit === 'total' ? `Up to ${limitText()} in all` : `Up to ${limitText()}`}
+          {multiple && limit === 'each' ? ' each' : ''}
         </span>
       </button>
       <input
