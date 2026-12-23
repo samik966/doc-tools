@@ -9,7 +9,7 @@
 | UI | Design pass: visual system, motion, optimistic feedback, progress for long jobs | Done |
 | M4 | DOCX → PDF with real text: style resolution, line breaking, pagination, font subsetting | Done |
 | M5 | PDF → DOCX: reading order, paragraphs, headings, lists, tables | Done |
-| M6 | Offline support (service worker), lossy image recompression, performance pass | In progress |
+| M6 | Offline support (service worker), lossy image recompression, performance pass | Done |
 
 ## Targets
 

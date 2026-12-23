@@ -25,7 +25,8 @@ The engine finds the pictures and writes them back; the browser scales and encod
 - **Replace only if worth it.** The new JPEG must be at least 10% smaller than the stored data.
 - **What the replacement keeps.** Its other entries stay (soft mask, intent, metadata, optional content); `DL` and `ID`, which describe the old data, go. The engine checks that each JPEG's frame header has three components of the size given.
 - **DeviceGray becomes DeviceRGB**, since the browser writes three components. In print, a DeviceGray picture prints on the black plate alone, while the DeviceRGB one may print in four colours.
-- **Steps.** A `Pictures` object holds the open document. The worker reads one picture at a time and encodes it. `Pictures.prepare` takes the JPEGs, rewrites the document with them and continues as lossless compression. The document is copied into wasm once.
+- **Steps.** A `Pictures` object holds the open document. The worker reads the pictures in turn and encodes them: two JPEG pictures at a time, holding at most 50 megapixels between them; sample pictures, large once inflated, one at a time. Deflated samples are inflated into a buffer of their exact size.
+- **Reduced decoding.** Where the browser has `ImageDecoder`, a JPEG is decoded at the smallest scale the format offers (eighths of the full size) that still covers the target, then scaled down from there. A decode of another size, or a browser without `ImageDecoder`, falls back to a full decode with `createImageBitmap`. `Pictures.prepare` takes the JPEGs, rewrites the document with them and continues as lossless compression. The document is copied into wasm once.
 - **Scanner.** The page content is read with the importer's own tokenizer, not hayro-syntax's content parser, which would add 13.7 KB uncompressed for four operators.
 
 ## Consequences
@@ -37,3 +38,5 @@ The engine finds the pictures and writes them back; the browser scales and encod
 |---|---|---|---|
 | `photos.pdf` | 172 KB | 36 KB, 45.6 dB | 29 KB, 43.1 dB |
 | ten photos | 7.6 MB | 615 KB in 0.8 s, 41.1 dB | 80 KB in 0.6 s, 38.7 dB |
+
+- With reduced decoding and two pictures at a time, the ten photos take 0.26 s at Good quality (681 KB) and 0.17 s at Smallest (75 KB), against the full-size originals scaled to the same size: 40.9 dB against 40.7 dB with a full decode, and 39.3 dB against 39.2 dB. Forty 12-megapixel photos (146 MB) take 2.3 s instead of 6.4 s, with a lower memory peak.
