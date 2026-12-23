@@ -6,6 +6,7 @@ import { tools } from '@/features/registry';
 import { useJob } from '@/hooks/useJob';
 import { formatBytes } from '@/platform/files';
 import { handOff } from '@/platform/handoff';
+import { tooLarge } from '@/platform/limits';
 import styles from './Home.module.css';
 import { hasUnsupported, kindOf, matchTools } from './match';
 import { ToolList } from './ToolList';
@@ -21,15 +22,18 @@ export function Matches({ files, onClear }: Props) {
   const single = files.length === 1 ? files[0] : undefined;
   const check = useJob<Encryption>();
   const { run } = check;
+  // A file too large on its own goes to no tool, and isn't read.
+  const large = files.map((file) => tooLarge([file])).find(Boolean);
+  const largeTogether = !large && tooLarge(files) !== undefined;
 
   // A single PDF is checked for a password, which decides what can open it.
   useEffect(() => {
-    if (kind !== 'pdf' || !single) return;
+    if (kind !== 'pdf' || !single || large) return;
     void run(async () => {
       const { encryption } = await import('@/engines/pdf/client');
       return encryption(await single.arrayBuffer());
     });
-  }, [kind, single, run]);
+  }, [kind, single, large, run]);
 
   const { state } = check;
   const result = state.status === 'done' ? state.result : undefined;
@@ -37,7 +41,10 @@ export function Matches({ files, onClear }: Props) {
   // Offer nothing until a single PDF is checked, or when it can't be opened at all.
   const blocked =
     state.status === 'running' || state.status === 'error' || result === 'unsupported';
-  const list = kind && !blocked ? matchTools(tools, kind, files.length, protection) : [];
+  const list =
+    kind && !blocked && !large
+      ? matchTools(tools, kind, files.length, protection, largeTogether)
+      : [];
   const total = files.reduce((sum, f) => sum + f.size, 0);
 
   return (
@@ -50,6 +57,13 @@ export function Matches({ files, onClear }: Props) {
           {hasUnsupported(files)
             ? 'Only PDFs, images and Word documents can be opened here.'
             : "Different kinds of file can't be used together. Choose one kind."}
+        </Status>
+      )}
+      {large && <Status tone="error">{large}</Status>}
+      {largeTogether && (
+        <Status tone="info">
+          {tooLarge(files)}
+          {list.length > 0 && ' Tools that take them one at a time are still offered.'}
         </Status>
       )}
       {state.status === 'running' && <Status tone="working">Checking the PDF…</Status>}

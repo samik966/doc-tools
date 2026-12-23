@@ -1,3 +1,4 @@
+import { truncate, writeFile } from 'node:fs/promises';
 import { expect, fixture, test } from './fixtures';
 
 test('offers the tools for a picked PDF and opens one with the file loaded', async ({ page }) => {
@@ -45,4 +46,20 @@ test('explains a file type it cannot open', async ({ page }) => {
   await expect(page.getByRole('alert')).toHaveText(
     'Only PDFs, images and Word documents can be opened here.',
   );
+});
+
+test('offers no tool for a file over the size limit, without reading it', async ({
+  page,
+}, testInfo) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'deviceMemory', { value: 4 }));
+  await page.goto('./');
+  const big = testInfo.outputPath('big.pdf');
+  await writeFile(big, '');
+  await truncate(big, 101 * 1024 * 1024); // sparse: no disk space used
+  await page.locator('input[type=file]').setInputFiles(big);
+  await expect(page.getByRole('alert')).toHaveText(
+    'big.pdf is 101 MB. Files up to 100 MB work on this device.',
+  );
+  await expect(page.getByText('Checking the PDF…')).toHaveCount(0);
+  await expect(page.getByText('What do you want to do?')).toHaveCount(0);
 });

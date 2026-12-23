@@ -7,6 +7,8 @@ export interface Accepts {
   kind: 'pdf' | 'image' | 'docx';
   /** Takes several files at once. */
   multiple: boolean;
+  /** Processes several files one at a time, so the size limit applies to each (ADR 0013). */
+  oneAtATime?: true;
   /** Opens password-protected PDFs; the home page offers only these tools for such a file. */
   locked?: true;
 }
