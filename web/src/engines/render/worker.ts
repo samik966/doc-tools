@@ -139,13 +139,26 @@ const api = {
     await load();
     const doc = new Document(new Uint8Array(file));
     try {
-      const entries = [];
-      for (const [i, page] of pages.entries()) {
-        if (job !== latestJob)
-          throw new EngineError('cancelled', 'A newer conversion replaced this one.');
-        const data = await encode(doc.render(page, dpi / 72), format, quality);
-        entries.push({ name: names[i] as string, data });
-        progress?.(i + 1, pages.length);
+      const entries: { name: string; data: Blob }[] = [];
+      // The browser encodes one page while the next renders: `encode` copies
+      // the pixels out before it awaits, so at most two pages are held.
+      let encoding: Promise<void> | undefined;
+      let done = 0;
+      try {
+        for (const [i, page] of pages.entries()) {
+          if (job !== latestJob)
+            throw new EngineError('cancelled', 'A newer conversion replaced this one.');
+          const next = encode(doc.render(page, dpi / 72), format, quality).then((data) => {
+            entries[i] = { name: names[i] as string, data };
+            progress?.(++done, pages.length);
+          });
+          await encoding;
+          encoding = next;
+        }
+        await encoding;
+      } catch (error) {
+        encoding?.catch(() => {});
+        throw error;
       }
       const [only] = entries;
       return only && entries.length === 1

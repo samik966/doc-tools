@@ -5,12 +5,34 @@
 /// token never stops the scan, the way viewers keep rendering past one.
 pub(crate) struct Tokens<'a>(pub(crate) &'a [u8]);
 
+/// Regular characters (§7.2.3): neither white space nor delimiters. One
+/// `match`, which compiles to a table lookup, since the scan tests every byte.
+fn is_regular(c: u8) -> bool {
+    !matches!(
+        c,
+        b'\0'
+            | b'\t'
+            | b'\n'
+            | 0x0c
+            | b'\r'
+            | b' '
+            | b'('
+            | b')'
+            | b'<'
+            | b'>'
+            | b'['
+            | b']'
+            | b'{'
+            | b'}'
+            | b'/'
+            | b'%'
+    )
+}
+
 impl<'a> Iterator for Tokens<'a> {
     type Item = &'a [u8];
 
     fn next(&mut self) -> Option<&'a [u8]> {
-        let is_delimiter = |c: u8| b"()<>[]{}/%".contains(&c);
-        let is_regular = |c: u8| !c.is_ascii_whitespace() && c != 0 && !is_delimiter(c);
         loop {
             let (&c, rest) = self.0.split_first()?;
             match c {
