@@ -57,12 +57,6 @@ impl Files {
             .map_or(0, |&(start, end)| end - start)
     }
 
-    /// About how much of file `index` its `kept` pages out of `total` take,
-    /// never more than the whole file: a repeated page reuses its objects.
-    pub(crate) fn page_share(&self, index: usize, kept: usize, total: usize) -> usize {
-        (self.size(index) / total.max(1)).saturating_mul(kept.min(total))
-    }
-
     /// Size of all files together, in bytes.
     pub(crate) fn total_size(&self) -> usize {
         self.ranges.iter().map(|&(start, end)| end - start).sum()
@@ -208,15 +202,5 @@ mod tests {
         );
         assert_eq!(groups_from_flat(&[0], &[2]), Err(Error::BadRequest));
         assert_eq!(groups_from_flat(&[0, 1], &[1]), Err(Error::BadRequest));
-    }
-
-    #[test]
-    fn page_share_never_exceeds_the_file() {
-        let files = Files::from_vecs(vec![vec![0; 1000]]);
-        assert_eq!(files.page_share(0, 1, 4), 250);
-        // Five copies of a one-page file reuse the same objects.
-        assert_eq!(files.page_share(0, 5, 1), 1000);
-        assert_eq!(files.page_share(0, usize::MAX, 1), 1000);
-        assert_eq!(files.page_share(1, 1, 1), 0);
     }
 }

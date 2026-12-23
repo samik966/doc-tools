@@ -43,8 +43,13 @@ pub(crate) fn rewrite_with(
     }
     let src = file.open(0)?;
     let specs: Vec<PageSpec> = (0..src.pages().len()).map(PageSpec::from).collect();
-    // Replaced pictures only make the copy smaller.
-    let mut out = Output::sized_for(file.size(0));
+    // Without replaced pictures the copy is about the file's size; with
+    // them it can be a small part of it, so it grows as needed.
+    let mut out = if pictures.is_empty() {
+        Output::sized_for(file.size(0))
+    } else {
+        Output::new()
+    };
     let mut importer = out.importer(&src);
     importer.catalog();
     importer.replace(pictures);

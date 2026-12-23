@@ -135,7 +135,7 @@ Errors cross the boundary as `{ code, message }`. Rust returns `Result<_, JsErro
 - No copies of file data on the main thread: pass `Uint8Array`s through, transfer buffers.
 - Rust release profile: `opt-level="z"`, LTO, one codegen unit, `panic="abort"`, stripped, then `wasm-opt -Oz`.
 - Prefer streaming and lazy parsing over loading everything up front.
-- PDF output is sized from its input (`Output::sized_for`), not grown by doubling.
+- PDF output that is about the input's size is sized from it (`Output::sized_for`), not grown by doubling.
 - Inputs are capped per device class, and each file picker shows the limit (ADR 0013).
 
 ## Styling

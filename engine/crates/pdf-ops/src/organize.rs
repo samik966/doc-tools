@@ -36,7 +36,8 @@ pub fn organize(file: &Files, pages: &[(usize, u8)]) -> Result<Vec<u8>, Error> {
             ..PageSpec::from(index)
         })
         .collect();
-    let mut out = Output::sized_for(file.page_share(0, specs.len(), src.pages().len()));
+    // Grown as needed: the kept pages can be any share of the file.
+    let mut out = Output::new();
     let mut importer = out.importer(&src);
     importer.catalog();
     importer.pages(&specs);
