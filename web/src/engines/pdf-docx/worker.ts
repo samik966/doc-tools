@@ -9,7 +9,12 @@ import { exposeWorker } from '@/platform/worker-rpc';
 import { zipDeflated } from '@/platform/zip';
 import init, * as wasm from './pkg/pdf-docx.js';
 
-const load = loadOnce(init);
+let memory: WebAssembly.Memory | undefined;
+const load = loadOnce(async () => {
+  const exports = await init();
+  memory = exports.memory;
+  return exports;
+});
 
 /** What the conversion couldn't carry over. */
 export interface ConvertReport {
@@ -60,4 +65,4 @@ const api = {
 };
 
 export type PdfDocxWorkerApi = typeof api;
-exposeWorker(api);
+exposeWorker(api, { heldBytes: () => memory?.buffer.byteLength ?? 0 });

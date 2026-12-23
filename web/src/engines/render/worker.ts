@@ -158,4 +158,7 @@ const api = {
 };
 
 export type RenderWorkerApi = typeof api;
-exposeWorker(api);
+// Documents open for thumbnails stay in memory between calls.
+exposeWorker(api, {
+  heldBytes: () => (open.size > 0 ? 0 : (exports?.memory.buffer.byteLength ?? 0)),
+});

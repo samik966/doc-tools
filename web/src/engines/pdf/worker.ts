@@ -15,7 +15,12 @@ import { preparePassword } from './password';
 import { type PictureSource, pictureToJpeg } from './picture-jpeg';
 import init, * as wasm from './pkg/pdf.js';
 
-const load = loadOnce(init);
+let memory: WebAssembly.Memory | undefined;
+const load = loadOnce(async () => {
+  const exports = await init();
+  memory = exports.memory;
+  return exports;
+});
 
 /** Image kinds, as `pdf_ops::image_kind`. */
 const ENCODED = 0;
@@ -373,4 +378,4 @@ const api = {
 
 export type PdfWorkerApi = typeof api;
 
-exposeWorker(api);
+exposeWorker(api, { heldBytes: () => memory?.buffer.byteLength ?? 0 });

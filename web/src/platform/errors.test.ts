@@ -18,4 +18,17 @@ describe('EngineError.from', () => {
     expect(e.code).toBe('unexpected');
     expect(e.message).not.toContain('undefined');
   });
+
+  it('reports a failed allocation as running out of memory', () => {
+    for (const error of [
+      new WebAssembly.RuntimeError('unreachable'),
+      new RangeError('Array buffer allocation failed'),
+      new RangeError('WebAssembly.Memory.grow(): Maximum memory size exceeded'),
+    ]) {
+      expect(EngineError.from(error).code).toBe('out_of_memory');
+    }
+    expect(EngineError.from(new RangeError('Maximum call stack size exceeded')).code).toBe(
+      'unexpected',
+    );
+  });
 });
