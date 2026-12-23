@@ -11,12 +11,7 @@ import { loadOnce } from '@/platform/load-once';
 import { exposeWorker } from '@/platform/worker-rpc';
 import init, * as wasm from './pkg/docx.js';
 
-let memory: WebAssembly.Memory | undefined;
-const load = loadOnce(async () => {
-  const exports = await init();
-  memory = exports.memory;
-  return exports;
-});
+const load = loadOnce(init);
 
 /** Font file URLs by name, e.g. `carlito-bold` → hashed asset URL. */
 const FONT_URLS = Object.fromEntries(
@@ -144,4 +139,4 @@ const api = {
 };
 
 export type DocxWorkerApi = typeof api;
-exposeWorker(api, { heldBytes: () => memory?.buffer.byteLength ?? 0 });
+exposeWorker(api, { memory: () => load.loaded()?.memory });
