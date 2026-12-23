@@ -9,8 +9,10 @@
 //! the document-level catalog entries (bookmarks, forms, names, page labels)
 //! with [`Importer::catalog`].
 
+use crate::content::Tokens;
 use crate::crypt::Crypt;
 use crate::input::trailer;
+use crate::pictures::Replacement;
 use hayro_syntax::object::{
     Array, Dict, MaybeRef, Name as SrcName, Number, Object, ObjectIdentifier, Rect as SrcRect,
     String as SrcString,
@@ -173,6 +175,7 @@ impl Output {
             order: Vec::new(),
             copy_catalog: false,
             skip_catalog: &[],
+            replaced: None,
             first,
         }
     }
@@ -244,6 +247,8 @@ pub struct Importer<'a> {
     copy_catalog: bool,
     /// Catalog entries not to copy, on top of those that never apply.
     skip_catalog: &'a [&'a [u8]],
+    /// Pictures to write with new data (lossy compression).
+    replaced: Option<&'a HashMap<ObjectIdentifier, Replacement>>,
     /// The output had no pages when this importer started.
     first: bool,
 }
@@ -283,6 +288,11 @@ impl<'a> Importer<'a> {
         self.skip_catalog = keys;
     }
 
+    /// Write these pictures with their new JPEG data.
+    pub(crate) fn replace(&mut self, pictures: &'a HashMap<ObjectIdentifier, Replacement>) {
+        self.replaced = Some(pictures);
+    }
+
     /// Write the catalog if requested, and every object the copied pages
     /// still reference.
     pub fn finish(mut self) {
@@ -304,7 +314,8 @@ impl<'a> Importer<'a> {
                 next,
                 crypt: crypt.as_mut(),
             };
-            write_indirect(pdf, &mut ctx, self.src, id, target);
+            let replaced = self.replaced.and_then(|r| r.get(&id));
+            write_indirect(pdf, &mut ctx, self.src, id, target, replaced);
         }
         // Referenced pages that were never selected.
         let mut dangling: Vec<Ref> = self
@@ -557,88 +568,6 @@ fn wrap_streams(content: &[u8], name: &[u8]) -> (Vec<u8>, Vec<u8>) {
     (open, close)
 }
 
-/// Bare keywords and numbers of a content stream (§7.2), skipping strings,
-/// names, comments and inline image data. Lenient by design: a malformed
-/// token never stops the scan, the way viewers keep rendering past one.
-struct Tokens<'a>(&'a [u8]);
-
-impl<'a> Iterator for Tokens<'a> {
-    type Item = &'a [u8];
-
-    fn next(&mut self) -> Option<&'a [u8]> {
-        let is_delimiter = |c: u8| b"()<>[]{}/%".contains(&c);
-        let is_regular = |c: u8| !c.is_ascii_whitespace() && c != 0 && !is_delimiter(c);
-        loop {
-            let (&c, rest) = self.0.split_first()?;
-            match c {
-                b'%' => {
-                    let end = rest.iter().position(|&b| b == b'\n' || b == b'\r');
-                    self.0 = end.and_then(|e| rest.get(e..)).unwrap_or_default();
-                }
-                b'(' => self.0 = skip_string(rest),
-                b'<' if rest.first() == Some(&b'<') => self.0 = rest.get(1..).unwrap_or_default(),
-                b'<' => {
-                    let end = rest
-                        .iter()
-                        .position(|&b| b == b'>')
-                        .map_or(rest.len(), |e| e + 1);
-                    self.0 = rest.get(end..).unwrap_or_default();
-                }
-                b'/' => {
-                    let end = rest
-                        .iter()
-                        .position(|&b| !is_regular(b))
-                        .unwrap_or(rest.len());
-                    self.0 = rest.get(end..).unwrap_or_default();
-                }
-                c if is_regular(c) => {
-                    let len = self
-                        .0
-                        .iter()
-                        .position(|&b| !is_regular(b))
-                        .unwrap_or(self.0.len());
-                    let (token, rest) = self.0.split_at(len);
-                    self.0 = if token == b"ID" {
-                        skip_inline_image(rest)
-                    } else {
-                        rest
-                    };
-                    return Some(token);
-                }
-                _ => self.0 = rest,
-            }
-        }
-    }
-}
-
-/// Past the `)` closing a literal string, honouring nesting and escapes.
-fn skip_string(mut s: &[u8]) -> &[u8] {
-    let mut depth = 1usize;
-    while let Some((&c, rest)) = s.split_first() {
-        s = rest;
-        match c {
-            b'\\' => s = s.get(1..).unwrap_or_default(),
-            b'(' => depth += 1,
-            b')' if depth == 1 => return s,
-            b')' => depth -= 1,
-            _ => {}
-        }
-    }
-    s
-}
-
-/// Past the `EI` ending inline image data: whitespace, `EI`, then whitespace
-/// or the end of the stream.
-fn skip_inline_image(s: &[u8]) -> &[u8] {
-    let found = s.windows(4).position(
-        |w| matches!(w, [a, b'E', b'I', d] if a.is_ascii_whitespace() && d.is_ascii_whitespace()),
-    );
-    match found {
-        Some(i) => s.get(i + 3..).unwrap_or_default(),
-        None => &[],
-    }
-}
-
 /// Reference bookkeeping while copying from one source.
 struct Ctx<'c> {
     map: &'c mut HashMap<ObjectIdentifier, Ref>,
@@ -734,11 +663,16 @@ fn write_indirect(
     src: &Source,
     id: ObjectIdentifier,
     target: Ref,
+    replaced: Option<&Replacement>,
 ) {
     let Some(object) = src.xref().get::<Object<'_>>(id) else {
         pdf.indirect(target).primitive(Null);
         return;
     };
+    if let (Object::Stream(stream), Some(new)) = (&object, replaced) {
+        write_picture(pdf, ctx, stream.dict(), new, target);
+        return;
+    }
     match object {
         Object::Stream(stream) => {
             // Decrypted but still compressed: copied without re-encoding.
@@ -766,6 +700,36 @@ fn write_indirect(
         }
         other => write_direct(pdf.indirect(target), &other, ctx),
     }
+}
+
+/// A picture with its new JPEG: what describes the old data goes, the rest
+/// (soft mask, intent, metadata, optional content) is copied.
+fn write_picture(
+    pdf: &mut Pdf,
+    ctx: &mut Ctx<'_>,
+    dict: &Dict<'_>,
+    new: &Replacement,
+    target: Ref,
+) {
+    let data = seal(ctx.crypt.as_deref_mut(), &new.data);
+    let mut out = pdf.stream(target, &data);
+    for (key, value) in dict.entries() {
+        match key.as_ref() {
+            // Describe the old data: its size, encoding, decoded length
+            // (`DL`) and digital ID (`ID`, 14.10.6).
+            b"Length" | b"Filter" | b"DecodeParms" | b"Width" | b"Height" | b"BitsPerComponent"
+            | b"DL" | b"ID" => {}
+            b"ColorSpace" if !new.keep_space => {}
+            _ => write_value(out.insert(Name(key.as_ref())), value, ctx),
+        }
+    }
+    out.pair(Name(b"Width"), new.width as i32);
+    out.pair(Name(b"Height"), new.height as i32);
+    out.pair(Name(b"BitsPerComponent"), 8);
+    if !new.keep_space {
+        out.pair(Name(b"ColorSpace"), Name(b"DeviceRGB"));
+    }
+    out.pair(Name(b"Filter"), Name(b"DCTDecode"));
 }
 
 /// `/Filter` and `/DecodeParms`, minus any `Crypt` stage: the data is already

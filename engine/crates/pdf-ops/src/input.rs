@@ -11,6 +11,7 @@ use std::sync::Arc;
 /// The web worker sends all files as one concatenated byte array plus their
 /// lengths, so they cross into WASM memory with a single copy. Each file is
 /// then a zero-copy view into that shared buffer.
+#[cfg_attr(test, derive(Clone))]
 pub struct Files {
     buf: Arc<Vec<u8>>,
     ranges: Vec<(usize, usize)>,
@@ -98,6 +99,25 @@ impl AsRef<[u8]> for View {
     fn as_ref(&self) -> &[u8] {
         self.buf.get(self.start..self.end).unwrap_or_default()
     }
+}
+
+/// Parts of `buf`, back to back, of the given `lengths`.
+///
+/// Errors: [`Error::BadRequest`] when the lengths don't add up to `buf`.
+pub fn split_flat<'b>(buf: &'b [u8], lengths: &[u32]) -> Result<Vec<&'b [u8]>, Error> {
+    let mut rest = buf;
+    let mut parts = Vec::with_capacity(lengths.len());
+    for &len in lengths {
+        let (part, tail) = rest
+            .split_at_checked(len as usize)
+            .ok_or(Error::BadRequest)?;
+        parts.push(part);
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        return Err(Error::BadRequest);
+    }
+    Ok(parts)
 }
 
 /// Rebuild groups sent across the wasm boundary as one flat list of page

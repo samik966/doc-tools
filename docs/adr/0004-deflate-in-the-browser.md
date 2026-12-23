@@ -22,3 +22,5 @@ Lossless compression (and images → PDF) must Flate-encode data. hayro-syntax l
 - The engine API for compression is two calls, with the rewritten document passed back between them. Both steps are deterministic, so no engine state lives across calls.
 - The browser's default level is close to level 9 in practice: within about 1% of `qpdf --compression-level=9` on the test documents.
 - Rust unit tests can't use a real encoder. They use zlib stored blocks, which are valid `/FlateDecode` data. Real deflate is covered by the e2e tests.
+
+Lossy picture compression, which re-encodes pictures as JPEG before these steps, is in ADR 0012.

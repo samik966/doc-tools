@@ -1,17 +1,46 @@
+import { useState } from 'react';
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
+import { Choice } from '@/components/Choice';
 import { FileList } from '@/components/FileList';
 import { FilePicker } from '@/components/FilePicker';
 import { ResultCard } from '@/components/ResultCard';
 import { Status } from '@/components/Status';
 import { ToolLayout } from '@/components/ToolLayout';
-import { type CompressResult, compress, pageCount } from '@/engines/pdf/client';
+import {
+  type CompressResult,
+  compress,
+  type PictureOptions,
+  pageCount,
+} from '@/engines/pdf/client';
 import { useJob } from '@/hooks/useJob';
 import { useSingleFile } from '@/hooks/useSingleFile';
 import { isPdf, stripExtension } from '@/platform/files';
 import { describeSaving } from './lib/saving';
 
+type Pictures = 'keep' | 'good' | 'smallest';
+
+const PICTURES = [
+  { value: 'keep', label: 'Keep exactly' },
+  { value: 'good', label: 'Good quality' },
+  { value: 'smallest', label: 'Smallest file' },
+] as const satisfies readonly { value: Pictures; label: string }[];
+
+/** Resolution kept and JPEG quality for each level (ADR 0012). */
+const LEVELS: Record<Exclude<Pictures, 'keep'>, PictureOptions> = {
+  good: { ppi: 150, quality: 0.8 },
+  smallest: { ppi: 96, quality: 0.6 },
+};
+
+const EXPLAINED: Record<Pictures, string> = {
+  keep: "Removes unused data and packs the file's structure more tightly. Images, fonts and text are kept exactly as they are.",
+  good: 'Also scales pictures down to the size they are shown at and saves them as JPEG: sharp on screen and printed at home. Text and drawings stay exactly as they are.',
+  smallest:
+    'Also scales pictures down further and saves them as lighter JPEGs: for email and upload limits. Text and drawings stay exactly as they are.',
+};
+
 export default function CompressPdf() {
+  const [pictures, setPictures] = useState<Pictures>('keep');
   const job = useJob<CompressResult>();
   const input = useSingleFile({ accept: isPdf, inspect: pageCount, onChange: job.reset });
   const { file } = input;
@@ -19,7 +48,8 @@ export default function CompressPdf() {
 
   const run = () => {
     if (!file || !ready) return;
-    job.run(async () => compress(await file.arrayBuffer()));
+    const level = pictures === 'keep' ? undefined : LEVELS[pictures];
+    job.run(async (progress) => compress(await file.arrayBuffer(), level, progress));
   };
 
   const { state } = job;
@@ -28,15 +58,25 @@ export default function CompressPdf() {
       dropping={input.dropping}
       panel={
         <>
-          <p>
-            Removes unused data and packs the file's structure more tightly. Images, fonts and text
-            are kept exactly as they are.
-          </p>
+          <Choice
+            label="Pictures"
+            value={pictures}
+            options={PICTURES}
+            onChange={(value) => {
+              setPictures(value);
+              job.reset();
+            }}
+          />
+          <p>{EXPLAINED[pictures]}</p>
           <ActionBar>
             {input.info.status === 'error' && (
               <Status tone="error">{input.info.error.message}</Status>
             )}
-            {state.status === 'running' && <Status tone="working">Compressing…</Status>}
+            {state.status === 'running' && (
+              <Status tone="working" progress={state.progress}>
+                {state.progress ? 'Compressing pictures…' : 'Compressing…'}
+              </Status>
+            )}
             {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
             {state.status === 'done' ? (
               <ResultCard

@@ -12,6 +12,7 @@ import { exposeWorker, type Progress } from '@/platform/worker-rpc';
 import { zip } from '@/platform/zip';
 import { unpack } from './packed';
 import { preparePassword } from './password';
+import { type PictureSource, pictureToJpeg } from './picture-jpeg';
 import init, * as wasm from './pkg/pdf.js';
 
 const load = loadOnce(init);
@@ -20,6 +21,20 @@ const load = loadOnce(init);
 const ENCODED = 0;
 const SAMPLES = 1;
 const SAMPLES_WITH_ALPHA = 2;
+
+/** Lossy picture compression. */
+export interface PictureOptions {
+  /** Pixels kept per inch of the size a picture is shown at. */
+  ppi: number;
+  /** JPEG quality, 0–1. */
+  quality: number;
+}
+
+/** A new JPEG must save at least this share of the old picture's bytes. */
+const MIN_SAVING = 0.1;
+
+/** `pdf_ops::PictureSource`, in the order `Pictures.list` numbers it. */
+const SOURCES: readonly PictureSource[] = ['jpeg', 'gray', 'rgb'];
 
 /** Page number positions, in the order of `pdf_ops::Position::ALL`. */
 const POSITIONS = [
@@ -101,6 +116,51 @@ export interface SplitResult {
   zipped: boolean;
 }
 
+/**
+ * `compress_prepare` with pictures re-encoded as JPEG by the browser, one at
+ * a time; a picture stays as it is unless its JPEG saves enough.
+ */
+async function withPictures(
+  input: Uint8Array,
+  options: PictureOptions,
+  progress?: Progress,
+): Promise<Uint8Array> {
+  const found = new wasm.Pictures(input, options.ppi);
+  const chosen: number[] = [];
+  const sizes: number[] = [];
+  const jpegs: Uint8Array[] = [];
+  try {
+    const list = found.list();
+    const count = list.length / 6;
+    for (let i = 0; i < count; i++) {
+      const [width, height, targetWidth, targetHeight, source, stored] = Array.from(
+        list.subarray(i * 6, i * 6 + 6),
+      ) as [number, number, number, number, number, number];
+      const kind = SOURCES[source];
+      let jpeg: Uint8Array | undefined;
+      try {
+        const pixels = kind && { data: found.data(i), source: kind, width, height };
+        if (pixels) jpeg = await pictureToJpeg(pixels, targetWidth, targetHeight, options.quality);
+      } catch {
+        // A picture that can't be read or encoded stays as it is.
+      }
+      if (jpeg && jpeg.byteLength <= stored * (1 - MIN_SAVING)) {
+        chosen.push(i);
+        sizes.push(targetWidth, targetHeight);
+        jpegs.push(jpeg);
+      }
+      progress?.(i + 1, count);
+    }
+  } catch (error) {
+    found.free();
+    throw error;
+  }
+  const { data, lengths } = concat(jpegs);
+  jpegs.length = 0;
+  // Consumes `found`.
+  return found.prepare(Uint32Array.from(chosen), Uint32Array.from(sizes), data, lengths);
+}
+
 const api = {
   async merge(files: ArrayBuffer[]): Promise<Uint8Array> {
     await load();
@@ -167,12 +227,19 @@ const api = {
     );
   },
 
-  async compress(file: ArrayBuffer): Promise<CompressResult> {
+  async compress(
+    file: ArrayBuffer,
+    pictures?: PictureOptions,
+    progress?: Progress,
+  ): Promise<CompressResult> {
     await load();
     const input = new Uint8Array(file);
     // The engine rewrites the file and lists what to deflate; the browser's
     // native zlib deflates it; the engine assembles the result.
-    const [clean, recoded, ...parts] = unpack(wasm.compress_prepare(input));
+    const prepared = pictures
+      ? await withPictures(input, pictures, progress)
+      : wasm.compress_prepare(input);
+    const [clean, recoded, ...parts] = unpack(prepared);
     if (!clean || !recoded)
       throw new EngineError('bad_request', 'Something went wrong. Reload the page and try again.');
     const deflated: Uint8Array[] = [];
@@ -256,4 +323,5 @@ const api = {
 };
 
 export type PdfWorkerApi = typeof api;
+
 exposeWorker(api);

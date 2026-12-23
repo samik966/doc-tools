@@ -53,12 +53,79 @@ fn pack<T: AsRef<[u8]>>(parts: &[T]) -> Vec<u8> {
     out
 }
 
+/// A document's pictures worth re-encoding (lossy compression), held open
+/// so the worker can read them one at a time.
+#[wasm_bindgen]
+pub struct Pictures(pdf_ops::Pictures);
+
+#[wasm_bindgen]
+impl Pictures {
+    /// The pictures of `data` for `ppi` pixels per inch of the size they
+    /// are shown at.
+    #[wasm_bindgen(constructor)]
+    pub fn new(data: Vec<u8>, ppi: f32) -> Result<Pictures, JsError> {
+        pdf_ops::Pictures::find(single(data), ppi)
+            .map(Pictures)
+            .map_err(to_js)
+    }
+
+    /// Per picture, six `u32`s: width, height, target width, target height,
+    /// source (0 JPEG, 1 gray samples, 2 RGB samples), bytes stored.
+    pub fn list(&self) -> Vec<u32> {
+        self.0
+            .list()
+            .iter()
+            .flat_map(|p| {
+                let source = match p.source {
+                    pdf_ops::PictureSource::Jpeg => 0,
+                    pdf_ops::PictureSource::Gray => 1,
+                    pdf_ops::PictureSource::Rgb => 2,
+                };
+                [
+                    p.width,
+                    p.height,
+                    p.target_width,
+                    p.target_height,
+                    source,
+                    p.stored,
+                ]
+            })
+            .collect()
+    }
+
+    /// Picture `index`'s JPEG as stored, or its samples.
+    pub fn data(&self, index: usize) -> Result<Vec<u8>, JsError> {
+        self.0.data(index).map_err(to_js)
+    }
+
+    /// `compress_prepare` with the pictures `chosen[i]` replaced by the
+    /// JPEGs in `jpegs`, `lengths[i]` bytes and `sizes[2i]` × `sizes[2i + 1]`
+    /// pixels each. Consumes this object.
+    pub fn prepare(
+        self,
+        chosen: &[u32],
+        sizes: &[u32],
+        jpegs: &[u8],
+        lengths: &[u32],
+    ) -> Result<Vec<u8>, JsError> {
+        let clean = self
+            .0
+            .rewrite(chosen, sizes, jpegs, lengths)
+            .map_err(to_js)?;
+        prepare(clean)
+    }
+}
+
 /// Lossless compression, step 1, packed by `pack`: the rewritten document,
 /// the numbers of its re-encoded streams (little-endian `u32`s), then the
 /// data to deflate (see `pdf_ops::Repack::into_deflate`).
 #[wasm_bindgen]
 pub fn compress_prepare(data: Vec<u8>) -> Result<Vec<u8>, JsError> {
-    let clean = pdf_ops::rewrite(&single(data)).map_err(to_js)?;
+    prepare(pdf_ops::rewrite(&single(data)).map_err(to_js)?)
+}
+
+/// Step 1 past the rewrite: `clean` packed with what to deflate.
+fn prepare(clean: Vec<u8>) -> Result<Vec<u8>, JsError> {
     let repack = pdf_ops::Repack::parse(&clean).map_err(to_js)?;
     let recoded: Vec<u8> = repack
         .recoded()
@@ -79,18 +146,7 @@ pub fn compress_finish(
     deflated: &[u8],
     lengths: Vec<u32>,
 ) -> Result<Vec<u8>, JsError> {
-    let mut parts = Vec::with_capacity(lengths.len());
-    let mut rest = deflated;
-    for len in lengths {
-        let (part, tail) = rest
-            .split_at_checked(len as usize)
-            .ok_or_else(|| to_js(pdf_ops::Error::BadRequest))?;
-        parts.push(part);
-        rest = tail;
-    }
-    if !rest.is_empty() {
-        return Err(to_js(pdf_ops::Error::BadRequest));
-    }
+    let parts = pdf_ops::split_flat(deflated, &lengths).map_err(to_js)?;
     let repack = pdf_ops::Repack::parse_planned(clean, &recoded).map_err(to_js)?;
     repack.assemble(&parts).map_err(to_js)
 }
