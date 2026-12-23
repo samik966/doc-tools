@@ -1,10 +1,10 @@
 import { Suspense, useEffect, useState } from 'react';
 import { ErrorBoundary } from '@/app/ErrorBoundary';
-import { homeHref } from '@/app/routes';
 import { toolComponent } from '@/app/tool-modules';
 import { Icon } from '@/components/Icon';
 import { Status } from '@/components/Status';
 import type { ToolManifest } from '@/features/registry';
+import { homeHref } from '@/platform/routes';
 import styles from './ToolPage.module.css';
 
 export function ToolPage({ tool }: { tool: ToolManifest }) {

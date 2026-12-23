@@ -1,4 +1,4 @@
-import { homeHref } from '@/app/routes';
+import { homeHref } from '@/platform/routes';
 import { findTool } from '@/features/registry';
 import styles from './App.module.css';
 import { useRoute } from './hooks/useRoute';

@@ -1,6 +1,6 @@
-import { toolHref } from '@/app/routes';
 import { preloadTool } from '@/app/tool-modules';
 import type { ToolManifest } from '@/features/registry';
+import { toolHref } from '@/platform/routes';
 import styles from './Home.module.css';
 
 /** Tools as rows of links; each tool's code starts loading on intent. */
