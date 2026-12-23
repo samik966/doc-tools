@@ -25,9 +25,14 @@ export function matchTools(
   kind: Kind,
   count: number,
   protection?: 'password' | 'restricted',
+  /** The files are within the size limit only one at a time. */
+  largeTogether = false,
 ): ToolManifest[] {
   const fit = tools.filter(
-    ({ accepts }) => accepts.kind === kind && (accepts.multiple || count === 1),
+    ({ accepts }) =>
+      accepts.kind === kind &&
+      (accepts.multiple || count === 1) &&
+      (!largeTogether || accepts.oneAtATime),
   );
   const opens = fit.filter((t) => t.accepts.locked);
   if (protection === 'password') return opens;

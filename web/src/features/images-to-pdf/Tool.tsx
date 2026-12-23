@@ -12,6 +12,7 @@ import { useHandoff } from '@/hooks/useHandoff';
 import { useJob } from '@/hooks/useJob';
 import { useWindowDrop } from '@/hooks/useWindowDrop';
 import { type FileItem, isImage, stripExtension, toFileItems } from '@/platform/files';
+import { fitting } from '@/platform/limits';
 
 const PAPERS = {
   fit: undefined,
@@ -33,6 +34,7 @@ const MARGIN_OPTIONS = [
 export default function ImagesToPdf() {
   const [items, setItems] = useState<FileItem[]>([]);
   const [skipped, setSkipped] = useState(0);
+  const [tooBig, setTooBig] = useState<string>();
   const [paper, setPaper] = useState<keyof typeof PAPERS>('a4');
   const [margin, setMargin] = useState<keyof typeof MARGINS>('none');
   const job = useJob<Uint8Array>();
@@ -47,7 +49,13 @@ export default function ImagesToPdf() {
   const add = (files: File[]) => {
     const images = files.filter(isImage);
     setSkipped(files.length - images.length);
-    edit(setItems)([...items, ...toFileItems(images)]);
+    const { fit, problem } = fitting(
+      items.map((item) => item.file),
+      images,
+      'total',
+    );
+    setTooBig(problem);
+    edit(setItems)([...items, ...toFileItems(fit)]);
   };
   useHandoff(add);
   const dropping = useWindowDrop(add);
@@ -115,6 +123,7 @@ export default function ImagesToPdf() {
         hint="JPG, PNG, WebP, GIF…"
         onFiles={add}
       />
+      {tooBig && <Status tone="error">{tooBig}</Status>}
       {skipped > 0 && (
         <Status tone="info">
           Skipped {skipped} file{skipped > 1 ? 's' : ''} that{' '}

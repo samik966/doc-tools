@@ -373,4 +373,4 @@ const api = {
 
 export type PdfWorkerApi = typeof api;
 
-exposeWorker(api);
+exposeWorker(api, { memory: () => load.loaded()?.memory });

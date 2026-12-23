@@ -51,7 +51,7 @@ pub fn unlock(file: &Files, password: &str) -> Result<Vec<u8>, Error> {
     if !is_encrypted(&src) {
         return Err(Error::NotEncrypted);
     }
-    Ok(copy(&src, Output::new()))
+    Ok(copy(&src, Output::sized_for(file.size(0))))
 }
 
 /// The document encrypted with AES-256 (PDF 2.0). An encrypted file is
@@ -78,7 +78,8 @@ pub fn protect(file: &Files, protection: Protection<'_>, seed: [u8; 32]) -> Resu
         return Err(Error::BadRequest);
     }
     let src = file.open(0)?;
-    Ok(copy(&src, Output::encrypted(Crypt::new(protection, seed))))
+    let out = Output::encrypted(Crypt::new(protection, seed), file.size(0));
+    Ok(copy(&src, out))
 }
 
 /// Every page, in order, with the catalog and document information.

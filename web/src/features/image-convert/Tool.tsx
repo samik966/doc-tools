@@ -12,6 +12,7 @@ import { useHandoff } from '@/hooks/useHandoff';
 import { useJob } from '@/hooks/useJob';
 import { useWindowDrop } from '@/hooks/useWindowDrop';
 import { type FileItem, isImage, toFileItems } from '@/platform/files';
+import { fitting } from '@/platform/limits';
 import { outputNames } from './lib/names';
 
 const FORMATS = [
@@ -37,6 +38,7 @@ interface Output {
 export default function ImageConvert() {
   const [items, setItems] = useState<FileItem[]>([]);
   const [skipped, setSkipped] = useState(0);
+  const [tooBig, setTooBig] = useState<string>();
   const [format, setFormat] = useState<ImageFormat>('jpeg');
   const [quality, setQuality] = useState<keyof typeof QUALITIES>('high');
   const job = useJob<Output>();
@@ -51,7 +53,10 @@ export default function ImageConvert() {
   const add = (files: File[]) => {
     const images = files.filter(isImage);
     setSkipped(files.length - images.length);
-    edit(setItems)([...items, ...toFileItems(images)]);
+    // Images are converted one at a time, so the limit is per image.
+    const { fit, problem } = fitting([], images, 'each');
+    setTooBig(problem);
+    edit(setItems)([...items, ...toFileItems(fit)]);
   };
   useHandoff(add);
   const dropping = useWindowDrop(add);
@@ -127,7 +132,9 @@ export default function ImageConvert() {
         label="Choose images"
         hint="JPG, PNG, WebP, GIF, AVIF…"
         onFiles={add}
+        limit="each"
       />
+      {tooBig && <Status tone="error">{tooBig}</Status>}
       {skipped > 0 && (
         <Status tone="info">
           Skipped {skipped} file{skipped > 1 ? 's' : ''} that{' '}

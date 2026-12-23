@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { readFile, truncate, writeFile } from 'node:fs/promises';
 import { expect, fixture, opened, test } from './fixtures';
 
 test('rotates selected pages', async ({ page }) => {
@@ -26,4 +26,20 @@ test('explains password-protected input', async ({ page }) => {
   await opened(page, 'Rotate PDF');
   await page.locator('input[type=file]').setInputFiles(fixture('encrypted-user.pdf'));
   await expect(page.getByRole('alert')).toContainText('password-protected');
+});
+
+test('shows the size limit and refuses a larger file', async ({ page }, testInfo) => {
+  // A device that reports 4 GB of memory gets the smaller limit.
+  await page.addInitScript(() => Object.defineProperty(navigator, 'deviceMemory', { value: 4 }));
+  await page.goto('./#/rotate-pdf');
+  await opened(page, 'Rotate PDF');
+  await expect(page.getByText('Up to 100 MB')).toBeVisible();
+  const big = testInfo.outputPath('big.pdf');
+  await writeFile(big, '');
+  await truncate(big, 101 * 1024 * 1024); // sparse: no disk space used
+  await page.locator('input[type=file]').setInputFiles(big);
+  await expect(page.getByRole('alert')).toHaveText(
+    'big.pdf is 101 MB. Files up to 100 MB work on this device.',
+  );
+  await expect(page.getByRole('button', { name: 'Rotate PDF' })).toBeDisabled();
 });

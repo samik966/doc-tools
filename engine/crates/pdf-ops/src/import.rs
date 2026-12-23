@@ -100,14 +100,33 @@ impl Default for Output {
     }
 }
 
+/// Room for a document about `bytes` long, with a margin for what a copy
+/// adds (cross-reference table, new objects, encryption padding).
+fn room_for(bytes: usize) -> usize {
+    bytes.saturating_add(bytes / 64).saturating_add(64 * 1024)
+}
+
 impl Output {
     /// Start an empty document.
     pub fn new() -> Self {
+        Self::with_capacity(8 * 1024)
+    }
+
+    /// Start an empty document with room for about `bytes` of output, e.g.
+    /// the size of the input it copies. A buffer that grows by doubling
+    /// briefly holds the old and the new copy, up to three times the
+    /// document, and wasm memory never shrinks: a buffer sized up front
+    /// needs about one.
+    pub fn sized_for(bytes: usize) -> Self {
+        Self::with_capacity(room_for(bytes))
+    }
+
+    fn with_capacity(capacity: usize) -> Self {
         let mut next = 1;
         let catalog = alloc(&mut next);
         let pages = alloc(&mut next);
         Self {
-            pdf: Pdf::with_settings(Settings { pretty: false }),
+            pdf: Pdf::with_settings_and_capacity(Settings { pretty: false }, capacity),
             next,
             catalog,
             pages,
@@ -120,10 +139,10 @@ impl Output {
 
     /// Start an empty document whose imported objects are encrypted.
     /// Objects the caller writes with [`Output::writer`] are not.
-    pub(crate) fn encrypted(crypt: Crypt) -> Self {
+    pub(crate) fn encrypted(crypt: Crypt, bytes: usize) -> Self {
         Self {
             crypt: Some(crypt),
-            ..Self::new()
+            ..Self::sized_for(bytes)
         }
     }
 

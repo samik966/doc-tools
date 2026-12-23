@@ -76,6 +76,7 @@ export default function WordToPdf() {
     >
       <FilePicker accept={DOCX_ACCEPT} label="Choose a Word document" onFiles={input.choose} />
       {input.rejected && <Status tone="info">That file isn't a Word document (.docx).</Status>}
+      {input.tooLarge && <Status tone="error">{input.tooLarge}</Status>}
       <FileList items={input.items} onChange={input.clear} />
     </ToolLayout>
   );

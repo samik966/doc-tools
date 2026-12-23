@@ -5,6 +5,7 @@ import { categories, tools } from '@/features/registry';
 import { useWindowDrop } from '@/hooks/useWindowDrop';
 import { DOCX_ACCEPT } from '@/platform/files';
 import { takeHandoff } from '@/platform/handoff';
+import { COMPUTER_LIMIT, limitText, SMALL_DEVICE_LIMIT } from '@/platform/limits';
 import styles from './Home.module.css';
 import { Matches } from './Matches';
 import paper400 from './paper-400.webp';
@@ -47,6 +48,7 @@ export function Home() {
               label="Choose files"
               hint="PDFs, images or Word documents"
               onFiles={pick}
+              limit={false}
             />
           )}
         </div>
@@ -95,7 +97,8 @@ export function Home() {
             <dt>Open source, no account</dt>
             <dd>
               The code is public on <a href="https://github.com/samik966/doc-tools">GitHub</a>.
-              There are no accounts, limits or tracking.
+              There are no accounts and no tracking. Files up to {limitText(COMPUTER_LIMIT)} work on
+              a computer, {limitText(SMALL_DEVICE_LIMIT)} on phones and devices with little memory.
             </dd>
           </div>
         </dl>

@@ -139,4 +139,4 @@ const api = {
 };
 
 export type DocxWorkerApi = typeof api;
-exposeWorker(api);
+exposeWorker(api, { memory: () => load.loaded()?.memory });

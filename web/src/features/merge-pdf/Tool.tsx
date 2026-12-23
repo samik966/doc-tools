@@ -11,11 +11,13 @@ import { useHandoff } from '@/hooks/useHandoff';
 import { useJob } from '@/hooks/useJob';
 import { useWindowDrop } from '@/hooks/useWindowDrop';
 import { type FileItem, isPdf, toFileItems } from '@/platform/files';
+import { fitting } from '@/platform/limits';
 import styles from './Tool.module.css';
 
 export default function MergePdf() {
   const [items, setItems] = useState<FileItem[]>([]);
   const [skipped, setSkipped] = useState(0);
+  const [tooBig, setTooBig] = useState<string>();
   const job = useJob<Uint8Array>();
 
   const update = (next: FileItem[]) => {
@@ -25,7 +27,13 @@ export default function MergePdf() {
   const add = (files: File[]) => {
     const pdfs = files.filter(isPdf);
     setSkipped(files.length - pdfs.length);
-    update([...items, ...toFileItems(pdfs)]);
+    const { fit, problem } = fitting(
+      items.map((item) => item.file),
+      pdfs,
+      'total',
+    );
+    setTooBig(problem);
+    update([...items, ...toFileItems(fit)]);
   };
   useHandoff(add);
   const dropping = useWindowDrop(add);
@@ -69,6 +77,7 @@ export default function MergePdf() {
       }
     >
       <FilePicker accept=".pdf,application/pdf" multiple label="Choose PDF files" onFiles={add} />
+      {tooBig && <Status tone="error">{tooBig}</Status>}
       {skipped > 0 && (
         <Status tone="info">
           Skipped {skipped} file{skipped > 1 ? 's' : ''} that {skipped > 1 ? "aren't" : "isn't"} a

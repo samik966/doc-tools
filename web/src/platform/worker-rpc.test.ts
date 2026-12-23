@@ -38,6 +38,38 @@ describe('createWorkerClient', () => {
     expect(spawned).toHaveLength(2);
   });
 
+  it('ends a worker that asks to release its memory, keeping the result', async () => {
+    const spawned: FakeWorker[] = [];
+    const client = createWorkerClient<{ count: () => number }>(() => {
+      const w = new FakeWorker(() => ({ ok: true, value: 7, release: true }));
+      spawned.push(w);
+      return w as unknown as Worker;
+    });
+
+    await expect(client.call('count', [])).resolves.toBe(7);
+    expect(spawned[0]?.terminated).toBe(true);
+    await expect(client.call('count', [])).resolves.toBe(7);
+    expect(spawned).toHaveLength(2);
+  });
+
+  it('also ends a worker that failed holding a large job memory', async () => {
+    const spawned: FakeWorker[] = [];
+    const client = createWorkerClient<{ count: () => number }>(() => {
+      const w = new FakeWorker(() => ({
+        ok: false,
+        code: 'invalid_pdf',
+        message: 'Bad file.',
+        fatal: false,
+        release: true,
+      }));
+      spawned.push(w);
+      return w as unknown as Worker;
+    });
+
+    await expect(client.call('count', [])).rejects.toMatchObject({ code: 'invalid_pdf' });
+    expect(spawned[0]?.terminated).toBe(true);
+  });
+
   it('terminates an idle worker and starts a new one on the next call', async () => {
     vi.useFakeTimers();
     try {

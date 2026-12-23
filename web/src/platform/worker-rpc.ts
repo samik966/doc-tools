@@ -31,11 +31,26 @@ interface Request {
 
 type Response =
   | { id: number; progress: [done: number, total: number] }
-  | { id: number; ok: true; value: unknown }
-  | { id: number; ok: false; code: string; message: string; fatal: boolean };
+  | { id: number; ok: true; value: unknown; release: boolean }
+  | { id: number; ok: false; code: string; message: string; fatal: boolean; release: boolean };
+
+/**
+ * Above this much wasm memory a worker asks to be ended once idle: wasm
+ * memory never shrinks, so only a fresh worker gives it back.
+ */
+const RELEASE_BYTES = 128 * 1024 * 1024;
+
+export interface ExposeOptions {
+  /**
+   * The engine's wasm memory, to give back after a large call; `undefined`
+   * before it loads, or while the worker keeps state between calls.
+   */
+  memory?: () => WebAssembly.Memory | undefined;
+}
 
 /** Worker side. Call once at the top of the worker module. */
-export function exposeWorker(api: WorkerApi): void {
+export function exposeWorker(api: WorkerApi, { memory }: ExposeOptions = {}): void {
+  const release = () => (memory?.()?.buffer.byteLength ?? 0) > RELEASE_BYTES;
   self.onmessage = async (event: MessageEvent<Request>) => {
     const { id, method, args } = event.data;
     try {
@@ -45,7 +60,9 @@ export function exposeWorker(api: WorkerApi): void {
         self.postMessage({ id, progress: [done, total] } satisfies Response);
       const value = await fn(...args, progress);
       const transfer = transferables(value);
-      self.postMessage({ id, ok: true, value } satisfies Response, { transfer });
+      self.postMessage({ id, ok: true, value, release: release() } satisfies Response, {
+        transfer,
+      });
     } catch (error) {
       const e = EngineError.from(error);
       const fatal = error instanceof WebAssembly.RuntimeError;
@@ -55,6 +72,7 @@ export function exposeWorker(api: WorkerApi): void {
         code: e.code,
         message: e.message,
         fatal,
+        release: release(),
       } satisfies Response);
     }
   };
@@ -111,7 +129,10 @@ export function createWorkerClient<T extends WorkerApi>(
   const discard = (w: Worker) => {
     for (const entry of pending.values()) {
       entry.reject(
-        new EngineError('worker_crashed', 'The engine stopped unexpectedly. Please try again.'),
+        new EngineError(
+          'worker_crashed',
+          'The engine stopped unexpectedly, perhaps short of memory. Close other tabs and try again.',
+        ),
       );
     }
     pending.clear();
@@ -140,7 +161,9 @@ export function createWorkerClient<T extends WorkerApi>(
       pending.delete(res.id);
       if (res.ok) entry.resolve(res.value);
       else entry.reject(new EngineError(res.code, res.message));
-      if (!res.ok && res.fatal) discard(w);
+      // A fatal error, or a worker holding a large peak's memory, is ended:
+      // the next call starts a fresh one.
+      if ((!res.ok && res.fatal) || (res.release && pending.size === 0)) discard(w);
       else settled(w);
     };
     w.onerror = (event) => {

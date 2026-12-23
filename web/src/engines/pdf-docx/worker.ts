@@ -60,4 +60,4 @@ const api = {
 };
 
 export type PdfDocxWorkerApi = typeof api;
-exposeWorker(api);
+exposeWorker(api, { memory: () => load.loaded()?.memory });

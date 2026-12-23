@@ -50,6 +50,18 @@ impl Files {
         self.ranges.is_empty()
     }
 
+    /// Size of file `index` in bytes, 0 past the end.
+    pub(crate) fn size(&self, index: usize) -> usize {
+        self.ranges
+            .get(index)
+            .map_or(0, |&(start, end)| end - start)
+    }
+
+    /// Size of all files together, in bytes.
+    pub(crate) fn total_size(&self) -> usize {
+        self.ranges.iter().map(|&(start, end)| end - start).sum()
+    }
+
     /// Whether file `index` contains `needle` anywhere in its bytes.
     pub(crate) fn mentions(&self, index: usize, needle: &[u8]) -> bool {
         self.ranges
