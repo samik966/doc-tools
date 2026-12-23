@@ -38,7 +38,7 @@ doc-tools/
 │  └─ wasm/<engine>/         pdf, render, docx, pdf-docx: one wasm module each, built separately
 ├─ web/                      Vite + React app
 │  └─ src/
-│     ├─ app/                shell: App, ErrorBoundary, UpdateNotice, routes.ts, hooks/ (useRoute),
+│     ├─ app/                shell: App, ErrorBoundary, UpdateNotice, BrowserNotice, hooks/ (useRoute),
 │     │                      pages/<Page>/ (Home, ToolPage), styles/ (tokens, global)
 │     ├─ features/<tool-id>/ manifest.ts, Tool.tsx; when needed Tool.module.css,
 │     │                      components/, hooks/ and lib/ (pure logic, with tests)

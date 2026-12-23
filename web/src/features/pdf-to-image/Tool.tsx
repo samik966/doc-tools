@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Choice } from '@/components/Choice';
+import { ErrorNotice } from '@/components/ErrorNotice';
 import { Field } from '@/components/Field';
 import { FileList } from '@/components/FileList';
 import { FilePicker } from '@/components/FilePicker';
@@ -107,14 +108,20 @@ export default function PdfToImage() {
           {error && <Status tone="error">{error}</Status>}
           <ActionBar>
             {input.info.status === 'error' && (
-              <Status tone="error">{input.info.error.message}</Status>
+              <ErrorNotice
+                error={input.info.error}
+                files={input.file && [input.file]}
+                onRetry={input.recheck}
+              />
             )}
             {state.status === 'running' && (
               <Status tone="working" progress={state.progress}>
                 Rendering pages…
               </Status>
             )}
-            {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
+            {state.status === 'error' && (
+              <ErrorNotice error={state.error} files={input.file && [input.file]} onRetry={run} />
+            )}
             {state.status === 'done' ? (
               <ResultCard
                 name={state.result.name}

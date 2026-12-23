@@ -21,6 +21,16 @@ export class EngineError extends Error {
         'The engine stopped on this file. If it is large, close other tabs and try again; otherwise the file may be damaged.',
       );
     }
+    // Reading a File fails once it was moved, deleted or changed on disk.
+    if (
+      error instanceof DOMException &&
+      (error.name === 'NotReadableError' || error.name === 'NotFoundError')
+    ) {
+      return new EngineError(
+        'file_unreadable',
+        "The file can't be read any more: it may have been moved, renamed or changed since you chose it. Choose it again.",
+      );
+    }
     if (outOfMemory(error)) {
       return new EngineError(
         'out_of_memory',

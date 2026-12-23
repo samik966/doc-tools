@@ -1,6 +1,7 @@
-import { homeHref } from '@/platform/routes';
 import { findTool } from '@/features/registry';
+import { homeHref } from '@/platform/routes';
 import styles from './App.module.css';
+import { BrowserNotice } from './BrowserNotice/BrowserNotice';
 import { useRoute } from './hooks/useRoute';
 import { Home } from './pages/Home/Home';
 import { ToolPage } from './pages/ToolPage/ToolPage';
@@ -40,6 +41,7 @@ export function App() {
           <span className={styles.privacy}>Files stay on this device</span>
         </div>
       </header>
+      <BrowserNotice />
       <UpdateNotice />
       <div className="wrap">{tool ? <ToolPage key={tool.id} tool={tool} /> : <Home />}</div>
       <footer className={styles.footer}>

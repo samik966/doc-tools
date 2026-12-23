@@ -42,6 +42,22 @@ export function useSingleFile<T>({ accept, inspect, onChange }: Options<T>) {
     onChange?.();
   };
 
+  /** Reads the file again, after a failed check. */
+  const recheck = () => {
+    const file = items[0]?.file;
+    if (file) choose([file]);
+  };
+
   const state: JobState<T> = info.state;
-  return { items, file: items[0]?.file, rejected, tooLarge, info: state, choose, clear, dropping };
+  return {
+    items,
+    file: items[0]?.file,
+    rejected,
+    tooLarge,
+    info: state,
+    choose,
+    recheck,
+    clear,
+    dropping,
+  };
 }

@@ -1,5 +1,6 @@
-import { useEffect } from 'react';
+import { useCallback, useEffect } from 'react';
 import { Button } from '@/components/Button';
+import { ErrorNotice } from '@/components/ErrorNotice';
 import { Status } from '@/components/Status';
 import type { Encryption } from '@/engines/pdf/client';
 import { tools } from '@/features/registry';
@@ -22,18 +23,23 @@ export function Matches({ files, onClear }: Props) {
   const single = files.length === 1 ? files[0] : undefined;
   const check = useJob<Encryption>();
   const { run } = check;
+
   // A file too large on its own goes to no tool, and isn't read.
   const large = files.map((file) => tooLarge([file])).find(Boolean);
   const largeTogether = !large && tooLarge(files) !== undefined;
 
+  const checkPdf = useCallback(
+    (pdf: File) =>
+      run(async () => {
+        const { encryption } = await import('@/engines/pdf/client');
+        return encryption(await pdf.arrayBuffer());
+      }),
+    [run],
+  );
   // A single PDF is checked for a password, which decides what can open it.
   useEffect(() => {
-    if (kind !== 'pdf' || !single || large) return;
-    void run(async () => {
-      const { encryption } = await import('@/engines/pdf/client');
-      return encryption(await single.arrayBuffer());
-    });
-  }, [kind, single, large, run]);
+    if (kind === 'pdf' && single && !large) void checkPdf(single);
+  }, [kind, single, large, checkPdf]);
 
   const { state } = check;
   const result = state.status === 'done' ? state.result : undefined;
@@ -67,7 +73,9 @@ export function Matches({ files, onClear }: Props) {
         </Status>
       )}
       {state.status === 'running' && <Status tone="working">Checking the PDF…</Status>}
-      {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
+      {state.status === 'error' && (
+        <ErrorNotice error={state.error} onRetry={() => single && void checkPdf(single)} />
+      )}
       {result === 'unsupported' && (
         <Status tone="error">This PDF uses an encryption method these tools can't open.</Status>
       )}

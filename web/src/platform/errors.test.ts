@@ -19,6 +19,12 @@ describe('EngineError.from', () => {
     expect(e.message).not.toContain('undefined');
   });
 
+  it('asks to choose a file again once it can no longer be read', () => {
+    for (const name of ['NotReadableError', 'NotFoundError']) {
+      expect(EngineError.from(new DOMException('', name)).code).toBe('file_unreadable');
+    }
+  });
+
   it('reports a failed allocation as running out of memory', () => {
     for (const error of [
       new RangeError('Array buffer allocation failed'),

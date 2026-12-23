@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
+import { ErrorNotice } from '@/components/ErrorNotice';
 import { FileList } from '@/components/FileList';
 import { FilePicker } from '@/components/FilePicker';
 import { ResultCard } from '@/components/ResultCard';
@@ -132,7 +133,9 @@ export default function PageOrganizer() {
               </Button>
             )}
             {state.status === 'running' && <Status tone="working">Saving…</Status>}
-            {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
+            {state.status === 'error' && (
+              <ErrorNotice error={state.error} files={input.file && [input.file]} onRetry={run} />
+            )}
             {state.status === 'done' && file ? (
               <ResultCard
                 name={`${stripExtension(file.name)}-organized.pdf`}
