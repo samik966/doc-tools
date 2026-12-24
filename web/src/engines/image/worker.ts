@@ -279,7 +279,13 @@ const api = {
       }
       progress?.(index + 1, files.length);
     }
-    if (firstError && done.length === 0) throw firstError;
+    if (firstError && done.length === 0) {
+      if (failed.length === 1) throw firstError;
+      throw new EngineError(
+        firstError.code,
+        `None of the images could be compressed. ${failed.map((f) => f.message).join(' ')}`,
+      );
+    }
     // Named here, not by the caller as in `convert`: each extension follows
     // the format found in the file.
     const names = outputNames(

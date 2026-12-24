@@ -174,3 +174,19 @@ test('names the reason for each image that fails', async ({ page }) => {
   await expect(alert).toContainText("a.png can't be opened");
   await expect(alert).toContainText("b.png can't be opened");
 });
+
+test('names every image when none can be compressed', async ({ page }) => {
+  await page.goto('./#/compress-images');
+  await opened(page, 'Compress Images');
+  const png = await readFile(fixture('rgb.png'));
+  const buffer = Buffer.concat([png.subarray(0, 33), Buffer.alloc(40, 0x55)]);
+  await page.locator('input[type=file]').setInputFiles([
+    { name: 'a.png', mimeType: 'image/png', buffer },
+    { name: 'b.png', mimeType: 'image/png', buffer },
+  ]);
+  await page.getByRole('button', { name: 'Compress' }).click();
+  const alert = page.getByRole('alert');
+  await expect(alert).toContainText('None of the images could be compressed.');
+  await expect(alert).toContainText("a.png can't be opened");
+  await expect(alert).toContainText("b.png can't be opened");
+});
