@@ -1,7 +1,11 @@
-# Keeps the workflow's pinned actions current: a pull request when one has a new release.
+# Keeps the workflow's pinned actions current: a pull request when one has a
+# new release, once it has been public for a week (a bad release is usually
+# caught and pulled by then).
 version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: monthly
+    cooldown:
+      default-days: 7
