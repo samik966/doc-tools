@@ -3,6 +3,7 @@ import { formatBytes } from '@/platform/files';
 /** A kept image's result: with metadata removed, and with none to remove. */
 const KEPT = {
   compact: ['already compact, only its hidden data removed', 'Already compact: kept as it was'],
+  lossless: ['PNG kept lossless, only its hidden data removed', 'PNG kept lossless, as it was'],
   animated: ['animation kept, only its hidden data removed', 'Animation kept as it was'],
   unsupported: [
     "this browser can't save its format, so only its hidden data was removed",
@@ -18,7 +19,7 @@ export function describeImage({
 }: {
   before: number;
   after: number;
-  kept: false | 'compact' | 'animated' | 'unsupported';
+  kept: false | 'compact' | 'lossless' | 'animated' | 'unsupported';
 }): string {
   const sizes = `${formatBytes(before)} to ${formatBytes(after)}`;
   if (kept) {

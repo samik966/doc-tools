@@ -91,10 +91,10 @@ export interface CompressedImage {
   height: number;
   /**
    * Whether the original was kept, with its metadata removed, and why:
-   * re-encoding wasn't smaller, it is animated, or the browser can't encode
-   * its format.
+   * re-encoding wasn't smaller, it is a PNG that needs no scaling, it is
+   * animated, or the browser can't encode its format.
    */
-  kept: false | 'compact' | 'animated' | 'unsupported';
+  kept: false | 'compact' | 'lossless' | 'animated' | 'unsupported';
 }
 
 export interface CompressResult {
@@ -170,21 +170,31 @@ async function compressOne(file: File, options: CompressOptions): Promise<Compre
   const source = sniffImage(head);
   const format = options.format === 'same' ? (source ?? 'jpeg') : options.format;
   const same = format === source;
-  // A PNG's acTL can follow a large colour profile or text: then the whole
-  // file says.
-  const animated =
-    isAnimated(head) ?? (same && isAnimated(new Uint8Array(await file.arrayBuffer())));
-  if (same && animated) {
-    // Decoding would keep only the first frame.
-    const size = sizeFromHeader(new DataView(head.buffer));
-    const kept =
-      size && (await stripped(file, format, { width: size[0], height: size[1] }, 'animated'));
-    if (kept) return kept;
-    // Never a still frame in place of an animation without saying so.
-    throw new EngineError(
-      'animated',
-      `${file.name} is animated and can't be compressed without losing its animation. To keep its first frame, choose JPEG under More options.`,
-    );
+  // The format left on Keep: an animation stays one, and a PNG stays
+  // lossless (drawing on a canvas drops 16-bit channels to 8 and converts
+  // its colour profile), unless it has to be scaled.
+  if (options.format === 'same' && same) {
+    const header = sizeFromHeader(new DataView(head.buffer));
+    const size = { width: header?.[0] ?? 0, height: header?.[1] ?? 0 };
+    // A PNG's acTL can follow a large colour profile or text: then the
+    // whole file says.
+    const animated =
+      isAnimated(head) ?? isAnimated(new Uint8Array(await file.arrayBuffer())) ?? false;
+    if (animated) {
+      // Decoding would keep only the first frame.
+      const kept = await stripped(file, format, size, 'animated');
+      if (kept) return kept;
+      // Never a still frame in place of an animation without saying so.
+      throw new EngineError(
+        'animated',
+        `${file.name} is animated and can't be compressed without losing its animation. To keep its first frame, choose JPEG under More options.`,
+      );
+    }
+    const fits = header && Math.max(...header) <= (options.maxSide ?? Infinity);
+    if (format === 'png' && fits) {
+      const kept = await stripped(file, format, size, 'lossless');
+      if (kept) return kept;
+    }
   }
   const full = await decode(file);
   const [width, height] = fitWithin(full.width, full.height, options.maxSide);

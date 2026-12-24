@@ -133,3 +133,21 @@ test('compresses the rest when one image cannot be opened', async ({ page }) => 
   // One image left: it comes as itself, not in a ZIP.
   await expect(page.getByRole('region', { name: 'Result' })).toContainText('camera.jpg');
 });
+
+test('keeps a 16-bit PNG lossless', async ({ page }) => {
+  await page.goto('./#/compress-images');
+  await opened(page, 'Compress Images');
+  await page.locator('input[type=file]').setInputFiles(fixture('gray16.png'));
+  await page.getByRole('button', { name: 'Compress' }).click();
+  await expect(page.getByRole('list', { name: 'Compressed images' })).toContainText(
+    'PNG kept lossless',
+  );
+  const download = page.waitForEvent('download');
+  await page
+    .getByRole('region', { name: 'Result' })
+    .getByRole('button', { name: 'Download' })
+    .click();
+  const out = await readFile(await (await download).path());
+  expect(out[24]).toBe(16); // IHDR bit depth
+  expect(out.equals(await readFile(fixture('gray16.png')))).toBe(true);
+});
