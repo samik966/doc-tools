@@ -97,3 +97,29 @@ test('checks a PDF for PDF to Word as soon as it is chosen', async ({ page }) =>
   await expect(page.getByRole('link', { name: 'Unlock it first' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Convert to Word' })).toBeDisabled();
 });
+
+test('cancels a running job and runs it again', async ({ page, context }) => {
+  // Hold the engine's download, so the job is still running when Cancel is pressed.
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await context.route('**/docx_bg-*.wasm', async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.goto('./#/word-to-pdf');
+  await opened(page, 'Word to PDF');
+  await page.locator('input[type=file]').setInputFiles(fixture('report.docx'));
+  const convert = page.getByRole('button', { name: 'Convert to PDF' });
+  await convert.click();
+  await expect(page.getByRole('status')).toContainText('Converting…');
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByRole('status')).toHaveCount(0);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(convert).toBeEnabled();
+
+  release();
+  await convert.click();
+  await expect(page.getByRole('region', { name: 'Result' })).toContainText('report.pdf');
+});

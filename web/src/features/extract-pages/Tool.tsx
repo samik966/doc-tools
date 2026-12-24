@@ -43,7 +43,7 @@ export default function ExtractPages() {
   const run = () => {
     if (!file || !plan?.ok) return;
     const { pages } = plan;
-    job.run(async () => (await split(await file.arrayBuffer(), [pages], [name])).data);
+    job.run(async (call) => (await split(await file.arrayBuffer(), [pages], [name], call)).data);
   };
 
   const { state } = job;
@@ -79,7 +79,11 @@ export default function ExtractPages() {
             {input.info.status === 'error' && (
               <ErrorNotice error={input.info.error} file={input.file} onRetry={input.recheck} />
             )}
-            {state.status === 'running' && <Status tone="working">Working…</Status>}
+            {state.status === 'running' && (
+              <Status tone="working" onCancel={job.cancel}>
+                Working…
+              </Status>
+            )}
             {state.status === 'error' && (
               <ErrorNotice error={state.error} file={input.file} onRetry={run} />
             )}

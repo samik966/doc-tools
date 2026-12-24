@@ -46,7 +46,7 @@ export default function RotatePdf() {
   const run = () => {
     if (!file || !plan?.ok) return;
     const { turns } = plan;
-    job.run(async () => rotate(await file.arrayBuffer(), turns));
+    job.run(async (call) => rotate(await file.arrayBuffer(), turns, call));
   };
 
   const { state } = job;
@@ -78,7 +78,11 @@ export default function RotatePdf() {
             {input.info.status === 'error' && (
               <ErrorNotice error={input.info.error} file={input.file} onRetry={input.recheck} />
             )}
-            {state.status === 'running' && <Status tone="working">Rotating…</Status>}
+            {state.status === 'running' && (
+              <Status tone="working" onCancel={job.cancel}>
+                Rotating…
+              </Status>
+            )}
             {state.status === 'error' && (
               <ErrorNotice error={state.error} file={input.file} onRetry={run} />
             )}

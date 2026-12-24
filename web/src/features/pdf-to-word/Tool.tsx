@@ -21,7 +21,7 @@ export default function PdfToWord() {
   const { file } = input;
 
   const run = () => {
-    if (file) job.run(async () => convert(await file.arrayBuffer()));
+    if (file) job.run(async (call) => convert(await file.arrayBuffer(), call));
   };
 
   const { state } = job;
@@ -38,7 +38,11 @@ export default function PdfToWord() {
             {input.info.status === 'error' && (
               <ErrorNotice error={input.info.error} file={input.file} onRetry={input.recheck} />
             )}
-            {state.status === 'running' && <Status tone="working">Converting…</Status>}
+            {state.status === 'running' && (
+              <Status tone="working" onCancel={job.cancel}>
+                Converting…
+              </Status>
+            )}
             {state.status === 'error' && (
               <ErrorNotice error={state.error} file={input.file} onRetry={run} />
             )}

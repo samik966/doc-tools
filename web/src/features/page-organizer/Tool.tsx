@@ -107,7 +107,7 @@ export default function PageOrganizer() {
   const turned = pages.filter((p) => p.turns !== 0).length;
   const run = () => {
     if (!file) return;
-    job.run(async () => organize(await file.arrayBuffer(), pages));
+    job.run(async (call) => organize(await file.arrayBuffer(), pages, call));
   };
 
   const { state } = job;
@@ -137,7 +137,11 @@ export default function PageOrganizer() {
                 Undo all changes
               </Button>
             )}
-            {state.status === 'running' && <Status tone="working">Saving…</Status>}
+            {state.status === 'running' && (
+              <Status tone="working" onCancel={job.cancel}>
+                Saving…
+              </Status>
+            )}
             {state.status === 'error' && (
               <ErrorNotice error={state.error} file={input.file} onRetry={run} />
             )}

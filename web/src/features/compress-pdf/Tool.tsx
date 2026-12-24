@@ -50,7 +50,7 @@ export default function CompressPdf() {
   const run = () => {
     if (!file || !ready) return;
     const level = pictures === 'keep' ? undefined : LEVELS[pictures];
-    job.run(async (progress) => compress(await file.arrayBuffer(), level, progress));
+    job.run(async (call) => compress(await file.arrayBuffer(), level, call));
   };
 
   const { state } = job;
@@ -74,7 +74,7 @@ export default function CompressPdf() {
               <ErrorNotice error={input.info.error} file={input.file} onRetry={input.recheck} />
             )}
             {state.status === 'running' && (
-              <Status tone="working" progress={state.progress}>
+              <Status tone="working" progress={state.progress} onCancel={job.cancel}>
                 {state.progress ? 'Compressing pictures…' : 'Compressing…'}
               </Status>
             )}

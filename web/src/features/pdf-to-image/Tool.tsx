@@ -65,9 +65,9 @@ export default function PdfToImage() {
   const run = () => {
     if (!file || !plan?.ok) return;
     const { pages, names } = plan;
-    job.run(async (progress) => {
+    job.run(async (call) => {
       const options = { format, dpi: Number(dpi), pages, names, quality: QUALITY };
-      const { data, mime } = await toImages(await file.arrayBuffer(), options, progress);
+      const { data, mime } = await toImages(await file.arrayBuffer(), options, call);
       const name = pages.length > 1 ? `${base}-images.zip` : (names[0] as string);
       return { name, data, mime, count: pages.length };
     });
@@ -111,7 +111,7 @@ export default function PdfToImage() {
               <ErrorNotice error={input.info.error} file={input.file} onRetry={input.recheck} />
             )}
             {state.status === 'running' && (
-              <Status tone="working" progress={state.progress}>
+              <Status tone="working" progress={state.progress} onCancel={job.cancel}>
                 Rendering pages…
               </Status>
             )}

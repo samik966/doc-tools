@@ -52,7 +52,7 @@ export default function ProtectPdf() {
       ownerPassword: limited ? owner : '',
       allow: { print: access === 'print', copy: !limited, edit: !limited },
     };
-    job.run(async () => protect(await file.arrayBuffer(), options));
+    job.run(async (call) => protect(await file.arrayBuffer(), options, call));
   };
 
   const { state } = job;
@@ -98,7 +98,11 @@ export default function ProtectPdf() {
             {input.info.status === 'error' && (
               <ErrorNotice error={input.info.error} file={input.file} onRetry={input.recheck} />
             )}
-            {state.status === 'running' && <Status tone="working">Encrypting…</Status>}
+            {state.status === 'running' && (
+              <Status tone="working" onCancel={job.cancel}>
+                Encrypting…
+              </Status>
+            )}
             {state.status === 'error' && (
               <ErrorNotice error={state.error} file={input.file} onRetry={run} />
             )}

@@ -68,8 +68,8 @@ export default function ImagesToPdf() {
     const layout: PageLayout = { margin: MARGINS[margin] };
     const size = PAPERS[paper];
     if (size) layout.paper = size;
-    job.run(async (progress) =>
-      imagesToPdf(await Promise.all(items.map((i) => i.file.arrayBuffer())), layout, progress),
+    job.run(async (call) =>
+      imagesToPdf(await Promise.all(items.map((i) => i.file.arrayBuffer())), layout, call),
     );
   };
   const first = items[0]?.file;
@@ -100,7 +100,7 @@ export default function ImagesToPdf() {
           </p>
           <ActionBar>
             {state.status === 'running' && (
-              <Status tone="working" progress={state.progress}>
+              <Status tone="working" progress={state.progress} onCancel={job.cancel}>
                 Creating PDF…
               </Status>
             )}

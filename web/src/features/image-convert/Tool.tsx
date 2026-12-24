@@ -71,9 +71,9 @@ export default function ImageConvert() {
       files.map((f) => f.name),
       EXTENSIONS[format],
     );
-    job.run(async (progress) => {
+    job.run(async (call) => {
       const options = lossy ? { format, names, quality: QUALITIES[quality] } : { format, names };
-      const { data, mime } = await convertImages(files, options, progress);
+      const { data, mime } = await convertImages(files, options, call);
       const name = files.length > 1 ? 'images.zip' : (names[0] as string);
       return { name, data, mime, count: files.length };
     });
@@ -103,7 +103,7 @@ export default function ImageConvert() {
           </p>
           <ActionBar>
             {state.status === 'running' && (
-              <Status tone="working" progress={state.progress}>
+              <Status tone="working" progress={state.progress} onCancel={job.cancel}>
                 Converting…
               </Status>
             )}

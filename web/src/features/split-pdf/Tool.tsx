@@ -52,8 +52,8 @@ export default function SplitPdf() {
   const run = () => {
     if (!file || !plan?.ok) return;
     const { groups, names } = plan;
-    job.run(async () => {
-      const { data, zipped } = await split(await file.arrayBuffer(), groups, names);
+    job.run(async (call) => {
+      const { data, zipped } = await split(await file.arrayBuffer(), groups, names, call);
       return {
         name: zipped ? `${base}-split.zip` : (names[0] as string),
         data,
@@ -101,7 +101,11 @@ export default function SplitPdf() {
             {input.info.status === 'error' && (
               <ErrorNotice error={input.info.error} file={input.file} onRetry={input.recheck} />
             )}
-            {state.status === 'running' && <Status tone="working">Splitting…</Status>}
+            {state.status === 'running' && (
+              <Status tone="working" onCancel={job.cancel}>
+                Splitting…
+              </Status>
+            )}
             {state.status === 'error' && (
               <ErrorNotice error={state.error} file={input.file} onRetry={run} />
             )}

@@ -8,35 +8,58 @@ export type JobState<T> =
   | { status: 'done'; result: T; ms: number }
   | { status: 'error'; error: EngineError };
 
+/** What a job passes on to the engine calls it makes: progress, and the signal that stops them. */
+export interface JobCall {
+  onProgress: Progress;
+  signal: AbortSignal;
+}
+
 /**
- * Runs one async job at a time and tracks its state for the UI.
- * A newer run makes the result of an older one irrelevant (it's ignored).
+ * Runs one async job at a time and tracks its state for the UI. `cancel`,
+ * `reset` or a newer run stops the engine calls of the one running (their
+ * workers are ended) and ignores its result.
  */
 export function useJob<T>() {
   const [state, setState] = useState<JobState<T>>({ status: 'idle' });
   const runId = useRef(0);
+  const controller = useRef<AbortController | undefined>(undefined);
 
-  /** `job` may report progress through the callback it receives. */
-  const run = useCallback(async (job: (progress: Progress) => Promise<T>) => {
-    const id = ++runId.current;
-    setState({ status: 'running' });
-    const progress: Progress = (done, total) => {
-      if (id === runId.current) setState({ status: 'running', progress: { done, total } });
-    };
-    const start = performance.now();
-    try {
-      const result = await job(progress);
-      if (id === runId.current) setState({ status: 'done', result, ms: performance.now() - start });
-    } catch (error) {
-      if (id === runId.current) setState({ status: 'error', error: EngineError.from(error) });
-    }
+  /** Stop the job running, if any, and forget it. */
+  const stop = useCallback(() => {
+    runId.current++;
+    controller.current?.abort();
+    controller.current = undefined;
   }, []);
+
+  const run = useCallback(
+    async (job: (call: JobCall) => Promise<T>) => {
+      stop();
+      const id = runId.current;
+      const abort = new AbortController();
+      controller.current = abort;
+      setState({ status: 'running' });
+      const onProgress: Progress = (done, total) => {
+        if (id === runId.current) setState({ status: 'running', progress: { done, total } });
+      };
+      const start = performance.now();
+      try {
+        const result = await job({ onProgress, signal: abort.signal });
+        if (id === runId.current)
+          setState({ status: 'done', result, ms: performance.now() - start });
+      } catch (error) {
+        if (id === runId.current) setState({ status: 'error', error: EngineError.from(error) });
+      } finally {
+        if (controller.current === abort) controller.current = undefined;
+      }
+    },
+    [stop],
+  );
 
   const reset = useCallback(() => {
-    runId.current++;
+    stop();
     // Keep the same object when already idle, so callers can reset freely.
     setState((s) => (s.status === 'idle' ? s : { status: 'idle' }));
-  }, []);
+  }, [stop]);
 
-  return { state, run, reset };
+  return { state, run, reset, cancel: reset };
 }

@@ -31,7 +31,9 @@ export default function UnlockPdf() {
 
   const run = () => {
     if (!file || !ready) return;
-    job.run(async () => unlock(await file.arrayBuffer(), kind === 'password' ? password : ''));
+    job.run(async (call) =>
+      unlock(await file.arrayBuffer(), kind === 'password' ? password : '', call),
+    );
   };
 
   const { state } = job;
@@ -70,7 +72,11 @@ export default function UnlockPdf() {
             {input.info.status === 'error' && (
               <ErrorNotice error={input.info.error} file={input.file} onRetry={input.recheck} />
             )}
-            {state.status === 'running' && <Status tone="working">Unlocking…</Status>}
+            {state.status === 'running' && (
+              <Status tone="working" onCancel={job.cancel}>
+                Unlocking…
+              </Status>
+            )}
             {state.status === 'error' && (
               <ErrorNotice error={state.error} file={input.file} onRetry={run} />
             )}

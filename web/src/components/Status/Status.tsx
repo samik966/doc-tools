@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { Button } from '@/components/Button';
 import styles from './Status.module.css';
 
 interface Props {
@@ -6,10 +7,12 @@ interface Props {
   children: ReactNode;
   /** Shown as "3 of 12" and a bar. Not announced on every step: the text above is. */
   progress?: { done: number; total: number } | undefined;
+  /** Offers a Cancel button, for work that can be stopped. */
+  onCancel?: (() => void) | undefined;
 }
 
 /** Live-announced status line for progress, errors and notes. */
-export function Status({ tone, children, progress }: Props) {
+export function Status({ tone, children, progress, onCancel }: Props) {
   return (
     <p className={`${styles.status} ${styles[tone]}`} role={tone === 'error' ? 'alert' : 'status'}>
       {tone === 'working' && <span className={styles.spinner} aria-hidden="true" />}
@@ -29,6 +32,11 @@ export function Status({ tone, children, progress }: Props) {
             style={{ transform: `scaleX(${progress.total ? progress.done / progress.total : 0})` }}
           />
         </>
+      )}
+      {onCancel && (
+        <Button variant="quiet" className={styles.cancel} onClick={onCancel}>
+          Cancel
+        </Button>
       )}
     </p>
   );

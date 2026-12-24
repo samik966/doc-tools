@@ -69,7 +69,7 @@ export default function PageNumbers() {
       size: Number(size),
       margin: MARGIN,
     };
-    job.run(async () => pageNumbers(await file.arrayBuffer(), options));
+    job.run(async (call) => pageNumbers(await file.arrayBuffer(), options, call));
   };
 
   const { state } = job;
@@ -110,7 +110,11 @@ export default function PageNumbers() {
             {input.info.status === 'error' && (
               <ErrorNotice error={input.info.error} file={input.file} onRetry={input.recheck} />
             )}
-            {state.status === 'running' && <Status tone="working">Numbering…</Status>}
+            {state.status === 'running' && (
+              <Status tone="working" onCancel={job.cancel}>
+                Numbering…
+              </Status>
+            )}
             {state.status === 'error' && (
               <ErrorNotice error={state.error} file={input.file} onRetry={run} />
             )}
