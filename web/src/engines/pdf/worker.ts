@@ -33,6 +33,12 @@ export interface PictureOptions {
    * at its shown size as it is, however much a JPEG would save.
    */
   shrinkOnly?: boolean;
+  /**
+   * Re-encode every colour picture in gray, whatever its size and
+   * `shrinkOnly` notwithstanding. Pictures without colour follow the
+   * other options.
+   */
+  gray?: boolean;
 }
 
 /** JPEG pictures encoded at once, and the pixels they may hold together. */
@@ -42,7 +48,13 @@ const IN_FLIGHT_PIXELS = 50_000_000;
 const MIN_SAVING = 0.1;
 
 /** `pdf_ops::PictureSource`, in the order `Pictures.list` numbers it. */
-const SOURCES: readonly PictureSource[] = ['jpeg', 'gray', 'rgb'];
+/** The engine's picture sources, by number, and whether each may have colour. */
+const SOURCES: readonly { kind: PictureSource; colour: boolean }[] = [
+  { kind: 'jpeg', colour: true },
+  { kind: 'gray', colour: false },
+  { kind: 'rgb', colour: true },
+  { kind: 'jpeg', colour: false },
+];
 
 /** Page number positions, in the order of `pdf_ops::Position::ALL`. */
 const POSITIONS = [
@@ -100,11 +112,18 @@ export interface CompressResult {
   /**
    * With picture options: the pictures looked at (read, and re-encoded or
    * left at their shown size), and how many were replaced, being enough
-   * smaller. `unreadable`: those this browser couldn't read or encode.
+   * smaller. `grayed`: those replaced that lost their colour, at any size.
+   * `unreadable`: those this browser couldn't read or encode.
    * Others (CMYK, masks, …) are never counted. `complete` is false
    * when the pages were too complex to measure, and then none is looked at.
    */
-  pictures?: { found: number; replaced: number; unreadable: number; complete: boolean };
+  pictures?: {
+    found: number;
+    replaced: number;
+    grayed: number;
+    unreadable: number;
+    complete: boolean;
+  };
 }
 
 /** Deflate jobs in flight at once: enough to overlap, few enough to cap memory. */
@@ -145,6 +164,7 @@ async function withPictures(
   prepared: Uint8Array;
   found: number;
   replaced: number;
+  grayed: number;
   unreadable: number;
   complete: boolean;
 }> {
@@ -152,6 +172,7 @@ async function withPictures(
   const complete = found.complete();
   let looked = 0;
   let unreadable = 0;
+  let grayed = 0;
   const results: (Uint8Array | undefined)[] = [];
   const running = new Map<number, Promise<void>>();
   let pixels = 0;
@@ -164,18 +185,22 @@ async function withPictures(
   try {
     for (let i = 0; i < count; i++) {
       const [width, height, targetWidth, targetHeight, source, stored] = row(i);
-      const kind = SOURCES[source];
+      const known = SOURCES[source];
       // A source this build doesn't know stays as it is.
-      if (!kind) {
+      if (!known) {
         progress?.(++done, count);
         continue;
       }
-      if (options.shrinkOnly && targetWidth >= width && targetHeight >= height) {
+      const { kind } = known;
+      const toGray = options.gray === true && known.colour;
+      const unscaled = targetWidth >= width && targetHeight >= height;
+      if (options.shrinkOnly && !toGray && unscaled) {
         looked++;
         progress?.(++done, count);
         continue;
       }
-      const size = width * height;
+      // Turning gray holds one more RGBA copy.
+      const size = width * height * (toGray ? 2 : 1);
       // JPEGs overlap; samples, which are large once inflated, go alone.
       const sample = kind !== 'jpeg';
       while (
@@ -191,17 +216,28 @@ async function withPictures(
       }
       const job = (async () => {
         try {
-          const jpeg =
+          const encoded =
             data &&
             (await pictureToJpeg(
               { data, source: kind, width, height },
               targetWidth,
               targetHeight,
               options.quality,
+              toGray,
             ));
-          if (jpeg) looked++;
-          else unreadable++;
-          if (jpeg && jpeg.byteLength <= stored * (1 - MIN_SAVING)) results[i] = jpeg;
+          if (!encoded) {
+            unreadable++;
+            return;
+          }
+          looked++;
+          const { jpeg, decoloured } = encoded;
+          // Colour taken out was asked for, whatever its size; the file as a
+          // whole is still checked. One that had none follows the other options.
+          if (decoloured) {
+            results[i] = jpeg;
+            grayed++;
+          } else if (options.shrinkOnly && unscaled) return;
+          else if (jpeg.byteLength <= stored * (1 - MIN_SAVING)) results[i] = jpeg;
         } catch {
           // A picture that can't be encoded stays as it is.
           unreadable++;
@@ -238,7 +274,7 @@ async function withPictures(
   jpegs.length = 0;
   // Consumes `found`.
   const prepared = found.prepare(Uint32Array.from(chosen), Uint32Array.from(sizes), data, lengths);
-  return { prepared, found: looked, replaced: chosen.length, unreadable, complete };
+  return { prepared, found: looked, replaced: chosen.length, grayed, unreadable, complete };
 }
 
 const api = {
@@ -336,8 +372,8 @@ const api = {
       smaller,
     };
     if (recoded) {
-      const { found, replaced, unreadable, complete } = recoded;
-      result.pictures = { found, replaced, unreadable, complete };
+      const { found, replaced, grayed, unreadable, complete } = recoded;
+      result.pictures = { found, replaced, grayed, unreadable, complete };
     }
     return result;
   },

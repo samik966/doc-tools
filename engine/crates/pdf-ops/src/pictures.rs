@@ -68,6 +68,13 @@ pub struct Picture {
     rgb: bool,
 }
 
+impl Picture {
+    /// Whether its colour space has colour: false for DeviceGray.
+    pub fn colour(&self) -> bool {
+        self.rgb
+    }
+}
+
 /// A picture's new JPEG, written by the importer.
 #[derive(Debug)]
 pub(crate) struct Replacement {
@@ -848,6 +855,7 @@ mod tests {
         let found = Pictures::find(files.clone(), 72.0).unwrap();
         let picture = found.list().first().unwrap();
         assert_eq!(picture.source, Source::Gray);
+        assert!(!picture.colour());
         assert_eq!(picture.stored, 80_000);
         let data = found.data(0).unwrap();
         assert_eq!(data.len(), 80_000);

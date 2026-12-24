@@ -31,7 +31,15 @@ export function describePictures({ smaller, pictures: p }: CompressResult): stri
     return `Its ${pictures(p.found)} are already this size or smaller at this quality, so they were kept as they are.`;
   }
   if (!smaller) {
-    return `${p.replaced} of ${pictures(p.found)} got smaller, but not the file as a whole, so this is the original.`;
+    return `${p.replaced} of ${pictures(p.found)} changed, but the file as a whole didn't get smaller, so this is the original.`;
+  }
+  if (p.grayed > 0) {
+    const others = p.replaced - p.grayed;
+    const grayed =
+      p.grayed === p.found
+        ? `${p.found === 1 ? 'Its picture' : `All ${pictures(p.found)}`} turned black and white`
+        : `${p.grayed} of ${pictures(p.found)} turned black and white`;
+    return `${grayed}${others > 0 ? `; ${others} more made smaller` : ''}.`;
   }
   return p.replaced === p.found
     ? `${p.found === 1 ? 'Its picture was' : `All ${pictures(p.found)} were`} made smaller.`

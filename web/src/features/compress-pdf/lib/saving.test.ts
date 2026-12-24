@@ -3,12 +3,18 @@ import { describePictures, describeSaving } from './saving';
 
 const result = (
   smaller: boolean,
-  counts?: { found: number; replaced: number; unreadable?: number; complete?: boolean },
+  counts?: {
+    found: number;
+    replaced: number;
+    grayed?: number;
+    unreadable?: number;
+    complete?: boolean;
+  },
 ) => ({
   data: new Uint8Array(),
   before: 1000,
   smaller,
-  ...(counts && { pictures: { complete: true, unreadable: 0, ...counts } }),
+  ...(counts && { pictures: { complete: true, grayed: 0, unreadable: 0, ...counts } }),
 });
 
 describe('describeSaving', () => {
@@ -44,7 +50,16 @@ describe('describePictures', () => {
     );
     expect(describePictures(result(false))).toMatch(/pictures were kept as they are/);
     expect(describePictures(result(false, { found: 3, replaced: 3 }))).toBe(
-      '3 of 3 pictures got smaller, but not the file as a whole, so this is the original.',
+      "3 of 3 pictures changed, but the file as a whole didn't get smaller, so this is the original.",
+    );
+  });
+
+  it('names pictures turned black and white', () => {
+    expect(describePictures(result(true, { found: 3, replaced: 3, grayed: 3 }))).toBe(
+      'All 3 pictures turned black and white.',
+    );
+    expect(describePictures(result(true, { found: 3, replaced: 3, grayed: 2 }))).toBe(
+      '2 of 3 pictures turned black and white; 1 more made smaller.',
     );
   });
 

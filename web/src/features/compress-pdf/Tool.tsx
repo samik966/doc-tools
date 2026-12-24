@@ -6,6 +6,7 @@ import { Choice } from '@/components/Choice';
 import { ErrorNotice } from '@/components/ErrorNotice';
 import { FileList } from '@/components/FileList';
 import { FilePicker } from '@/components/FilePicker';
+import { Range } from '@/components/Range';
 import { ResultCard } from '@/components/ResultCard';
 import { Status } from '@/components/Status';
 import { ToolLayout } from '@/components/ToolLayout';
@@ -22,6 +23,8 @@ import { describePictures, describeSaving } from './lib/saving';
 import styles from './Tool.module.css';
 
 type Level = 'light' | 'recommended' | 'strong';
+/** A level, or the resolution and quality picked under More options. */
+type Setting = Level | 'custom';
 
 const LEVEL_OPTIONS = [
   { value: 'light', label: 'Light' },
@@ -43,26 +46,74 @@ const EXPLAINED: Record<Level, string> = {
   strong: 'The smallest file, for email and upload limits. Pictures may look soft when zoomed in.',
 };
 
+const RESOLUTIONS = [
+  { value: '72', label: '72 ppi: screen only' },
+  { value: '96', label: '96 ppi' },
+  { value: '150', label: '150 ppi: screen and home printing' },
+  { value: '220', label: '220 ppi' },
+  { value: '300', label: '300 ppi: professional print' },
+] as const;
+type Resolution = (typeof RESOLUTIONS)[number]['value'];
+
+const percent = (quality: number) => `${Math.round(quality * 100)}%`;
+
 export default function CompressPdf() {
-  const [level, setLevel] = useState<Level>('recommended');
+  const [setting, setSetting] = useState<Setting>('recommended');
+  const [ppi, setPpi] = useState(LEVELS.recommended.ppi);
+  const [quality, setQuality] = useState(LEVELS.recommended.quality);
+  const [gray, setGray] = useState(false);
   const [keepPictures, setKeepPictures] = useState(false);
   const job = useJob<CompressResult>();
   const input = useSingleFile({ accept: isPdf, inspect: readWith(pageCount), onChange: job.reset });
   const { file } = input;
   const ready = input.info.status === 'done';
 
-  const run = (chosen = level) => {
+  /** Any change to the options makes an earlier result stale. */
+  const edit =
+    <T,>(set: (value: T) => void) =>
+    (value: T) => {
+      set(value);
+      job.reset();
+    };
+  const chooseLevel = (level: Level) => {
+    setSetting(level);
+    setPpi(LEVELS[level].ppi);
+    setQuality(LEVELS[level].quality);
+    job.reset();
+  };
+  /** Resolution or quality changed by hand: the level that has them, or custom. */
+  const tune = (next: { ppi: number; quality: number }) => {
+    setPpi(next.ppi);
+    setQuality(next.quality);
+    const level = LEVEL_OPTIONS.find(
+      ({ value }) => LEVELS[value].ppi === next.ppi && LEVELS[value].quality === next.quality,
+    );
+    setSetting(level?.value ?? 'custom');
+    job.reset();
+  };
+
+  const options = (chosen: Setting): PictureOptions | undefined => {
+    if (keepPictures) return undefined;
+    const base = chosen === 'custom' ? { ppi, quality } : LEVELS[chosen];
+    return gray ? { ...base, gray } : base;
+  };
+  const run = (chosen: Setting = setting) => {
     if (!file || !ready) return;
-    const pictures = keepPictures ? undefined : LEVELS[chosen];
+    const pictures = options(chosen);
     job.run(async (call) => compress(await file.arrayBuffer(), pictures, call));
   };
 
   const { state } = job;
   const done = state.status === 'done' ? state : undefined;
   const result = done?.result;
-  // Strong can only help where pictures were looked at.
+  // Strong can only help where pictures were looked at, and asks for no more than chosen.
   const strongMayHelp =
-    result && level !== 'strong' && !keepPictures && (result.pictures?.found ?? 0) > 0;
+    result &&
+    !keepPictures &&
+    (result.pictures?.found ?? 0) > 0 &&
+    ppi >= LEVELS.strong.ppi &&
+    quality >= LEVELS.strong.quality &&
+    (ppi > LEVELS.strong.ppi || quality > LEVELS.strong.quality);
   return (
     <ToolLayout
       dropping={input.dropping}
@@ -70,27 +121,54 @@ export default function CompressPdf() {
         <>
           <Choice
             label="Compression"
-            value={level}
+            value={keepPictures ? 'custom' : setting}
             options={LEVEL_OPTIONS}
-            onChange={(value) => {
-              setLevel(value);
-              job.reset();
+            onChange={(level) => {
+              // Only the levels are offered.
+              if (level === 'custom') return;
+              setKeepPictures(false);
+              chooseLevel(level);
             }}
           />
           <p>
             {keepPictures
               ? "Removes unused data and packs the file's structure more tightly. Pictures, fonts and text are kept exactly as they are."
-              : `${EXPLAINED[level]} Text, fonts and drawings stay exactly as they are.`}
+              : `${
+                  setting === 'custom'
+                    ? `Pictures keep ${ppi} pixels per inch of the size they are shown at, saved at ${percent(quality)} quality.`
+                    : gray && setting === 'light'
+                      ? 'Pictures stay sharp in print.'
+                      : EXPLAINED[setting]
+                }${gray ? ' Colour pictures turn black and white.' : ''} Text, fonts and drawings stay exactly as they are.`}
           </p>
           <details className={styles.more}>
             <summary>More options</summary>
+            <fieldset className={styles.options} disabled={keepPictures}>
+              <Choice
+                label="Picture resolution"
+                value={String(ppi) as Resolution}
+                options={RESOLUTIONS}
+                onChange={(value) => tune({ ppi: Number(value), quality })}
+              />
+              <Range
+                label="Picture quality"
+                value={quality}
+                min={0.3}
+                max={0.95}
+                step={0.05}
+                format={percent}
+                onChange={(value) => tune({ ppi, quality: Math.round(value * 100) / 100 })}
+              />
+              <Checkbox
+                label="Pictures in black and white"
+                checked={gray}
+                onChange={edit(setGray)}
+              />
+            </fieldset>
             <Checkbox
               label="Keep pictures exactly"
               checked={keepPictures}
-              onChange={(checked) => {
-                setKeepPictures(checked);
-                job.reset();
-              }}
+              onChange={edit(setKeepPictures)}
             />
           </details>
           {result && <p>{describePictures(result)}</p>}
@@ -118,7 +196,7 @@ export default function CompressPdf() {
                 {strongMayHelp && (
                   <Button
                     onClick={() => {
-                      setLevel('strong');
+                      chooseLevel('strong');
                       run('strong');
                     }}
                   >

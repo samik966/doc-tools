@@ -75,14 +75,16 @@ impl Pictures {
     }
 
     /// Per picture, six `u32`s: width, height, target width, target height,
-    /// source (0 JPEG, 1 gray samples, 2 RGB samples), bytes stored.
+    /// source (0 JPEG in colour, 1 gray samples, 2 RGB samples, 3 JPEG in
+    /// gray), bytes stored.
     pub fn list(&self) -> Vec<u32> {
         self.0
             .list()
             .iter()
             .flat_map(|p| {
                 let source = match p.source {
-                    pdf_ops::PictureSource::Jpeg => 0,
+                    pdf_ops::PictureSource::Jpeg if p.colour() => 0,
+                    pdf_ops::PictureSource::Jpeg => 3,
                     pdf_ops::PictureSource::Gray => 1,
                     pdf_ops::PictureSource::Rgb => 2,
                 };
