@@ -132,12 +132,15 @@
 }
 
 /* Tabs over the tools: All, then one per group. A row that scrolls on phones. */
+/* The row scrolls, so it pads 6 px for the focus ring (2 px outline, 2 px offset). */
 .tabs {
   display: flex;
   gap: var(--space-2);
-  margin: 0 calc(-1 * var(--gutter)) var(--space-6);
-  padding: 2px var(--gutter);
+  margin: -6px calc(-1 * var(--gutter)) calc(var(--space-6) - 6px);
+  padding: 6px var(--gutter);
   overflow-x: auto;
+  /* A tab scrolled into view stops at the gutter, ring included. */
+  scroll-padding-inline: var(--gutter);
   scrollbar-width: none;
 }
 .tab {
@@ -193,10 +196,12 @@
   }
 }
 @media (min-width: 900px) {
+  /* The row wraps: nothing scrolls, so nothing clips the focus ring. */
   .tabs {
     flex-wrap: wrap;
-    margin-inline: 0;
-    padding-inline: 0;
+    margin: 0 0 var(--space-6);
+    padding: 0;
+    overflow: visible;
   }
 }
 
