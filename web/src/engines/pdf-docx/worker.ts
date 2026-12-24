@@ -24,7 +24,7 @@ export interface ConvertReport {
   skewed: number;
   /** Pictures in a form Word can't show or the engine doesn't read, left out. */
   unreadable: number;
-  /** Pictures left out once the pictures kept reached the memory they may take. */
+  /** Pictures left out once the memory for one conversion's pictures was spent. */
   overBudget: number;
 }
 
@@ -64,6 +64,11 @@ function parseReport(text: string): ConvertReport {
 }
 
 const api = {
+  async check(file: ArrayBuffer): Promise<void> {
+    await load();
+    wasm.check(new Uint8Array(file));
+  },
+
   async convert(file: ArrayBuffer): Promise<ConvertResult> {
     await load();
     const document = new wasm.Document(new Uint8Array(file));

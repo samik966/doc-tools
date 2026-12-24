@@ -6,8 +6,7 @@ import { FilePicker } from '@/components/FilePicker';
 import { ResultCard } from '@/components/ResultCard';
 import { Status } from '@/components/Status';
 import { ToolLayout } from '@/components/ToolLayout';
-import { pageCount } from '@/engines/pdf/client';
-import { type ConvertResult, convert } from '@/engines/pdf-docx/client';
+import { type ConvertResult, check, convert } from '@/engines/pdf-docx/client';
 import { useJob } from '@/hooks/useJob';
 import { useSingleFile } from '@/hooks/useSingleFile';
 import { isPdf, readWith, stripExtension } from '@/platform/files';
@@ -18,7 +17,7 @@ const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingm
 export default function PdfToWord() {
   const job = useJob<ConvertResult>();
   // Opening the PDF finds a damaged or protected file before converting.
-  const input = useSingleFile({ accept: isPdf, inspect: readWith(pageCount), onChange: job.reset });
+  const input = useSingleFile({ accept: isPdf, inspect: readWith(check), onChange: job.reset });
   const { file } = input;
 
   const run = () => {

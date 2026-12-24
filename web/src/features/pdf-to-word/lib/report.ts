@@ -32,7 +32,7 @@ export function describeDifferences(report: ConvertReport): string[] {
   }
   if (report.overBudget) {
     notes.push(
-      `${count(report.overBudget, 'picture is', 'pictures are')} left out to stay within memory, once the pictures kept reached the limit for one conversion. Splitting the PDF and converting the parts keeps more of them.`,
+      `${count(report.overBudget, 'picture is', 'pictures are')} left out to stay within the memory one conversion may use. Splitting the PDF and converting the parts keeps more of them.`,
     );
   }
   if (report.unknown) {
