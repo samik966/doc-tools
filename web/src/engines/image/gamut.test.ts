@@ -62,6 +62,8 @@ function jpeg(icc: Uint8Array): Uint8Array {
   return bytes(
     [0xff, 0xd8],
     segment(0xe1, bytes('Exif\0\0', new Array(40).fill(7))),
+    // Fill bytes before a marker are allowed.
+    [0xff, 0xff],
     app2(2, icc.subarray(half)),
     app2(1, icc.subarray(0, half)),
     [0xff, 0xda, 0, 2],
@@ -114,6 +116,10 @@ describe('isWideGamut', () => {
       false,
     );
     expect(await isWideGamut(png(pngChunk('sRGB', [0])))).toBe(false);
+    expect(await isWideGamut(png(pngChunk('sRGB', [0]), await iccp(profile(P3))))).toBe(false);
+    expect(await isWideGamut(png(pngChunk('sRGB', [0]), pngChunk('cICP', [12, 13, 0, 1])))).toBe(
+      true,
+    );
     expect(await isWideGamut(png(pngChunk('iCCP', bytes('x\0', [0], [1, 2, 3]))))).toBe(false);
     // A deflate bomb is cut off, not inflated whole.
     const bomb = await deflate(new Uint8Array(8 * 1024 * 1024));
@@ -192,6 +198,19 @@ describe('isWideGamut', () => {
     expect(await isWideGamut(linked(1, false))).toBe(false);
     expect(await isWideGamut(linked(2, true))).toBe(true);
     expect(await isWideGamut(linked(1, true))).toBe(false);
+    // A primary item with no colr of its own (a grid) takes the file's.
+    expect(await isWideGamut(linked(3, false))).toBe(true);
+    // A 64-bit box size before meta.
+    const large = bytes(
+      box('ftyp', bytes('avif', [0, 0, 0, 0])),
+      be32(1),
+      'mdat',
+      be32(0),
+      be32(24),
+      new Array(8).fill(0),
+      linked(2, false).subarray(16),
+    );
+    expect(await isWideGamut(large)).toBe(true);
   });
 
   it('treats untagged and cut-short files as sRGB', async () => {

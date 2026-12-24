@@ -60,6 +60,15 @@ function jpegProfile(jpeg: Uint8Array): Tag | undefined {
   let i = 2;
   while (i + 4 <= jpeg.length && jpeg[i] === 0xff) {
     const marker = jpeg[i + 1] as number;
+    // Fill bytes before a marker, and markers with no length.
+    if (marker === 0xff) {
+      i += 1;
+      continue;
+    }
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      i += 2;
+      continue;
+    }
     if (marker === 0xda || marker === 0xd9) break; // image data or end
     const length = u16(jpeg, i + 2);
     const body = jpeg.subarray(i + 4, i + 2 + length);
@@ -81,13 +90,14 @@ function jpegProfile(jpeg: Uint8Array): Tag | undefined {
 /** PNG: cICP wins over iCCP, as in PNG's third edition; sRGB means sRGB. */
 function pngTag(png: Uint8Array): Tag | undefined {
   let profile: Tag | undefined;
+  let srgb = false;
   for (let i = 8; i + 8 <= png.length; ) {
     const length = u32(png, i);
     const kind = ascii(png, i + 4);
     const body = png.subarray(i + 8, i + 8 + length);
     if (kind === 'IDAT' || kind === 'IEND') break;
     if (kind === 'cICP') return { primaries: body[0] ?? 1 };
-    if (kind === 'sRGB') return undefined;
+    if (kind === 'sRGB') srgb = true;
     if (kind === 'iCCP' && !profile) {
       const name = body.indexOf(0);
       // Name, its terminator, then the compression method (0: zlib).
@@ -95,7 +105,7 @@ function pngTag(png: Uint8Array): Tag | undefined {
     }
     i += 12 + length;
   }
-  return profile;
+  return srgb ? undefined : profile;
 }
 
 /** WebP: the ICCP chunk of an extended file. */
@@ -113,9 +123,15 @@ function boxes(file: Uint8Array, from: number, to: number): [string, number, num
   const out: [string, number, number][] = [];
   for (let i = from; i + 8 <= to; ) {
     let size = u32(file, i);
-    if (size === 0) size = to - i;
-    if (size < 8) break;
-    out.push([ascii(file, i + 4), i + 8, Math.min(i + size, to)]);
+    let header = 8;
+    if (size === 1) {
+      // A 64-bit size follows the kind (as for a large mdat).
+      if (i + 16 > file.length) break;
+      size = Number(new DataView(file.buffer, file.byteOffset + i + 8, 8).getBigUint64(0));
+      header = 16;
+    } else if (size === 0) size = to - i;
+    if (size < header) break;
+    out.push([ascii(file, i + 4), i + header, Math.min(i + size, to)]);
     i += size;
   }
   return out;
@@ -144,16 +160,22 @@ function heifTag(file: Uint8Array): Tag | undefined {
     const primary = file[pitm[1]] === 0 ? u16(file, pitm[1] + 4) : u32(file, pitm[1] + 4);
     wanted = primaryProperties(file, ipma[1], ipma[2], primary);
   }
-  const found: Tag[] = [];
-  properties.forEach(([kind, start, end], index) => {
-    // ipma counts properties from 1.
-    if (kind !== 'colr' || (wanted && !wanted.has(index + 1))) return;
-    const type = ascii(file, start);
-    const primaries = u16(file, start + 4);
-    if (type === 'nclx' && primaries !== 2) found.push({ primaries });
-    if (type === 'prof' || type === 'rICC') found.push({ profile: file.subarray(start + 4, end) });
-  });
-  return found.find((t) => t.profile) ?? found[0];
+  const colours = (only?: Set<number>) => {
+    const found: Tag[] = [];
+    properties.forEach(([kind, start, end], index) => {
+      // ipma counts properties from 1.
+      if (kind !== 'colr' || (only && !only.has(index + 1))) return;
+      const type = ascii(file, start);
+      const primaries = u16(file, start + 4);
+      if (type === 'nclx' && primaries !== 2) found.push({ primaries });
+      if (type === 'prof' || type === 'rICC')
+        found.push({ profile: file.subarray(start + 4, end) });
+    });
+    return found.find((t) => t.profile) ?? found[0];
+  };
+  // A primary item with no colour of its own (a grid, whose tiles carry it,
+  // as in iPhone photos) takes any in the file.
+  return (wanted && colours(wanted)) ?? colours();
 }
 
 /** The ipco indices (from 1) that ipma links to item `id`. */

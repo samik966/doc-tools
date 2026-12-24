@@ -17,7 +17,7 @@ Phones and Macs save photos and screenshots in Display P3, whose reds and greens
 Option 3.
 - **Detection** (`engines/image/gamut.ts`) reads the first 512 KB:
   - an ICC profile from JPEG APP2 (all segments, in order), PNG iCCP (inflated with `DecompressionStream`), WebP ICCP, or HEIF and AVIF `colr` (`prof`/`rICC`);
-  - or coded primaries from PNG cICP and HEIF/AVIF `nclx`. In PNG, cICP wins over iCCP, and an sRGB chunk means sRGB. In HEIF and AVIF only the primary item's properties count (`pitm`, `ipma`), a profile wins over coded primaries, and unspecified primaries say nothing.
+  - or coded primaries from PNG cICP and HEIF/AVIF `nclx`. In PNG, cICP wins over iCCP, and an sRGB chunk means sRGB. In HEIF and AVIF the primary item's properties count (`pitm`, `ipma`), or any in the file when it has none of its own (a grid whose tiles carry them, as in iPhone photos); a profile wins over coded primaries, and unspecified primaries say nothing.
 - **Wide** means:
   - for a profile, an RGB matrix profile whose primaries span a gamut over 1.1 times sRGB's in xy (Display P3 is about 1.36, Adobe RGB about 1.35);
   - for coded primaries, BT.2020, DCI-P3 or Display P3.
@@ -28,4 +28,5 @@ Option 3.
 ## Consequences
 - A P3 photo's re-encoded JPEG is about 540 bytes larger, for its profile; sRGB images are unchanged.
 - Chromium and Safari have P3 canvases. Firefox, at the time of writing, doesn't, and draws on sRGB as before, so its results there are unchanged.
+- A HEIF or AVIF whose `meta` box lies past the first 512 KB (after a large `mdat`, which the format allows but phones and encoders don't write) counts as sRGB.
 - HDR images (PQ or HLG transfer) are drawn on the P3 canvas in standard dynamic range: canvases can't encode HDR.
