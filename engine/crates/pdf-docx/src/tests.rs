@@ -256,7 +256,13 @@ fn reads_every_fixture() {
     assert_eq!(
         convert(b"not a pdf".to_vec()).err(),
         Some(Error::InvalidPdf)
+    ); // The quick check gives the same answers.
+    assert_eq!(
+        check(fixture("encrypted-user.pdf")),
+        Err(Error::PasswordRequired)
     );
+    assert_eq!(check(b"not a pdf".to_vec()), Err(Error::InvalidPdf));
+    assert_eq!(check(fixture("text-2p.pdf")), Ok(()));
 }
 
 /// A PDF of objects `bodies` (numbered from 1, the catalog first), with a

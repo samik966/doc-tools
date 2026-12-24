@@ -6,6 +6,12 @@
 
 use wasm_bindgen::prelude::*;
 
+/// Whether the PDF opens for conversion; the errors of `Document::new`.
+#[wasm_bindgen]
+pub fn check(data: Vec<u8>) -> Result<(), JsError> {
+    pdf_docx::check(data).map_err(|e| JsError::new(&format!("{}: {e}", e.code())))
+}
+
 /// A Word document's parts, taken out one at a time so that only one copy
 /// of each crosses into JavaScript. Free it with `free()` when done.
 #[wasm_bindgen]

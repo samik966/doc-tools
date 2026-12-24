@@ -5,7 +5,7 @@
 //! package is deflated as a whole, so the samples are compressed once.
 
 use hayro_syntax::object::{Array, Dict, Name, Object, ObjectIdentifier, Stream};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// A picture's file.
 #[derive(Debug, Clone, PartialEq)]
@@ -48,6 +48,8 @@ pub struct Images<'a> {
     tried: Vec<bool>,
     /// Masks read, by object and whether a stencil: shared by pictures.
     masks: HashMap<(ObjectIdentifier, bool), Option<MaskValues>>,
+    /// Masks left out for the budget: each picture using one is too.
+    masks_over_budget: HashSet<(ObjectIdentifier, bool)>,
     /// Bytes of pictures and masks kept, and of data decoded.
     spent: usize,
     decoded: usize,
@@ -292,7 +294,8 @@ impl Images<'_> {
         let n = space.components();
         let packed = (w * n * bits as usize).div_ceil(8);
         // The samples and the PNG both fit.
-        if !self.fits((row + 1).checked_mul(h)?.max(packed.checked_mul(h)?)) {
+        // Past usize (wasm32) is past any budget.
+        if !self.fits((row + 1).saturating_mul(h).max(packed.saturating_mul(h))) {
             return None;
         }
         let mut data = self.decode(stream, packed * h)?;
@@ -340,11 +343,19 @@ impl Images<'_> {
     fn mask(&mut self, mask: &Stream, stencil: bool, w: usize, h: usize) -> Option<Vec<u8>> {
         let key = (mask.obj_id(), stencil);
         if !self.masks.contains_key(&key) {
+            let over = self.hit_budget;
+            self.hit_budget = false;
             let values = self.mask_values(mask, stencil);
             if let Some((_, _, v)) = &values {
                 self.spent += v.len();
             }
+            if self.hit_budget {
+                self.masks_over_budget.insert(key);
+            }
+            self.hit_budget |= over;
             self.masks.insert(key, values);
+        } else if self.masks_over_budget.contains(&key) {
+            self.hit_budget = true;
         }
         let (mw, mh, values) = self.masks.get(&key)?.as_ref()?;
         let mut out = Vec::with_capacity(w * h);
