@@ -116,6 +116,28 @@ function fitWithin(width: number, height: number, max = Infinity): [number, numb
 
 type Compressed = Omit<CompressedImage, 'name' | 'index'> & { format: ImageFormat };
 
+/**
+ * The bitmap at `width` × `height`: resized by the browser, or by drawing
+ * where it rejects or ignores the resize options.
+ */
+async function scale(full: ImageBitmap, width: number, height: number): Promise<ImageBitmap> {
+  try {
+    const scaled = await createImageBitmap(full, {
+      resizeWidth: width,
+      resizeHeight: height,
+      resizeQuality: 'high',
+    });
+    if (scaled.width === width && scaled.height === height) return scaled;
+    scaled.close();
+  } catch {
+    // Drawn below.
+  }
+  const target = canvas2d(width, height);
+  target.context.imageSmoothingQuality = 'high';
+  target.context.drawImage(full, 0, 0, width, height);
+  return target.canvas.transferToImageBitmap();
+}
+
 /** The original without its metadata, if that can be done without decoding. */
 async function stripped(
   file: File,
@@ -170,19 +192,7 @@ async function compressOne(file: File, options: CompressOptions): Promise<Compre
   let bitmap = full;
   if (scaled) {
     try {
-      bitmap = await createImageBitmap(full, {
-        resizeWidth: width,
-        resizeHeight: height,
-        resizeQuality: 'high',
-      });
-      // A browser that ignores the resize options: scale by drawing.
-      if (bitmap.width !== width || bitmap.height !== height) {
-        bitmap.close();
-        const target = canvas2d(width, height);
-        target.context.imageSmoothingQuality = 'high';
-        target.context.drawImage(full, 0, 0, width, height);
-        bitmap = target.canvas.transferToImageBitmap();
-      }
+      bitmap = await scale(full, width, height);
     } finally {
       full.close();
     }
