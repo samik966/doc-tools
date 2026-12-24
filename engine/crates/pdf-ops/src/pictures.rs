@@ -83,6 +83,7 @@ pub struct Pictures {
     file: Files,
     pdf: Pdf,
     list: Vec<Picture>,
+    complete: bool,
 }
 
 impl Pictures {
@@ -95,12 +96,23 @@ impl Pictures {
             return Err(Error::NoInput);
         }
         let pdf = file.open(0)?;
-        let list = find(&pdf, ppi);
-        Ok(Self { file, pdf, list })
+        let (list, complete) = find(&pdf, ppi);
+        Ok(Self {
+            file,
+            pdf,
+            list,
+            complete,
+        })
     }
 
     pub fn list(&self) -> &[Picture] {
         &self.list
+    }
+
+    /// Whether every page was measured. If not, no picture is listed: one
+    /// drawn where the scan didn't reach may be shown larger.
+    pub fn complete(&self) -> bool {
+        self.complete
     }
 
     /// Picture `index`'s pixels for the browser: the JPEG as stored, or its
@@ -153,7 +165,9 @@ impl Pictures {
         if chosen.len() != lengths.len() || sizes.len() != 2 * chosen.len() {
             return Err(Error::BadRequest);
         }
-        let Self { file, pdf, list } = self;
+        let Self {
+            file, pdf, list, ..
+        } = self;
         drop(pdf);
         let parts = split_flat(jpegs, lengths)?;
         let mut replaced = HashMap::with_capacity(chosen.len());
@@ -216,7 +230,7 @@ fn jpeg_frame(jpeg: &[u8]) -> Option<(u32, u32, u8)> {
     }
 }
 
-fn find(pdf: &Pdf, ppi: f32) -> Vec<Picture> {
+fn find(pdf: &Pdf, ppi: f32) -> (Vec<Picture>, bool) {
     let mut walk = Walk {
         shown: HashMap::new(),
         unmeasured: HashSet::new(),
@@ -237,7 +251,7 @@ fn find(pdf: &Pdf, ppi: f32) -> Vec<Picture> {
     }
     // A picture drawn where the walk didn't reach may be shown larger.
     if !walk.complete {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     let mut shown: Vec<(ObjectIdentifier, (f32, f32))> = walk
         .shown
@@ -245,10 +259,11 @@ fn find(pdf: &Pdf, ppi: f32) -> Vec<Picture> {
         .filter(|(id, _)| !walk.unmeasured.contains(id))
         .collect();
     shown.sort_unstable_by_key(|(id, _)| (id.obj_number, id.gen_number));
-    shown
+    let list = shown
         .into_iter()
         .filter_map(|(id, size)| picture(pdf, id, size, ppi))
-        .collect()
+        .collect();
+    (list, true)
 }
 
 type Matrix = [f32; 6];
@@ -782,6 +797,9 @@ mod tests {
         }
         let files = doc("q 72 0 0 72 0 0 cm /I0 Do Q /I1 Do", &objects);
         assert!(targets(&files, 72.0).is_empty());
+        assert!(!Pictures::find(files.clone(), 72.0).unwrap().complete());
+        let whole = doc("q 72 0 0 72 0 0 cm /I0 Do Q", &[gray(400, 400, "")]);
+        assert!(Pictures::find(whole, 72.0).unwrap().complete());
         // Saves past the cap don't make their restores undo earlier saves.
         let deep = format!(
             "q 2 0 0 2 0 0 cm {}{} 36 0 0 36 0 0 cm /I0 Do Q",

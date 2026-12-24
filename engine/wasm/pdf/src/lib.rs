@@ -69,6 +69,11 @@ impl Pictures {
             .map_err(to_js)
     }
 
+    /// Whether every page was measured; if not, no picture is listed.
+    pub fn complete(&self) -> bool {
+        self.0.complete()
+    }
+
     /// Per picture, six `u32`s: width, height, target width, target height,
     /// source (0 JPEG, 1 gray samples, 2 RGB samples), bytes stored.
     pub fn list(&self) -> Vec<u32> {

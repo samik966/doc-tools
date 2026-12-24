@@ -28,6 +28,11 @@ export interface PictureOptions {
   ppi: number;
   /** JPEG quality, 0–1. */
   quality: number;
+  /**
+   * Re-encode only pictures stored larger than `ppi` asks for, leaving one
+   * at its shown size as it is, however much a JPEG would save.
+   */
+  shrinkOnly?: boolean;
 }
 
 /** JPEG pictures encoded at once, and the pixels they may hold together. */
@@ -92,6 +97,14 @@ export interface CompressResult {
   before: number;
   /** `false` when the rewrite wasn't smaller: `data` is then the input. */
   smaller: boolean;
+  /**
+   * With picture options: the pictures looked at (read, and re-encoded or
+   * left at their shown size), and how many were replaced, being enough
+   * smaller. `unreadable`: those this browser couldn't read or encode.
+   * Others (CMYK, masks, …) are never counted. `complete` is false
+   * when the pages were too complex to measure, and then none is looked at.
+   */
+  pictures?: { found: number; replaced: number; unreadable: number; complete: boolean };
 }
 
 /** Deflate jobs in flight at once: enough to overlap, few enough to cap memory. */
@@ -128,8 +141,17 @@ async function withPictures(
   input: Uint8Array,
   options: PictureOptions,
   progress?: Progress,
-): Promise<Uint8Array> {
+): Promise<{
+  prepared: Uint8Array;
+  found: number;
+  replaced: number;
+  unreadable: number;
+  complete: boolean;
+}> {
   const found = new wasm.Pictures(input, options.ppi);
+  const complete = found.complete();
+  let looked = 0;
+  let unreadable = 0;
   const results: (Uint8Array | undefined)[] = [];
   const running = new Map<number, Promise<void>>();
   let pixels = 0;
@@ -145,6 +167,11 @@ async function withPictures(
       const kind = SOURCES[source];
       // A source this build doesn't know stays as it is.
       if (!kind) {
+        progress?.(++done, count);
+        continue;
+      }
+      if (options.shrinkOnly && targetWidth >= width && targetHeight >= height) {
+        looked++;
         progress?.(++done, count);
         continue;
       }
@@ -172,9 +199,12 @@ async function withPictures(
               targetHeight,
               options.quality,
             ));
+          if (jpeg) looked++;
+          else unreadable++;
           if (jpeg && jpeg.byteLength <= stored * (1 - MIN_SAVING)) results[i] = jpeg;
         } catch {
           // A picture that can't be encoded stays as it is.
+          unreadable++;
         }
       })().finally(() => {
         running.delete(i);
@@ -207,7 +237,8 @@ async function withPictures(
   const { data, lengths } = concat(jpegs);
   jpegs.length = 0;
   // Consumes `found`.
-  return found.prepare(Uint32Array.from(chosen), Uint32Array.from(sizes), data, lengths);
+  const prepared = found.prepare(Uint32Array.from(chosen), Uint32Array.from(sizes), data, lengths);
+  return { prepared, found: looked, replaced: chosen.length, unreadable, complete };
 }
 
 const api = {
@@ -285,11 +316,10 @@ const api = {
     const input = new Uint8Array(file);
     // The engine rewrites the file and lists what to deflate; the browser's
     // native zlib deflates it; the engine assembles the result.
-    const prepared = pictures
-      ? await withPictures(input, pictures, progress)
-      : wasm.compress_prepare(input);
-    const [clean, recoded, ...parts] = unpack(prepared);
-    if (!clean || !recoded)
+    const recoded = pictures ? await withPictures(input, pictures, progress) : undefined;
+    const prepared = recoded ? recoded.prepared : wasm.compress_prepare(input);
+    const [clean, ids, ...parts] = unpack(prepared);
+    if (!clean || !ids)
       throw new EngineError('bad_request', 'Something went wrong. Reload the page and try again.');
     const deflated: Uint8Array[] = [];
     for (let i = 0; i < parts.length; i += DEFLATE_BATCH) {
@@ -298,10 +328,18 @@ const api = {
     const { data, lengths } = concat(deflated);
     deflated.length = 0;
     // Copied: the packed buffer gives no 4-byte alignment.
-    const ids = new Uint32Array(recoded.slice().buffer);
-    const out = wasm.compress_finish(clean, ids, data, lengths);
+    const out = wasm.compress_finish(clean, new Uint32Array(ids.slice().buffer), data, lengths);
     const smaller = out.byteLength < input.byteLength;
-    return { data: smaller ? out : input, before: input.byteLength, smaller };
+    const result: CompressResult = {
+      data: smaller ? out : input,
+      before: input.byteLength,
+      smaller,
+    };
+    if (recoded) {
+      const { found, replaced, unreadable, complete } = recoded;
+      result.pictures = { found, replaced, unreadable, complete };
+    }
+    return result;
   },
 
   async rotate(file: ArrayBuffer, turns: number[]): Promise<Uint8Array> {
