@@ -24,4 +24,4 @@ A tool in the Optimize group, on the image engine's worker (ADR 0006), with no n
 - Results depend on the browser's encoders: Chromium's and Firefox's JPEG and WebP differ by a few percent at the same quality.
 - An image in its own format whose metadata can't be removed without decoding (a PNG with eXIf, a damaged file) is re-encoded and can come back larger; the result says so.
 - The orientation is applied when decoding, so a scaled or re-encoded photo is stored upright with no orientation field. Chromium scales a turned bitmap upright: checked pixel for pixel against the unscaled image.
-- Re-encoding draws on an sRGB canvas: a wide-gamut photo (Display P3, as phones save) keeps accurate colour within sRGB, but its most saturated colours are clipped, and no profile is written. Keeping P3 needs the source's profile read and a `display-p3` canvas where the browser has one; it is separate work.
+- Re-encoding a wide-gamut photo (Display P3, as phones save) draws it on a Display P3 canvas where the browser has one, keeping its colours and writing a P3 profile: ADR 0019.

@@ -279,3 +279,17 @@ export function isAnimated(head: Uint8Array): boolean | undefined {
   }
   return undefined;
 }
+
+/** The body of a PNG's iCCP chunk before its image data, if it has one. */
+export function pngColourProfile(png: Uint8Array): Uint8Array | undefined {
+  if (sniffImage(png) !== 'png') return undefined;
+  const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+  for (let i = 8; i + 8 <= png.length; ) {
+    const length = view.getUint32(i);
+    const kind = String.fromCharCode(...png.subarray(i + 4, i + 8));
+    if (kind === 'IDAT' || kind === 'IEND' || i + 8 + length > png.length) return undefined;
+    if (kind === 'iCCP') return png.slice(i + 8, i + 8 + length);
+    i += 12 + length;
+  }
+  return undefined;
+}

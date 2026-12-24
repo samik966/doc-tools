@@ -79,8 +79,15 @@ export const wasmMemory = () => load.loaded()?.memory;
 /** Whether an image of this size may be reduced: check before reading its pixels. */
 export const reducible = (width: number, height: number) => width * height <= MAX_PIXELS;
 
-/** Reduce pixels read from a canvas (sRGB, straight alpha). */
-export function reducePixels(image: ImageData, quality: number): Promise<Reduction> {
+/**
+ * Reduce pixels read from a canvas (straight alpha), with the body of the
+ * iCCP chunk for their colours when they aren't sRGB.
+ */
+export function reducePixels(
+  image: ImageData,
+  quality: number,
+  iccp?: Uint8Array,
+): Promise<Reduction> {
   if (!reducible(image.width, image.height)) return Promise.resolve({ status: 'skipped' });
   return run((wasm) =>
     wasm.reduce_rgba(
@@ -88,6 +95,7 @@ export function reducePixels(image: ImageData, quality: number): Promise<Reducti
       image.width,
       image.height,
       lossy(quality),
+      iccp,
     ),
   );
 }
