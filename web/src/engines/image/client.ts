@@ -4,9 +4,24 @@
  */
 
 import { type CallOptions, createWorkerClient } from '@/platform/worker-rpc';
-import type { ConvertOptions, ConvertResult, ImageFormat, ImageWorkerApi } from './worker';
+import type {
+  CompressedImage,
+  CompressOptions,
+  CompressResult,
+  ConvertOptions,
+  ConvertResult,
+  ImageFormat,
+  ImageWorkerApi,
+} from './worker';
 
-export type { ConvertOptions, ConvertResult, ImageFormat };
+export type {
+  CompressedImage,
+  CompressOptions,
+  CompressResult,
+  ConvertOptions,
+  ConvertResult,
+  ImageFormat,
+};
 
 const client = createWorkerClient<ImageWorkerApi>(
   () =>
@@ -26,4 +41,17 @@ export function convertImages(
   call?: CallOptions,
 ): Promise<ConvertResult> {
   return client.call('convert', [files, options], [], call);
+}
+
+/**
+ * Make images smaller: scaled, re-encoded and stripped of metadata, each
+ * kept as it was (without metadata) where re-encoding isn't smaller. Several
+ * also come as a ZIP. Stops when `call.signal` aborts.
+ */
+export function compressImages(
+  files: File[],
+  options: CompressOptions,
+  call?: CallOptions,
+): Promise<CompressResult> {
+  return client.call('compress', [files, options], [], call);
 }

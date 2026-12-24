@@ -19,7 +19,8 @@ export type ToolIcon =
   | 'unlock'
   | 'numbers'
   | 'stamp'
-  | 'compress';
+  | 'compress'
+  | 'shrinkPicture';
 
 /** The files a tool takes, so the home page can offer it for a picked file. */
 export interface Accepts {

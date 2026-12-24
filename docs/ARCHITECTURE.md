@@ -44,7 +44,7 @@ doc-tools/
 │     │                      components/, hooks/ and lib/ (pure logic, with tests)
 │     ├─ engines/<engine>/   client.ts (public API) · worker.ts · pkg/ (WASM engines; generated, git-ignored);
 │     │                      docx also holds fonts/ (cut by scripts/cut-fonts.py)
-│     ├─ platform/           worker RPC (with progress), files, errors, input size and pixel limits, image headers, hash
+│     ├─ platform/           worker RPC (with progress), files, errors, input size and pixel limits, image headers, output names, hash
 │     │                      routes, the browser feature check, the home-to-tool file
 │     │                      handoff, view transitions, service worker registration, engine
 │     │                      loading (load-once); small
