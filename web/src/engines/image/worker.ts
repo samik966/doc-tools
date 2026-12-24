@@ -90,10 +90,11 @@ export interface CompressedImage {
   width: number;
   height: number;
   /**
-   * The original, with its metadata removed: re-encoding wasn't smaller, it
-   * is animated, or the browser can't encode its format.
+   * Whether the original was kept, with its metadata removed, and why:
+   * re-encoding wasn't smaller, it is animated, or the browser can't encode
+   * its format.
    */
-  kept: boolean;
+  kept: false | 'compact' | 'animated' | 'unsupported';
 }
 
 export interface CompressResult {
@@ -120,6 +121,7 @@ async function stripped(
   file: File,
   format: ImageFormat,
   size: { width: number; height: number },
+  kept: Exclude<Compressed['kept'], false>,
 ): Promise<Compressed | undefined> {
   const bytes = stripMetadata(new Uint8Array(await file.arrayBuffer()));
   if (!bytes) return undefined;
@@ -131,7 +133,7 @@ async function stripped(
     before: file.size,
     after: bytes.byteLength,
     ...size,
-    kept: true,
+    kept,
   };
 }
 
@@ -153,7 +155,8 @@ async function compressOne(file: File, options: CompressOptions): Promise<Compre
   if (same && animated) {
     // Decoding would keep only the first frame.
     const size = sizeFromHeader(new DataView(head.buffer));
-    const kept = size && (await stripped(file, format, { width: size[0], height: size[1] }));
+    const kept =
+      size && (await stripped(file, format, { width: size[0], height: size[1] }, 'animated'));
     if (kept) return kept;
     // Never a still frame in place of an animation without saying so.
     throw new EngineError(
@@ -162,7 +165,6 @@ async function compressOne(file: File, options: CompressOptions): Promise<Compre
     );
   }
   const full = await decode(file);
-  const original = { width: full.width, height: full.height };
   const [width, height] = fitWithin(full.width, full.height, options.maxSide);
   const scaled = width !== full.width || height !== full.height;
   let bitmap = full;
@@ -192,8 +194,15 @@ async function compressOne(file: File, options: CompressOptions): Promise<Compre
   } catch (error) {
     if (!(error instanceof EngineError && error.code === 'unsupported_format')) throw error;
   }
-  if (same && (!encoded || encoded.size >= file.size || !scaled)) {
-    const kept = await stripped(file, format, original);
+  // A size asked for wins over a smaller file: a scaled image is never
+  // swapped for the original.
+  if (same && !scaled) {
+    const kept = await stripped(
+      file,
+      format,
+      { width, height },
+      encoded ? 'compact' : 'unsupported',
+    );
     if (kept && (!encoded || kept.after <= encoded.size)) return kept;
   }
   if (!encoded) {

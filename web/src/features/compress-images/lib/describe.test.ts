@@ -9,11 +9,16 @@ describe('describeImage', () => {
     );
   });
   it('says a kept image had only its hidden data removed', () => {
-    expect(describeImage({ before: 1000, after: 900, kept: true })).toMatch(
+    expect(describeImage({ before: 1000, after: 900, kept: 'compact' })).toMatch(
       /already compact, only its hidden data removed$/,
     );
-    expect(describeImage({ before: 1000, after: 1000, kept: true })).toBe(
+    expect(describeImage({ before: 1000, after: 1000, kept: 'compact' })).toBe(
       'Already compact: kept as it was',
+    );
+  });
+  it('says why an animation was kept', () => {
+    expect(describeImage({ before: 1000, after: 900, kept: 'animated' })).toMatch(
+      /animation kept, only its hidden data removed$/,
     );
   });
   it('owns up to a larger file', () => {

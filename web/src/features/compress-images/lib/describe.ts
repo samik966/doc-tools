@@ -1,5 +1,15 @@
 import { formatBytes } from '@/platform/files';
 
+/** A kept image's result: with metadata removed, and with none to remove. */
+const KEPT = {
+  compact: ['already compact, only its hidden data removed', 'Already compact: kept as it was'],
+  animated: ['animation kept, only its hidden data removed', 'Animation kept as it was'],
+  unsupported: [
+    "this browser can't save its format, so only its hidden data was removed",
+    "This browser can't save its format: kept as it was",
+  ],
+} as const;
+
 /** What compression did to one image, e.g. "2.4 MB to 610 KB, 75% smaller". */
 export function describeImage({
   before,
@@ -8,13 +18,12 @@ export function describeImage({
 }: {
   before: number;
   after: number;
-  kept: boolean;
+  kept: false | 'compact' | 'animated' | 'unsupported';
 }): string {
   const sizes = `${formatBytes(before)} to ${formatBytes(after)}`;
   if (kept) {
-    return after < before
-      ? `${sizes}: already compact, only its hidden data removed`
-      : 'Already compact: kept as it was';
+    const [stripped, same] = KEPT[kept];
+    return after < before ? `${sizes}: ${stripped}` : same;
   }
   const change = Math.round((1 - after / before) * 100);
   if (change >= 1) return `${sizes}, ${change}% smaller`;

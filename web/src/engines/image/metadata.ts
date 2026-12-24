@@ -104,9 +104,24 @@ function stripJpeg(jpeg: Uint8Array): Uint8Array | undefined {
     const keep = app
       ? (marker === 0xe0 && starts(JFIF)) || marker === 0xee || (marker === 0xe2 && starts(ICC))
       : marker !== 0xfe;
-    if (keep) kept.push(jpeg.subarray(i, end));
+    if (keep)
+      kept.push(marker === 0xe0 ? withoutThumbnail(jpeg.subarray(i, end)) : jpeg.subarray(i, end));
     i = end;
   }
+}
+
+/**
+ * JFIF's APP0 without its thumbnail, which can show what was cropped out:
+ * 16 bytes of length, version, units and density, thumbnail size 0 × 0.
+ */
+function withoutThumbnail(app0: Uint8Array): Uint8Array {
+  if (app0.length <= 18) return app0;
+  const out = app0.slice(0, 18);
+  out[3] = 16;
+  out[2] = 0;
+  out[16] = 0;
+  out[17] = 0;
+  return out;
 }
 
 /** Exif's orientation (1–8) from its TIFF data, or 1. */

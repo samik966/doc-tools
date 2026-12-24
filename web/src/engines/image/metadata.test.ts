@@ -78,6 +78,14 @@ describe('stripMetadata, JPEG', () => {
     expect(readOrientation(out.subarray(at + 10, at + 36))).toBe(6);
   });
 
+  it("drops JFIF's own thumbnail", () => {
+    const header = [...ascii('JFIF\0'), 1, 2, 0, 0, 1, 0, 1];
+    const withThumb = seg(0xe0, [...header, 2, 1, ...new Array(6).fill(9)]);
+    expect(Array.from(stripMetadata(jpeg(withThumb, dqt)) ?? [])).toEqual(
+      Array.from(jpeg(seg(0xe0, [...header, 0, 0]), dqt)),
+    );
+  });
+
   it('drops a JFXX thumbnail', () => {
     const jfxx = seg(0xe0, [...ascii('JFXX\0'), 0x10, 1, 2, 3]);
     expect(Array.from(stripMetadata(jpeg(jfif, jfxx, dqt)) ?? [])).toEqual(
