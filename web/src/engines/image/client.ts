@@ -3,7 +3,7 @@
  * run in a worker. Features import only this file.
  */
 
-import { createWorkerClient, type Progress } from '@/platform/worker-rpc';
+import { type CallOptions, createWorkerClient } from '@/platform/worker-rpc';
 import type { ConvertOptions, ConvertResult, ImageFormat, ImageWorkerApi } from './worker';
 
 export type { ConvertOptions, ConvertResult, ImageFormat };
@@ -23,7 +23,7 @@ const client = createWorkerClient<ImageWorkerApi>(
 export function convertImages(
   files: File[],
   options: ConvertOptions,
-  onProgress?: Progress,
+  call?: CallOptions,
 ): Promise<ConvertResult> {
-  return client.call('convert', [files, options], [], onProgress);
+  return client.call('convert', [files, options], [], call);
 }

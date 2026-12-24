@@ -4,7 +4,7 @@
  */
 
 import { storesOffline } from '@/platform/offline';
-import { createWorkerClient } from '@/platform/worker-rpc';
+import { type CallOptions, createWorkerClient } from '@/platform/worker-rpc';
 import type { ConvertReport, ConvertResult, DocxWorkerApi } from './worker';
 
 export type { ConvertReport, ConvertResult };
@@ -24,8 +24,8 @@ let fontsStored = false;
  * are left uncompressed: pass the result through the PDF engine's
  * `compress`. The buffer is transferred.
  */
-export async function convert(file: ArrayBuffer): Promise<ConvertResult> {
-  const result = await client.call('convert', [file], [file]);
+export async function convert(file: ArrayBuffer, call?: CallOptions): Promise<ConvertResult> {
+  const result = await client.call('convert', [file], [file], call);
   if (!fontsStored && storesOffline()) {
     fontsStored = true;
     void client.call('storeFonts', []).catch(() => undefined);

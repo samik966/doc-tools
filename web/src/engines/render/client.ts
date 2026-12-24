@@ -5,7 +5,7 @@
  */
 
 import { EngineError } from '@/platform/errors';
-import { createWorkerClient, type Progress } from '@/platform/worker-rpc';
+import { type CallOptions, createWorkerClient } from '@/platform/worker-rpc';
 import type { ImageFormat, ImageOptions, ImagesResult, RenderWorkerApi } from './worker';
 
 export type { ImageFormat, ImageOptions, ImagesResult };
@@ -148,7 +148,7 @@ export async function openDocument(file: Blob): Promise<RenderDocument> {
 export function toImages(
   file: ArrayBuffer,
   options: ImageOptions,
-  onProgress?: Progress,
+  call?: CallOptions,
 ): Promise<ImagesResult> {
-  return client.call('toImages', [file, options], [file], onProgress);
+  return client.call('toImages', [file, options], [file], call);
 }

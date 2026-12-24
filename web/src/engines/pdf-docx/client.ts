@@ -3,7 +3,7 @@
  * file. The worker and its WASM module load on the first call.
  */
 
-import { createWorkerClient } from '@/platform/worker-rpc';
+import { type CallOptions, createWorkerClient } from '@/platform/worker-rpc';
 import type { ConvertReport, ConvertResult, PdfDocxWorkerApi } from './worker';
 
 export type { ConvertReport, ConvertResult };
@@ -23,6 +23,6 @@ export function check(file: ArrayBuffer): Promise<void> {
 }
 
 /** Convert a PDF to a Word document (.docx). The buffer is transferred. */
-export function convert(file: ArrayBuffer): Promise<ConvertResult> {
-  return client.call('convert', [file], [file]);
+export function convert(file: ArrayBuffer, call?: CallOptions): Promise<ConvertResult> {
+  return client.call('convert', [file], [file], call);
 }

@@ -14,6 +14,9 @@
  * - A worker function can report progress: it receives a `Progress` callback
  *   after the call's arguments (so worker functions take no optional
  *   parameters), and the caller passes `onProgress` to `call`.
+ * - A call given an aborted `signal` ends its worker, the only way to stop
+ *   WebAssembly mid-run: it rejects with `cancelled`, and any other call on
+ *   that worker with `engine_stopped`, which may be tried again.
  */
 import { EngineError } from './errors';
 
@@ -22,6 +25,15 @@ type AnyFn = (...args: never[]) => unknown;
 /** Reports how much of a call is done, e.g. pages rendered out of all pages. */
 export type Progress = (done: number, total: number) => void;
 export type WorkerApi = Record<string, AnyFn>;
+
+/** How a caller follows a call: its progress, and a signal that stops it. */
+export interface CallOptions {
+  onProgress?: Progress | undefined;
+  signal?: AbortSignal | undefined;
+}
+
+/** The error a stopped call rejects with. */
+export const cancelled = () => new EngineError('cancelled', 'Stopped.');
 
 interface Request {
   id: number;
@@ -103,7 +115,7 @@ export interface WorkerClient<T extends WorkerApi> {
     method: K,
     args: CallArgs<T[K]>,
     transfer?: Transferable[],
-    onProgress?: Progress,
+    options?: CallOptions,
   ): Promise<Awaited<ReturnType<T[K]>>>;
 }
 
@@ -126,15 +138,15 @@ export function createWorkerClient<T extends WorkerApi>(
   >();
 
   /** Fail every pending call and start a fresh worker on the next one. */
-  const discard = (w: Worker) => {
-    for (const entry of pending.values()) {
-      entry.reject(
-        new EngineError(
-          'worker_crashed',
-          'The engine stopped unexpectedly, perhaps short of memory. Close other tabs and try again.',
-        ),
-      );
-    }
+  const discard = (
+    w: Worker,
+    error = () =>
+      new EngineError(
+        'worker_crashed',
+        'The engine stopped unexpectedly, perhaps short of memory. Close other tabs and try again.',
+      ),
+  ) => {
+    for (const entry of pending.values()) entry.reject(error());
     pending.clear();
     w.terminate();
     if (worker === w) worker = undefined;
@@ -174,13 +186,32 @@ export function createWorkerClient<T extends WorkerApi>(
   };
 
   return {
-    call(method, args, transfer = [], onProgress) {
+    call(method, args, transfer = [], { onProgress, signal } = {}) {
+      if (signal?.aborted) return Promise.reject(cancelled());
       clearTimeout(idleTimer);
       worker ??= start();
       const id = nextId++;
       const w = worker;
       return new Promise((resolve, reject) => {
-        pending.set(id, { resolve: resolve as (v: unknown) => void, reject, onProgress });
+        const stop = () => {
+          const entry = pending.get(id);
+          if (!entry) return;
+          pending.delete(id);
+          entry.reject(cancelled());
+          discard(w, () => new EngineError('engine_stopped', 'The engine was stopped. Try again.'));
+        };
+        signal?.addEventListener('abort', stop, { once: true });
+        const done =
+          <V>(settle: (v: V) => void) =>
+          (v: V) => {
+            signal?.removeEventListener('abort', stop);
+            settle(v);
+          };
+        pending.set(id, {
+          resolve: done(resolve as (v: unknown) => void),
+          reject: done(reject),
+          onProgress,
+        });
         w.postMessage({ id, method, args } satisfies Request, { transfer });
       });
     },

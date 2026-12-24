@@ -4,7 +4,7 @@
  */
 
 import { EngineError } from '@/platform/errors';
-import { createWorkerClient, type Progress } from '@/platform/worker-rpc';
+import { type CallOptions, createWorkerClient } from '@/platform/worker-rpc';
 import type {
   CompressResult,
   Encryption,
@@ -40,8 +40,8 @@ const client = createWorkerClient<PdfWorkerApi>(
  * Merge PDFs in the given order. The input buffers are transferred to the
  * worker (they become unusable here), so pass fresh ones, e.g. from `file.arrayBuffer()`.
  */
-export function merge(files: ArrayBuffer[]): Promise<Uint8Array> {
-  return client.call('merge', [files], files);
+export function merge(files: ArrayBuffer[], call?: CallOptions): Promise<Uint8Array> {
+  return client.call('merge', [files], files, call);
 }
 
 /** Number of pages. The buffer is transferred. */
@@ -58,19 +58,24 @@ export function split(
   file: ArrayBuffer,
   groups: number[][],
   names: string[],
+  call?: CallOptions,
 ): Promise<SplitResult> {
   if (names.length !== groups.length) {
     return Promise.reject(new EngineError('bad_request', 'Each part needs a file name.'));
   }
-  return client.call('split', [file, groups, names], [file]);
+  return client.call('split', [file, groups, names], [file], call);
 }
 
 /**
  * Turn page `i` clockwise by `turns[i]` quarter turns; pages past the end of
  * `turns` keep their rotation. The buffer is transferred.
  */
-export function rotate(file: ArrayBuffer, turns: number[]): Promise<Uint8Array> {
-  return client.call('rotate', [file, turns], [file]);
+export function rotate(
+  file: ArrayBuffer,
+  turns: number[],
+  call?: CallOptions,
+): Promise<Uint8Array> {
+  return client.call('rotate', [file, turns], [file], call);
 }
 
 /**
@@ -78,8 +83,12 @@ export function rotate(file: ArrayBuffer, turns: number[]): Promise<Uint8Array> 
  * listed are left out. Bookmarks and forms are kept only when every page stays
  * in its order. The buffer is transferred.
  */
-export function organize(file: ArrayBuffer, pages: OrganizedPage[]): Promise<Uint8Array> {
-  return client.call('organize', [file, pages], [file]);
+export function organize(
+  file: ArrayBuffer,
+  pages: OrganizedPage[],
+  call?: CallOptions,
+): Promise<Uint8Array> {
+  return client.call('organize', [file, pages], [file], call);
 }
 
 /**
@@ -90,19 +99,27 @@ export function organize(file: ArrayBuffer, pages: OrganizedPage[]): Promise<Uin
 export function imagesToPdf(
   files: ArrayBuffer[],
   layout: PageLayout,
-  onProgress?: Progress,
+  call?: CallOptions,
 ): Promise<Uint8Array> {
-  return client.call('imagesToPdf', [files, layout], files, onProgress);
+  return client.call('imagesToPdf', [files, layout], files, call);
 }
 
 /** Add page numbers as real text. The buffer is transferred. */
-export function pageNumbers(file: ArrayBuffer, options: PageNumberOptions): Promise<Uint8Array> {
-  return client.call('pageNumbers', [file, options], [file]);
+export function pageNumbers(
+  file: ArrayBuffer,
+  options: PageNumberOptions,
+  call?: CallOptions,
+): Promise<Uint8Array> {
+  return client.call('pageNumbers', [file, options], [file], call);
 }
 
 /** Add a semi-transparent text watermark to every page. The buffer is transferred. */
-export function watermark(file: ArrayBuffer, options: WatermarkOptions): Promise<Uint8Array> {
-  return client.call('watermark', [file, options], [file]);
+export function watermark(
+  file: ArrayBuffer,
+  options: WatermarkOptions,
+  call?: CallOptions,
+): Promise<Uint8Array> {
+  return client.call('watermark', [file, options], [file], call);
 }
 
 /**
@@ -115,9 +132,9 @@ export function watermark(file: ArrayBuffer, options: WatermarkOptions): Promise
 export function compress(
   file: ArrayBuffer,
   pictures?: PictureOptions,
-  onProgress?: Progress,
+  call?: CallOptions,
 ): Promise<CompressResult> {
-  return client.call('compress', [file, pictures], [file], onProgress);
+  return client.call('compress', [file, pictures], [file], call);
 }
 
 /**
@@ -140,11 +157,19 @@ export function encryption(file: ArrayBuffer): Promise<Encryption> {
  * Remove a password and permission limits. `password` is the open or owner
  * password; files with limits only need none. The buffer is transferred.
  */
-export function unlock(file: ArrayBuffer, password: string): Promise<Uint8Array> {
-  return client.call('unlock', [file, password], [file]);
+export function unlock(
+  file: ArrayBuffer,
+  password: string,
+  call?: CallOptions,
+): Promise<Uint8Array> {
+  return client.call('unlock', [file, password], [file], call);
 }
 
 /** Encrypt with AES-256 (PDF 2.0). The buffer is transferred. */
-export function protect(file: ArrayBuffer, options: ProtectOptions): Promise<Uint8Array> {
-  return client.call('protect', [file, options], [file]);
+export function protect(
+  file: ArrayBuffer,
+  options: ProtectOptions,
+  call?: CallOptions,
+): Promise<Uint8Array> {
+  return client.call('protect', [file, options], [file], call);
 }
