@@ -40,8 +40,8 @@
   display: none;
 }
 .limit {
-  color: var(--muted);
   font-size: var(--text-sm);
+  opacity: 0.85;
 }
 @media (hover: hover) and (pointer: fine) {
   .zone {
@@ -68,7 +68,8 @@
     font-size: var(--text-lg);
   }
   .hint,
-  .drop {
+  .drop,
+  .limit {
     display: block;
     color: var(--muted);
     font-size: var(--text-sm);

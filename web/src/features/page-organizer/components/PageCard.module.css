@@ -25,7 +25,7 @@
 .card[data-removed] {
   border-color: var(--rule-strong);
 }
-.card[data-removed] > :first-child,
-.card[data-removed] > .number {
+/* The picture fades; its label ("Page 3, removed") stays readable. */
+.card[data-removed] > :first-child {
   opacity: 0.3;
 }

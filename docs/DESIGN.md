@@ -24,6 +24,8 @@ Tokens live in `web/src/app/styles/tokens.css`. Components use them through CSS 
 Each group colour has a `-soft` tint for the tile under the icon (ADR 0016).
 
 - Text and controls meet WCAG 2.2 AA (4.5:1) on both `--desk` and `--paper`, in both schemes.
+- Text on a `--pen` fill uses `--on-pen` (7.7:1), never `--muted`, which nearly matches the pen in dark.
+- Text is never faded with `opacity`: a disabled or removed state turns it `--muted`, which stays above 4.5:1, and a disabled primary button loses its fill. Only pictures and items being dragged fade.
 - The scheme follows the system (`color-scheme: light dark`, `light-dark()`); there is no toggle.
 - Red is never an action colour: it only means something went wrong.
 
