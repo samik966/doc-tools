@@ -86,6 +86,13 @@ describe('stripMetadata, JPEG', () => {
     );
   });
 
+  it('drops an APP14 that is not Adobe', () => {
+    const other = seg(0xee, ascii('Private data'));
+    expect(Array.from(stripMetadata(jpeg(jfif, other, dqt)) ?? [])).toEqual(
+      Array.from(jpeg(jfif, dqt)),
+    );
+  });
+
   it('drops a JFXX thumbnail', () => {
     const jfxx = seg(0xe0, [...ascii('JFXX\0'), 0x10, 1, 2, 3]);
     expect(Array.from(stripMetadata(jpeg(jfif, jfxx, dqt)) ?? [])).toEqual(

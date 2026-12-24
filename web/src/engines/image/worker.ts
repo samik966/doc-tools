@@ -271,7 +271,7 @@ const api = {
         // One image the browser can't open doesn't cost the others. Every
         // message names its image, for a batch.
         const error = EngineError.from(caught);
-        const message = error.message.includes(file.name)
+        const message = error.message.startsWith(`${file.name} `)
           ? error.message
           : `${file.name}: ${error.message}`;
         firstError ??= new EngineError(error.code, message);

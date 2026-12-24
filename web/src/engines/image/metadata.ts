@@ -37,6 +37,7 @@ export function stripMetadata(bytes: Uint8Array): Uint8Array | undefined {
 }
 
 const JFIF = [0x4a, 0x46, 0x49, 0x46, 0x00]; // JFIF\0
+const ADOBE = [0x41, 0x64, 0x6f, 0x62, 0x65]; // Adobe
 const ICC = [0x49, 0x43, 0x43, 0x5f, 0x50, 0x52, 0x4f, 0x46, 0x49, 0x4c, 0x45, 0x00]; // ICC_PROFILE\0
 const EXIF = [0x45, 0x78, 0x69, 0x66, 0x00, 0x00]; // Exif\0\0
 
@@ -102,7 +103,9 @@ function stripJpeg(jpeg: Uint8Array): Uint8Array | undefined {
     // thumbnails) and comments go.
     const app = marker >= 0xe0 && marker <= 0xef;
     const keep = app
-      ? (marker === 0xe0 && starts(JFIF)) || marker === 0xee || (marker === 0xe2 && starts(ICC))
+      ? (marker === 0xe0 && starts(JFIF)) ||
+        (marker === 0xee && starts(ADOBE)) ||
+        (marker === 0xe2 && starts(ICC))
       : marker !== 0xfe;
     if (keep)
       kept.push(marker === 0xe0 ? withoutThumbnail(jpeg.subarray(i, end)) : jpeg.subarray(i, end));
