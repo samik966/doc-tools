@@ -96,7 +96,8 @@ export const manifest: ToolManifest = {
   id: 'merge-pdf',                 // URL: #/merge-pdf
   title: 'Merge PDF',
   summary: 'Combine several PDFs into one, in the order you choose.',
-  category: 'organize',
+  category: 'organize',            // its group on the home page, and its colour
+  icon: 'merge',                   // its mark: an icon in components/Icon
   accepts: { kind: 'pdf', multiple: true },  // offered on the home page for these files
   load: () => import('./Tool'),    // own chunk, loaded on demand
 };
@@ -104,8 +105,8 @@ export const manifest: ToolManifest = {
 
 The home page takes files first. It offers the tools whose `accepts` matches them; for a single PDF it asks the PDF engine how the file is protected: a password-protected file is offered only the tools with `accepts.locked` (Unlock); one with permission limits lists them first. Choosing a tool parks the files in `platform/handoff.ts`, and the tool takes them on mount through `useHandoff` (built into `useSingleFile`), so it opens with the files loaded.
 
-- **Add a tool:** create `features/<id>/` with a manifest and a component. If it needs new engine work, add a module in `engine/crates/<domain>/` and one export in `engine/wasm/<engine>/`. Errors are shown with `ErrorNotice`, which offers Try again for failures a second try may fix (`retryable` in `platform/errors.ts`) and, for a password-protected file, a link to the tool whose manifest has `accepts.locked`, which the tool page provides. A tool checks each file as it's picked: a single-file tool through `useSingleFile`'s `inspect`, a multi-file tool through `useFileChecks`, which flags a file's problem on its row in the list (a row names the problem only; Unlock it first is offered by `ErrorNotice` alone). Tools that decode pictures check them with `pictureProblem`. A single-file tool gets the input size check from `useSingleFile`; a multi-file tool checks with `fitting` from `platform/limits.ts`, counting its files together or, with `accepts.oneAtATime` in its manifest, each alone (ADR 0013).
-- **Remove a tool:** delete its feature folder, plus its engine module and export if nothing else uses them. Nothing else changes.
+- **Add a tool:** create `features/<id>/` with a manifest and a component. Its page is a `ToolLayout` with one or two numbered `steps`: what to give, and what to choose, if there is anything (ADR 0016). A new icon is a path in `components/Icon` and a member of `ToolIcon` in `features/types.ts`. If it needs new engine work, add a module in `engine/crates/<domain>/` and one export in `engine/wasm/<engine>/`. Errors are shown with `ErrorNotice`, which offers Try again for failures a second try may fix (`retryable` in `platform/errors.ts`) and, for a password-protected file, a link to the tool whose manifest has `accepts.locked`, which the tool page provides. A tool checks each file as it's picked: a single-file tool through `useSingleFile`'s `inspect`, a multi-file tool through `useFileChecks`, which flags a file's problem on its row in the list (a row names the problem only; Unlock it first is offered by `ErrorNotice` alone). Tools that decode pictures check them with `pictureProblem`. A single-file tool gets the input size check from `useSingleFile`; a multi-file tool checks with `fitting` from `platform/limits.ts`, counting its files together or, with `accepts.oneAtATime` in its manifest, each alone (ADR 0013).
+- **Remove a tool:** delete its feature folder, plus its engine module and export, and its icon's path and `ToolIcon` member, if nothing else uses them. Nothing else changes.
 - **A new kind of input file** (as `docx` in M4) is shared, not owned by one tool: its `Accepts` kind in `features/types.ts`, its check in `platform/files.ts`, `app/pages/Home/match.ts` and the home picker's `accept`.
 - **Add an engine** (as `render` in M2, `docx` in M4):
   1. An ADR for the choice and its cost.

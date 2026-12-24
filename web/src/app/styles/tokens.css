@@ -17,7 +17,17 @@
   --danger: light-dark(#b42318, #ff8a80);
   --danger-soft: light-dark(#fbe4e1, #3a1a18);
 
-  /* Paper lifts off the desk; nothing else casts a shadow. */
+  /* Tool groups: each tool's mark (icon on a tile) takes its group's colour. */
+  --group-organize: light-dark(#2741c9, #9cacff);
+  --group-organize-soft: light-dark(#e3e7fa, #1f2749);
+  --group-convert: light-dark(#0b6b5f, #6fd6c6);
+  --group-convert-soft: light-dark(#d8f1ec, #12302c);
+  --group-security: light-dark(#8a4f00, #f0b862);
+  --group-security-soft: light-dark(#f8ead3, #352712);
+  --group-optimize: light-dark(#6a3bc0, #c4a8ff);
+  --group-optimize-soft: light-dark(#ece4fb, #2a2045);
+
+  /* Paper lifts off the desk: documents, and a tool card under the pointer. */
   --shadow-paper:
     0 1px 0 light-dark(rgb(0 0 0 / 0.06), rgb(0 0 0 / 0.3)),
     0 6px 18px -8px light-dark(rgb(27 31 42 / 0.2), rgb(0 0 0 / 0.5));
@@ -58,4 +68,22 @@
   /* Layout. */
   --content: 1120px;
   --gutter: var(--space-5);
+}
+
+/* A tool's group colour, for anything marked with its group (ToolMark, tool cards). */
+[data-group="organize"] {
+  --tone: var(--group-organize);
+  --tone-soft: var(--group-organize-soft);
+}
+[data-group="convert"] {
+  --tone: var(--group-convert);
+  --tone-soft: var(--group-convert-soft);
+}
+[data-group="security"] {
+  --tone: var(--group-security);
+  --tone-soft: var(--group-security-soft);
+}
+[data-group="optimize"] {
+  --tone: var(--group-optimize);
+  --tone-soft: var(--group-optimize-soft);
 }

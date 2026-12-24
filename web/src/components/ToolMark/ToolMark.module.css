@@ -1,0 +1,32 @@
+.mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius);
+  color: var(--tone);
+  background: var(--tone-soft);
+}
+.mark[data-size="lg"] {
+  width: 52px;
+  height: 52px;
+  border-radius: var(--radius-lg);
+}
+.mark svg {
+  width: 24px;
+  height: 24px;
+}
+.mark[data-size="lg"] svg {
+  width: 28px;
+  height: 28px;
+}
+.mark[data-size="sm"] {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+}
+.mark[data-size="sm"] svg {
+  width: 18px;
+  height: 18px;
+}

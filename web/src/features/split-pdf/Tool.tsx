@@ -66,6 +66,7 @@ export default function SplitPdf() {
   const { state } = job;
   return (
     <ToolLayout
+      steps={['Choose a PDF', 'Pick how to split it']}
       dropping={input.dropping}
       panel={
         <>

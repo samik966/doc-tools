@@ -49,6 +49,7 @@ export default function ExtractPages() {
   const { state } = job;
   return (
     <ToolLayout
+      steps={['Choose a PDF', 'Pick the pages']}
       dropping={input.dropping}
       panel={
         <>

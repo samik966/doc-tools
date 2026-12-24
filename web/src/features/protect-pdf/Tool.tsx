@@ -58,6 +58,7 @@ export default function ProtectPdf() {
   const { state } = job;
   return (
     <ToolLayout
+      steps={['Choose a PDF', 'Set a password']}
       dropping={input.dropping}
       panel={
         <form

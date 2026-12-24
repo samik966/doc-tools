@@ -34,3 +34,34 @@
     border-left: 1px solid var(--rule);
   }
 }
+.step {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 700;
+  line-height: 1.3;
+  text-wrap: balance;
+}
+.number {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--pen-soft);
+  color: var(--pen);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+/* The panel's second step starts a new part of the page on phones. */
+.panel > .step {
+  margin-top: var(--space-4);
+}
+@media (min-width: 900px) {
+  .panel > .step {
+    margin-top: 0;
+  }
+}

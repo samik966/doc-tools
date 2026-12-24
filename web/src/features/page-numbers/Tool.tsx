@@ -77,6 +77,7 @@ export default function PageNumbers() {
     plan && !plan.ok && plan.field === field ? plan.error : undefined;
   return (
     <ToolLayout
+      steps={['Choose a PDF', 'Place the numbers']}
       dropping={input.dropping}
       panel={
         <>

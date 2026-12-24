@@ -56,6 +56,7 @@ export default function WatermarkPdf() {
   const { state } = job;
   return (
     <ToolLayout
+      steps={['Choose a PDF', 'Write the watermark']}
       dropping={input.dropping}
       panel={
         <>

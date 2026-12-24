@@ -46,7 +46,49 @@
 }
 @media (min-width: 900px) and (prefers-color-scheme: dark) {
   .art img {
-    filter: brightness(0.82);
+    filter: brightness(0.7) contrast(0.95);
+  }
+}
+
+/* Shortcuts to the tools most people come for, under the picker. */
+.popular {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.popularLabel {
+  margin: var(--space-2) 0 calc(-1 * var(--space-2));
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 700;
+}
+.shortcut {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--tap);
+  padding: 0 var(--space-4) 0 var(--space-2);
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: var(--text-sm);
+  font-weight: 650;
+  text-decoration: none;
+  transition:
+    transform var(--duration-press) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out);
+}
+.shortcut:active {
+  transform: scale(0.97);
+}
+@media (hover: hover) {
+  .shortcut:hover {
+    border-color: var(--rule-strong);
   }
 }
 
@@ -80,56 +122,149 @@
   margin: 0 0 var(--space-4);
 }
 .group + .group {
-  margin-top: var(--space-6);
+  margin-top: var(--space-8);
 }
 .heading {
-  font-size: var(--text-sm);
+  font-size: var(--text-md);
   font-weight: 700;
-  color: var(--muted);
-  margin: 0 0 var(--space-2);
+  color: var(--ink);
+  margin: 0 0 var(--space-3);
 }
 
-/* Tools are choices, not content to browse: plain rows. */
+/* Tabs over the tools: All, then one per group. A row that scrolls on phones. */
+/* The row scrolls, so it pads 6 px for the focus ring (2 px outline, 2 px offset). */
+.tabs {
+  display: flex;
+  gap: var(--space-2);
+  margin: -6px calc(-1 * var(--gutter)) calc(var(--space-6) - 6px);
+  padding: 6px var(--gutter);
+  overflow-x: auto;
+  /* A tab scrolled into view stops at the gutter, ring included. */
+  scroll-padding-inline: var(--gutter);
+  scrollbar-width: none;
+}
+.tab {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--tap);
+  padding: 0 var(--space-4);
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 650;
+  cursor: pointer;
+  transition:
+    transform var(--duration-press) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out);
+}
+.tab:active {
+  transform: scale(0.97);
+}
+/* A group's tab carries its colour as a dot. */
+.tab[data-group]::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--tone);
+}
+.count {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.tab[aria-selected="true"] {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--desk);
+}
+.tab[aria-selected="true"] .count {
+  color: inherit;
+  opacity: 0.75;
+}
+.tab[aria-selected="true"][data-group]::before {
+  background: var(--tone-soft);
+}
+@media (hover: hover) {
+  .tab:hover {
+    border-color: var(--rule-strong);
+  }
+}
+@media (min-width: 900px) {
+  /* The row wraps: nothing scrolls, so nothing clips the focus ring. */
+  .tabs {
+    flex-wrap: wrap;
+    margin: 0 0 var(--space-6);
+    padding: 0;
+    overflow: visible;
+  }
+}
+
+/* Tools as cards on the desk: a mark in the group's colour, a name, one line. */
 .list {
   list-style: none;
   margin: 0;
   padding: 0;
   display: grid;
-  border-top: 1px solid var(--rule);
+  gap: var(--space-2);
 }
 .item {
-  border-bottom: 1px solid var(--rule);
-}
-.row {
   display: grid;
-  gap: 2px;
-  padding: var(--space-3) 0;
-  min-height: 64px;
-  align-content: center;
+}
+.card {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-4);
+  padding: var(--space-4);
+  min-height: 76px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-lg);
+  background: var(--paper);
   color: var(--ink);
   text-decoration: none;
-  transition: transform var(--duration-press) var(--ease-out);
+  transition:
+    transform var(--duration-press) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out);
 }
-.row:active {
-  transform: scale(0.99);
+.card:active {
+  transform: scale(0.985);
+}
+.text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
 }
 .name {
   font-size: var(--text-md);
   font-weight: 700;
+  line-height: 1.3;
 }
 .summary {
   font-size: var(--text-sm);
   color: var(--muted);
+  text-wrap: pretty;
 }
 @media (hover: hover) {
-  .row:hover .name {
-    color: var(--pen);
+  .card:hover {
+    border-color: var(--tone);
+    box-shadow: var(--shadow-paper);
   }
 }
-@media (min-width: 900px) {
+@media (min-width: 640px) {
   .section .list {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    column-gap: var(--space-10);
+    gap: var(--space-3);
+  }
+}
+@media (min-width: 1000px) {
+  .section .list {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 

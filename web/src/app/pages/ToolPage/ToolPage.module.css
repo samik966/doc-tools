@@ -15,13 +15,23 @@
     text-decoration: underline;
   }
 }
+.header {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-4);
+  margin: var(--space-1) 0 var(--space-8);
+}
 .title {
   font-size: var(--text-2xl);
   line-height: 1.1;
-  margin: var(--space-1) 0 var(--space-2);
+  margin: 0 0 var(--space-2);
 }
 .summary {
   color: var(--muted);
-  margin: 0 0 var(--space-6);
+  margin: 0;
   max-width: 40em;
+}
+/* The mark sits beside the title's first line. */
+.header > :first-child {
+  margin-top: 2px;
 }

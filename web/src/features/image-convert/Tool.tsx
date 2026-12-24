@@ -82,6 +82,7 @@ export default function ImageConvert() {
   const { state } = job;
   return (
     <ToolLayout
+      steps={['Add images', 'Pick a format']}
       dropping={dropping}
       panel={
         <>

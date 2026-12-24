@@ -63,3 +63,29 @@ test('offers no tool for a file over the size limit, without reading it', async 
   await expect(page.getByText('Checking the PDF…')).toHaveCount(0);
   await expect(page.getByText('What do you want to do?')).toHaveCount(0);
 });
+
+test('opens a popular tool from its shortcut', async ({ page }) => {
+  await page.goto('./');
+  await page
+    .getByRole('list', { name: 'Popular tools' })
+    .getByRole('link', { name: 'PDF to Word' })
+    .click();
+  await expect(page.getByRole('heading', { level: 1, name: 'PDF to Word' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '1 Choose a PDF' })).toBeVisible();
+});
+
+test('shows one group of tools under its tab', async ({ page }) => {
+  await page.goto('./');
+  const panel = page.getByRole('tabpanel');
+  await expect(page.getByRole('tab', { name: /All/ })).toHaveAttribute('aria-selected', 'true');
+  await expect(panel.getByRole('link')).toHaveCount(15);
+  await page.getByRole('tab', { name: /Security/ }).click();
+  await expect(panel.getByRole('link')).toHaveCount(2);
+  await expect(panel.getByRole('link', { name: /Unlock PDF/ })).toBeVisible();
+  // Arrow keys move between tabs and choose.
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('tab', { name: /Optimize & edit/ })).toBeFocused();
+  await expect(panel.getByRole('link')).toHaveCount(3);
+  await page.keyboard.press('Home');
+  await expect(panel.getByRole('link')).toHaveCount(15);
+});

@@ -5,6 +5,7 @@ export const manifest: ToolManifest = {
   title: 'Word to PDF',
   summary: 'Turn a Word document into a PDF with real, selectable text.',
   category: 'convert',
+  icon: 'typeset',
   accepts: { kind: 'docx', multiple: false },
   load: () => import('./Tool'),
 };

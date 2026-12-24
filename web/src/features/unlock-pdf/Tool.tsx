@@ -39,6 +39,7 @@ export default function UnlockPdf() {
   const { state } = job;
   return (
     <ToolLayout
+      steps={['Choose a PDF', 'Enter its password']}
       dropping={input.dropping}
       panel={
         <>
