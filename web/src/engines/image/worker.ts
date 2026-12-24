@@ -362,7 +362,10 @@ async function reduceCanvas(
   browserPng: Blob | undefined,
 ): Promise<Extract<Reduction, { status: 'palette' }> | undefined> {
   const head = browserPng && new Uint8Array(await browserPng.slice(0, PROFILE_HEAD).arrayBuffer());
-  const reduction = await reducePixels(pixels, quality, head && pngColourProfile(head));
+  const iccp = head && pngColourProfile(head);
+  // Pixels in another space with no profile to say so: kept as the browser wrote them.
+  if (pixels.colorSpace && pixels.colorSpace !== 'srgb' && !iccp) return undefined;
+  const reduction = await reducePixels(pixels, quality, iccp);
   // Canvas pixels are already 8-bit with premultiplied rounding: an exact
   // palette of them doesn't keep every pixel of the file.
   return reduction.status === 'palette' ? { ...reduction, exact: false } : undefined;

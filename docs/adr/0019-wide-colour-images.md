@@ -17,13 +17,13 @@ Phones and Macs save photos and screenshots in Display P3, whose reds and greens
 Option 3.
 - **Detection** (`engines/image/gamut.ts`) reads the first 512 KB:
   - an ICC profile from JPEG APP2 (all segments, in order), PNG iCCP (inflated with `DecompressionStream`), WebP ICCP, or HEIF and AVIF `colr` (`prof`/`rICC`);
-  - or coded primaries from PNG cICP and HEIF/AVIF `nclx`. In PNG, cICP wins over iCCP, and an sRGB chunk means sRGB.
+  - or coded primaries from PNG cICP and HEIF/AVIF `nclx`. In PNG, cICP wins over iCCP, and an sRGB chunk means sRGB. In HEIF and AVIF only the primary item's properties count (`pitm`, `ipma`), a profile wins over coded primaries, and unspecified primaries say nothing.
 - **Wide** means:
   - for a profile, an RGB matrix profile whose primaries span a gamut over 1.1 times sRGB's in xy (Display P3 is about 1.36, Adobe RGB about 1.35);
   - for coded primaries, BT.2020, DCI-P3 or Display P3.
   - Profiles without primaries (lookup tables), grey profiles and damaged tags count as sRGB.
 - **The canvas** for a wide image is `display-p3`, in both tools and in the scaling fallback. Wider gamuts (Adobe RGB, BT.2020) keep what fits in P3, the widest space canvases offer.
-- **PNG colour reduction from a canvas** reads the P3 pixels, and the palette PNG carries the iCCP chunk from the browser's own PNG of that canvas, so a scaled P3 screenshot keeps both its palette and its colours. The canvas is therefore read before the browser encodes it.
+- **PNG colour reduction from a canvas** reads the P3 pixels, and the palette PNG carries the iCCP chunk from the browser's own PNG of that canvas, so a scaled P3 screenshot keeps both its palette and its colours. The canvas is therefore read before the browser encodes it. Without such a chunk (a browser that tags P3 otherwise), P3 pixels are not reduced.
 
 ## Consequences
 - A P3 photo's re-encoded JPEG is about 540 bytes larger, for its profile; sRGB images are unchanged.

@@ -158,6 +158,40 @@ describe('isWideGamut', () => {
       ),
     );
     expect(await isWideGamut(two)).toBe(true);
+    // The primary item's colr, linked by ipma, not a thumbnail's before it.
+    const full = (version: number, flags: number, ...body: (number[] | Uint8Array)[]) =>
+      bytes([version, 0, 0, flags], ...body);
+    const linked = (primary: number, wide: boolean) =>
+      bytes(
+        box('ftyp', bytes('heic', [0, 0, 0, 0])),
+        box(
+          'meta',
+          bytes([0, 0, 0, 0]),
+          box('pitm', full(0, 0, [0, primary])),
+          box(
+            'iprp',
+            box(
+              'ipco',
+              colr(bytes('nclx', [0, 1, 0, 13, 0, 0, 0])),
+              colr(bytes('prof', profile(P3))),
+            ),
+            // Item 1 (thumbnail) has property 1; item 2 has property 2, essential.
+            box(
+              'ipma',
+              full(
+                0,
+                wide ? 1 : 0,
+                be32(2),
+                wide ? [0, 1, 1, 0, 1, 0, 2, 1, 0x80, 2] : [0, 1, 1, 1, 0, 2, 1, 0x82],
+              ),
+            ),
+          ),
+        ),
+      );
+    expect(await isWideGamut(linked(2, false))).toBe(true);
+    expect(await isWideGamut(linked(1, false))).toBe(false);
+    expect(await isWideGamut(linked(2, true))).toBe(true);
+    expect(await isWideGamut(linked(1, true))).toBe(false);
   });
 
   it('treats untagged and cut-short files as sRGB', async () => {

@@ -108,36 +108,74 @@ function webpProfile(webp: Uint8Array): Tag | undefined {
   return undefined;
 }
 
+/** The boxes from `from` to `to`: kind, start of body, end. */
+function boxes(file: Uint8Array, from: number, to: number): [string, number, number][] {
+  const out: [string, number, number][] = [];
+  for (let i = from; i + 8 <= to; ) {
+    let size = u32(file, i);
+    if (size === 0) size = to - i;
+    if (size < 8) break;
+    out.push([ascii(file, i + 4), i + 8, Math.min(i + size, to)]);
+    i += size;
+  }
+  return out;
+}
+
 /**
- * HEIF and AVIF: the `colr` properties under meta → iprp → ipco. A profile
+ * HEIF and AVIF: the primary item's `colr` properties (pitm and ipma, under
+ * meta), or every `colr` in ipco when the file doesn't link them. A profile
  * wins over coded primaries, and "unspecified" primaries (2) say nothing.
  */
 function heifTag(file: Uint8Array): Tag | undefined {
+  const meta = boxes(file, 0, file.length).find(([kind]) => kind === 'meta');
+  if (!meta) return undefined;
+  // meta is a full box: version and flags come first.
+  const inMeta = boxes(file, meta[1] + 4, meta[2]);
+  const pitm = inMeta.find(([kind]) => kind === 'pitm');
+  const iprp = inMeta.find(([kind]) => kind === 'iprp');
+  if (!iprp) return undefined;
+  const inIprp = boxes(file, iprp[1], iprp[2]);
+  const ipco = inIprp.find(([kind]) => kind === 'ipco');
+  if (!ipco) return undefined;
+  const properties = boxes(file, ipco[1], ipco[2]);
+  let wanted: Set<number> | undefined;
+  const ipma = inIprp.find(([kind]) => kind === 'ipma');
+  if (pitm && ipma) {
+    const primary = file[pitm[1]] === 0 ? u16(file, pitm[1] + 4) : u32(file, pitm[1] + 4);
+    wanted = primaryProperties(file, ipma[1], ipma[2], primary);
+  }
   const found: Tag[] = [];
-  const walk = (from: number, to: number, path: string[]) => {
-    for (let i = from; i + 8 <= to; ) {
-      let size = u32(file, i);
-      const kind = ascii(file, i + 4);
-      if (size === 0) size = to - i;
-      if (size < 8) return;
-      const end = Math.min(i + size, to);
-      if (kind === path[0]) {
-        // meta is a full box: version and flags come first.
-        const start = i + 8 + (kind === 'meta' ? 4 : 0);
-        if (path.length > 1) walk(start, end, path.slice(1));
-        else {
-          const type = ascii(file, i + 8);
-          const primaries = u16(file, i + 12);
-          if (type === 'nclx' && primaries !== 2) found.push({ primaries });
-          if (type === 'prof' || type === 'rICC')
-            found.push({ profile: file.subarray(i + 12, end) });
-        }
-      }
-      i += size;
-    }
-  };
-  walk(0, file.length, ['meta', 'iprp', 'ipco', 'colr']);
+  properties.forEach(([kind, start, end], index) => {
+    // ipma counts properties from 1.
+    if (kind !== 'colr' || (wanted && !wanted.has(index + 1))) return;
+    const type = ascii(file, start);
+    const primaries = u16(file, start + 4);
+    if (type === 'nclx' && primaries !== 2) found.push({ primaries });
+    if (type === 'prof' || type === 'rICC') found.push({ profile: file.subarray(start + 4, end) });
+  });
   return found.find((t) => t.profile) ?? found[0];
+}
+
+/** The ipco indices (from 1) that ipma links to item `id`. */
+function primaryProperties(file: Uint8Array, start: number, end: number, id: number): Set<number> {
+  const version = file[start] ?? 0;
+  const wide = ((file[start + 3] ?? 0) & 1) === 1;
+  const count = u32(file, start + 4);
+  const out = new Set<number>();
+  let at = start + 8;
+  for (let n = 0; n < count && at < end; n++) {
+    const item = version < 1 ? u16(file, at) : u32(file, at);
+    at += version < 1 ? 2 : 4;
+    const links = file[at] ?? 0;
+    at += 1;
+    for (let k = 0; k < links; k++) {
+      // The top bit marks an essential property; the rest is its index.
+      const index = wide ? u16(file, at) & 0x7fff : (file[at] ?? 0) & 0x7f;
+      at += wide ? 2 : 1;
+      if (item === id) out.add(index);
+    }
+  }
+  return out;
 }
 
 /** Whether an RGB matrix profile's primaries span a gamut wider than sRGB's. */
