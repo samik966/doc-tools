@@ -18,7 +18,7 @@ describe('describeImage', () => {
   });
   it('says why an animation was kept', () => {
     expect(describeImage({ before: 1000, after: 900, kept: 'animated' })).toMatch(
-      /animation kept, only its hidden data removed$/,
+      /animation kept at its size, only its hidden data removed$/,
     );
   });
   it('owns up to a larger file', () => {

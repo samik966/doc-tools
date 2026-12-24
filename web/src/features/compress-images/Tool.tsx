@@ -144,7 +144,7 @@ export default function CompressImages() {
               <Choice label="Format" value={format} options={FORMATS} onChange={edit(setFormat)} />
               <p className={styles.note}>
                 {format === 'same'
-                  ? 'PNG stays PNG and is only made smaller by scaling. Animated WebP and PNG are kept as they are. GIF, AVIF and HEIC become JPEG; an animation keeps its first frame.'
+                  ? 'PNG stays PNG and is only made smaller by scaling. Animated WebP and PNG are kept as they are, at their size. GIF, AVIF and HEIC become JPEG; an animation keeps its first frame.'
                   : format === 'jpeg'
                     ? 'Transparent areas become white; an animation keeps its first frame.'
                     : 'WebP keeps transparency and is usually the smallest; an animation keeps its first frame.'}
@@ -203,7 +203,13 @@ export default function CompressImages() {
             <Status tone="error">
               {result.failed.length === 1
                 ? `${result.failed[0]?.message} The other images are done.`
-                : `${result.failed.length} images couldn't be compressed: ${result.failed.map((f) => f.name).join(', ')}.`}
+                : `${result.failed.length} images couldn't be compressed; the others are done.`}
+              {result.failed.length > 1 &&
+                result.failed.map((f) => (
+                  <span key={f.name} className={styles.failure}>
+                    {f.message}
+                  </span>
+                ))}
             </Status>
           )}
           <ul className={styles.results} aria-label="Compressed images">

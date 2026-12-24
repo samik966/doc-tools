@@ -151,3 +151,26 @@ test('keeps a 16-bit PNG lossless', async ({ page }) => {
   expect(out[24]).toBe(16); // IHDR bit depth
   expect(out.equals(await readFile(fixture('gray16.png')))).toBe(true);
 });
+
+test('names the reason for each image that fails', async ({ page }) => {
+  await page.goto('./#/compress-images');
+  await opened(page, 'Compress Images');
+  const png = await readFile(fixture('rgb.png'));
+  const broken = (name: string) => ({
+    name,
+    mimeType: 'image/png',
+    buffer: Buffer.concat([png.subarray(0, 33), Buffer.alloc(40, 0x55)]),
+  });
+  await page
+    .locator('input[type=file]')
+    .setInputFiles([
+      broken('a.png'),
+      broken('b.png'),
+      { name: 'rgb.png', mimeType: 'image/png', buffer: png },
+    ]);
+  await page.getByRole('button', { name: 'Compress' }).click();
+  const alert = page.getByRole('alert');
+  await expect(alert).toContainText("2 images couldn't be compressed");
+  await expect(alert).toContainText("a.png can't be opened");
+  await expect(alert).toContainText("b.png can't be opened");
+});

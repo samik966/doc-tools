@@ -173,15 +173,19 @@ async function compressOne(file: File, options: CompressOptions): Promise<Compre
   // The format left on Keep: an animation stays one, and a PNG stays
   // lossless (drawing on a canvas drops 16-bit channels to 8 and converts
   // its colour profile), unless it has to be scaled.
+  // A PNG's acTL can follow a large colour profile or text: then the whole
+  // file says.
+  const animated =
+    same && (isAnimated(head) ?? isAnimated(new Uint8Array(await file.arrayBuffer())) ?? false);
   if (options.format === 'same' && same) {
     const header = sizeFromHeader(new DataView(head.buffer));
     const size = { width: header?.[0] ?? 0, height: header?.[1] ?? 0 };
-    // A PNG's acTL can follow a large colour profile or text: then the
-    // whole file says.
-    const animated =
-      isAnimated(head) ?? isAnimated(new Uint8Array(await file.arrayBuffer())) ?? false;
+    if (animated || format === 'png') {
+      // Kept without decoding: a damaged file still has to fail here.
+      (await decode(file)).close();
+    }
     if (animated) {
-      // Decoding would keep only the first frame.
+      // Decoding would keep only the first frame; kept at its size.
       const kept = await stripped(file, format, size, 'animated');
       if (kept) return kept;
       // Never a still frame in place of an animation without saying so.
@@ -216,7 +220,8 @@ async function compressOne(file: File, options: CompressOptions): Promise<Compre
   }
   // A size asked for wins over a smaller file: a scaled image is never
   // swapped for the original.
-  if (same && !scaled) {
+  // A chosen format makes an animation its first frame, always.
+  if (same && !scaled && !animated) {
     const kept = await stripped(
       file,
       format,

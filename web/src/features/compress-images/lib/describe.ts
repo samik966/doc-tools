@@ -4,7 +4,10 @@ import { formatBytes } from '@/platform/files';
 const KEPT = {
   compact: ['already compact, only its hidden data removed', 'Already compact: kept as it was'],
   lossless: ['PNG kept lossless, only its hidden data removed', 'PNG kept lossless, as it was'],
-  animated: ['animation kept, only its hidden data removed', 'Animation kept as it was'],
+  animated: [
+    'animation kept at its size, only its hidden data removed',
+    'Animation kept as it was, at its size',
+  ],
   unsupported: [
     "this browser can't save its format, so only its hidden data was removed",
     "This browser can't save its format: kept as it was",

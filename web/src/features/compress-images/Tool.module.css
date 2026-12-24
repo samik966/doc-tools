@@ -58,3 +58,7 @@
     color: var(--pen);
   }
 }
+.failure {
+  display: block;
+  margin-top: var(--space-1);
+}
