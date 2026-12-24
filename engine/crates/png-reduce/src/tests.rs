@@ -354,11 +354,11 @@ fn reduces_a_full_colour_image_to_256_colours() {
     let (w, h) = (96, 80);
     let rgba = gradient(w, h);
     assert!(matches!(
-        reduce_rgba(&rgba, w, h, None),
+        reduce_rgba(&rgba, w, h, None, None),
         Ok(Outcome::NotLossless)
     ));
     let (png, n, exact) =
-        palette_png(reduce_rgba(&rgba, w, h, Some(0.6)).unwrap_or_else(|e| panic!("{e:?}")));
+        palette_png(reduce_rgba(&rgba, w, h, Some(0.6), None).unwrap_or_else(|e| panic!("{e:?}")));
     assert!(!exact);
     assert!(n <= 256 && n > 128, "{n} colours");
     let d = decode(&png);
@@ -402,7 +402,7 @@ fn reduces_16_bit_only_when_loss_is_allowed() {
 #[test]
 fn rejects_rgba_of_the_wrong_length() {
     assert_eq!(
-        reduce_rgba(&[0; 15], 2, 2, None).err(),
+        reduce_rgba(&[0; 15], 2, 2, None, None).err(),
         Some(Error::Unreadable)
     );
 }
@@ -422,7 +422,7 @@ fn keeps_an_opaque_image_with_very_many_colours_opaque() {
         })
         .collect();
     let (png, _, _) =
-        palette_png(reduce_rgba(&rgba, w, h, Some(0.0)).unwrap_or_else(|e| panic!("{e:?}")));
+        palette_png(reduce_rgba(&rgba, w, h, Some(0.0), None).unwrap_or_else(|e| panic!("{e:?}")));
     assert!(!png.windows(4).any(|c| c == b"tRNS"));
     assert!(decode(&png).rgba.chunks(4).all(|p| p[3] == 255));
 }
@@ -445,7 +445,7 @@ fn keeps_opaque_pixels_opaque_beside_soft_edges() {
         }
     }
     let (png, _, _) =
-        palette_png(reduce_rgba(&rgba, w, h, Some(0.0)).unwrap_or_else(|e| panic!("{e:?}")));
+        palette_png(reduce_rgba(&rgba, w, h, Some(0.0), None).unwrap_or_else(|e| panic!("{e:?}")));
     let out = decode(&png).rgba;
     for (o, i) in out.chunks(4).zip(rgba.chunks(4)) {
         assert_eq!(o[3] == 255, i[3] == 255, "{i:?} became {o:?}");
@@ -465,7 +465,7 @@ fn judges_banding_by_visible_pixels_only() {
         rgba[to..to + w * 4].copy_from_slice(&inner.rgba[y * w * 4..(y + 1) * w * 4]);
     }
     let reduce =
-        |rgba: &[u8], w: usize, h: usize| reduce_rgba(rgba, w as u32, h as u32, Some(0.75));
+        |rgba: &[u8], w: usize, h: usize| reduce_rgba(rgba, w as u32, h as u32, Some(0.75), None);
     assert!(matches!(
         reduce(&inner.rgba, w, h),
         Ok(Outcome::TooDetailed)
@@ -525,4 +525,18 @@ fn takes_the_first_palette_and_transparency() {
         (b"PLTE", &[1, 1, 1, 2, 2, 2]),
     ]));
     assert_eq!(&d.rgba[..8], &[10, 20, 30, 255, 40, 50, 60, 255]);
+}
+
+#[test]
+fn writes_the_colour_profile_it_is_given() {
+    let rgba: Vec<u8> = (0..8 * 8)
+        .flat_map(|i| [i as u8 * 3, 200, 0, 255])
+        .collect();
+    let iccp = b"P3\0\0compressed profile";
+    let (png, _, _) =
+        palette_png(reduce_rgba(&rgba, 8, 8, None, Some(iccp)).unwrap_or_else(|e| panic!("{e:?}")));
+    let d = decode(&png);
+    assert_eq!(d.colour, vec![(*b"iCCP", iccp.to_vec())]);
+    let at = |k: &[u8]| png.windows(4).position(|w| w == k);
+    assert!(at(b"iCCP") < at(b"PLTE"));
 }

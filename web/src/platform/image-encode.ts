@@ -9,14 +9,19 @@ export type ImageFormat = keyof typeof IMAGE_MIME;
 
 const tooLarge = () => new EngineError('too_large', 'The image is too large for this browser.');
 
-/** A 2D canvas of the given size; throws `too_large` if the browser can't make one. */
+/**
+ * A 2D canvas of the given size; throws `too_large` if the browser can't make
+ * one. A browser without Display P3 canvases gives an sRGB one instead, and
+ * encodes it untagged as before.
+ */
 export function canvas2d(
   width: number,
   height: number,
+  colorSpace: PredefinedColorSpace = 'srgb',
 ): { canvas: OffscreenCanvas; context: OffscreenCanvasRenderingContext2D } {
   try {
     const canvas = new OffscreenCanvas(width, height);
-    const context = canvas.getContext('2d');
+    const context = canvas.getContext('2d', { colorSpace });
     if (context) return { canvas, context };
   } catch {
     // Too large: reported below.

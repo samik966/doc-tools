@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
+import { isWideGamut } from '../src/engines/image/gamut';
 import { expect, fixture, opened, test } from './fixtures';
 
 /** Width and height from a JPEG's frame header. */
@@ -287,4 +288,104 @@ test('names every image when none can be compressed', async ({ page }) => {
   await expect(alert).toContainText('None of the images could be compressed.');
   await expect(alert).toContainText("a.png can't be opened");
   await expect(alert).toContainText("b.png can't be opened");
+});
+
+/**
+ * A Display P3 image made in the page: its left half the P3 green no sRGB
+ * colour reaches, the rest soft circles over noise or over grey.
+ */
+async function p3Image(
+  page: Page,
+  type: 'image/jpeg' | 'image/png',
+  noise: boolean,
+): Promise<Buffer> {
+  const data = await page.evaluate(
+    async ([type, noise]) => {
+      const canvas = new OffscreenCanvas(2700, 600);
+      const c = canvas.getContext('2d', {
+        colorSpace: 'display-p3',
+      }) as OffscreenCanvasRenderingContext2D;
+      c.fillStyle = '#eceeea';
+      c.fillRect(0, 0, 2700, 600);
+      if (noise) {
+        const tile = c.createImageData(300, 200);
+        for (let i = 0; i < tile.data.length; i++) tile.data[i] = (i * 7919) % 251;
+        for (let x = 1500; x < 2700; x += 300)
+          for (let y = 0; y < 600; y += 200) c.putImageData(tile, x, y);
+      }
+      for (let i = 0; i < 20; i++) {
+        c.fillStyle = `hsl(${i * 18} 60% 50%)`;
+        c.beginPath();
+        c.arc(1500 + 60 * i, 300 + 200 * Math.sin(i), 90, 0, 7);
+        c.fill();
+      }
+      c.fillStyle = 'color(display-p3 0 1 0)';
+      c.fillRect(0, 0, 1400, 600);
+      const blob = await canvas.convertToBlob({ type, quality: 0.95 });
+      return Array.from(new Uint8Array(await blob.arrayBuffer()));
+    },
+    [type, noise] as const,
+  );
+  return Buffer.from(data);
+}
+
+/** The top-left pixel as Display P3, from an image decoded in the page. */
+function p3Corner(page: Page, image: Buffer): Promise<number[]> {
+  return page.evaluate(async (bytes) => {
+    const bitmap = await createImageBitmap(new Blob([new Uint8Array(bytes)]));
+    const c = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d', {
+      colorSpace: 'display-p3',
+    }) as OffscreenCanvasRenderingContext2D;
+    c.drawImage(bitmap, 0, 0);
+    return Array.from(c.getImageData(10, 10, 1, 1, { colorSpace: 'display-p3' }).data);
+  }, Array.from(image));
+}
+
+// Clipped to sRGB, P3 green reads about 117, 251, 75 in P3.
+const P3_GREEN = (pixel: number[]) => (pixel[0] ?? 255) < 30 && (pixel[1] ?? 0) > 240;
+
+test('keeps the wide colours of a Display P3 photo', async ({ page }) => {
+  await page.goto('./#/compress-images');
+  await opened(page, 'Compress Images');
+  const photo = await p3Image(page, 'image/jpeg', true);
+  expect(P3_GREEN(await p3Corner(page, photo))).toBe(true);
+  await page
+    .locator('input[type=file]')
+    .setInputFiles({ name: 'p3.jpg', mimeType: 'image/jpeg', buffer: photo });
+  await page.getByRole('button', { name: 'Compress' }).click();
+  await expect(page.getByRole('list', { name: 'Compressed images' })).toContainText('smaller');
+  const out = await download(page);
+  expect(out.length).toBeLessThan(photo.length);
+  expect(await isWideGamut(out)).toBe(true);
+  expect(P3_GREEN(await p3Corner(page, out))).toBe(true);
+});
+
+test('keeps the wide colours of a Display P3 PNG reduced to a palette', async ({ page }) => {
+  await page.goto('./#/compress-images');
+  await opened(page, 'Compress Images');
+  const shot = await p3Image(page, 'image/png', false);
+  await page
+    .locator('input[type=file]')
+    .setInputFiles({ name: 'p3.png', mimeType: 'image/png', buffer: shot });
+  await page.getByRole('radio', { name: 'Strong' }).check();
+  await page.getByRole('button', { name: 'Compress' }).click();
+  await expect(page.getByRole('list', { name: 'Compressed images' })).toContainText(
+    /reduced to \d+ colours/,
+  );
+  const out = await download(page);
+  expect(out[25]).toBe(3); // palette
+  expect(out.indexOf('iCCP')).toBeGreaterThan(0);
+  expect(out.indexOf('iCCP')).toBeLessThan(out.indexOf('PLTE'));
+  expect(await isWideGamut(out)).toBe(true);
+  expect(P3_GREEN(await p3Corner(page, out))).toBe(true);
+});
+
+test('keeps an sRGB photo in sRGB', async ({ page }) => {
+  await page.goto('./#/compress-images');
+  await opened(page, 'Compress Images');
+  await page.locator('input[type=file]').setInputFiles(fixture('camera.jpg'));
+  await page.getByRole('radio', { name: 'Strong' }).check();
+  await page.getByRole('button', { name: 'Compress' }).click();
+  await expect(page.getByRole('list', { name: 'Compressed images' })).toContainText('smaller');
+  expect(await isWideGamut(await download(page))).toBe(false);
 });

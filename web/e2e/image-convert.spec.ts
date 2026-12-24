@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
+import { isWideGamut } from '../src/engines/image/gamut';
 import { expect, fixture, opened, test } from './fixtures';
 
 /** Width and height from a baseline or progressive JPEG's frame header. */
@@ -70,6 +71,45 @@ test('converts one image to WebP', async ({ page }) => {
     'WEBP',
   ]);
   expect(await decodeInPage(page, webp)).toMatchObject({ width: 24, height: 16 });
+});
+
+test('keeps the wide colours of a Display P3 image', async ({ page }) => {
+  await page.goto('./#/image-convert');
+  await opened(page, 'Convert Images');
+  // A PNG filled with the P3 green no sRGB colour reaches.
+  const png = Buffer.from(
+    await page.evaluate(async () => {
+      const canvas = new OffscreenCanvas(32, 32);
+      const c = canvas.getContext('2d', {
+        colorSpace: 'display-p3',
+      }) as OffscreenCanvasRenderingContext2D;
+      c.fillStyle = 'color(display-p3 0 1 0)';
+      c.fillRect(0, 0, 32, 32);
+      const blob = await canvas.convertToBlob({ type: 'image/png' });
+      return Array.from(new Uint8Array(await blob.arrayBuffer()));
+    }),
+  );
+  await page
+    .locator('input[type=file]')
+    .setInputFiles({ name: 'p3.png', mimeType: 'image/png', buffer: png });
+  await page.getByRole('button', { name: 'Convert' }).click();
+  const result = page.getByRole('region', { name: 'Result' });
+  await expect(result).toContainText('p3.jpg');
+  const download = page.waitForEvent('download');
+  await result.getByRole('button', { name: 'Download' }).click();
+  const jpeg = await readFile(await (await download).path());
+  expect(await isWideGamut(jpeg)).toBe(true);
+  const pixel: number[] = await page.evaluate(async (bytes) => {
+    const bitmap = await createImageBitmap(new Blob([new Uint8Array(bytes)]));
+    const c = new OffscreenCanvas(32, 32).getContext('2d', {
+      colorSpace: 'display-p3',
+    }) as OffscreenCanvasRenderingContext2D;
+    c.drawImage(bitmap, 0, 0);
+    return Array.from(c.getImageData(5, 5, 1, 1, { colorSpace: 'display-p3' }).data);
+  }, Array.from(jpeg));
+  // Clipped to sRGB, it would read about 117, 251, 75.
+  expect(pixel[0]).toBeLessThan(30);
+  expect(pixel[1]).toBeGreaterThan(240);
 });
 
 test('names an image the browser cannot read', async ({ page }) => {

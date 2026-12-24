@@ -97,11 +97,15 @@ pub fn reduce_png(data: &[u8], quality: Option<f32>, max_pixels: u64) -> Result<
 }
 
 /// Reduce straight RGBA pixels (as drawn on a canvas, colours in sRGB).
+///
+/// `iccp` is the body of an iCCP chunk describing the pixels' colours (a
+/// Display P3 canvas), written into the result as it is.
 pub fn reduce_rgba(
     rgba: &[u8],
     width: u32,
     height: u32,
     quality: Option<f32>,
+    iccp: Option<&[u8]>,
 ) -> Result<Outcome, Error> {
     let pixels = u64::from(width) * u64::from(height);
     if width == 0 || pixels * 4 != rgba.len() as u64 {
@@ -110,11 +114,13 @@ pub fn reduce_rgba(
     if pixels > PIXEL_CAP {
         return Err(Error::TooLarge);
     }
+    let colour: Vec<([u8; 4], Vec<u8>)> =
+        iccp.map(|b| (*b"iCCP", b.to_vec())).into_iter().collect();
     Ok(Pixels {
         width,
         height,
         rgba,
-        colour: &[],
+        colour: &colour,
         phys: None,
     }
     .reduce(quality))

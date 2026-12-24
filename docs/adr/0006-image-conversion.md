@@ -1,6 +1,6 @@
 # 0006. Convert images with the browser's codecs
 
-- Status: accepted; PNG colour reduction runs in WASM (ADR 0018)
+- Status: accepted; PNG colour reduction runs in WASM (ADR 0018); wide-gamut images are drawn on a Display P3 canvas (ADR 0019)
 - Date: 2026-12-19
 
 ## Context

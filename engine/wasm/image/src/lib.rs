@@ -73,15 +73,17 @@ pub fn reduce_png(data: &[u8], quality: Option<f32>, max_pixels: f64) -> Result<
         .map_err(to_js)
 }
 
-/// Reduce straight RGBA pixels, as read from a canvas.
+/// Reduce straight RGBA pixels, as read from a canvas, with the body of an
+/// iCCP chunk for their colours when they aren't sRGB.
 #[wasm_bindgen]
 pub fn reduce_rgba(
     rgba: &[u8],
     width: u32,
     height: u32,
     quality: Option<f32>,
+    iccp: Option<Vec<u8>>,
 ) -> Result<Reduced, JsError> {
-    png_reduce::reduce_rgba(rgba, width, height, quality)
+    png_reduce::reduce_rgba(rgba, width, height, quality, iccp.as_deref())
         .map(Reduced::from)
         .map_err(to_js)
 }

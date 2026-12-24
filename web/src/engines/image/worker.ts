@@ -10,7 +10,8 @@ import { sizeFromHeader } from '@/platform/image-size';
 import { outputNames } from '@/platform/names';
 import { exposeWorker, type Progress } from '@/platform/worker-rpc';
 import { zipBlobs } from '@/platform/zip';
-import { isAnimated, sniffImage, stripMetadata } from './metadata';
+import { GAMUT_HEAD, isWideGamut } from './gamut';
+import { isAnimated, pngColourProfile, sniffImage, stripMetadata } from './metadata';
 import { type Reduction, reducePixels, reducePng, reducible, wasmMemory } from './png';
 
 export type { ImageFormat };
@@ -43,11 +44,23 @@ async function decode(file: File): Promise<ImageBitmap> {
 
 /** Holds two decoded copies at a time, briefly: the bitmap and its canvas. */
 async function convertOne(file: File, format: ImageFormat, quality?: number): Promise<Blob> {
-  return encodeCanvas(toCanvas(await decode(file), format), format, quality);
+  const space = await colourSpace(file);
+  return encodeCanvas(toCanvas(await decode(file), format, space), format, quality);
+}
+
+/**
+ * The canvas colour space for an image: Display P3 when its colours reach
+ * past sRGB, which the browser then writes as a profile when encoding.
+ */
+async function colourSpace(file: File): Promise<PredefinedColorSpace> {
+  const head = new Uint8Array(await file.slice(0, GAMUT_HEAD).arrayBuffer());
+  return (await isWideGamut(head)) ? 'display-p3' : 'srgb';
 }
 
 /** The first bytes read for the format and animation. */
 const HEAD = 4096;
+/** The first bytes of the browser's PNG, which hold its colour profile. */
+const PROFILE_HEAD = 64 * 1024;
 
 /**
  * A canvas with the bitmap drawn on it; the bitmap is closed. JPEG has no
@@ -56,10 +69,14 @@ const HEAD = 4096;
  * release (about 100 MB over 60 photos of 12 MP, against 2 MB drawn), and
  * doesn't apply a turned photo's orientation.
  */
-function toCanvas(bitmap: ImageBitmap, format: ImageFormat): OffscreenCanvas {
+function toCanvas(
+  bitmap: ImageBitmap,
+  format: ImageFormat,
+  space: PredefinedColorSpace,
+): OffscreenCanvas {
   try {
     const { width, height } = bitmap;
-    const target = canvas2d(width, height);
+    const target = canvas2d(width, height, space);
     if (format === 'jpeg') {
       target.context.fillStyle = '#fff';
       target.context.fillRect(0, 0, width, height);
@@ -125,7 +142,12 @@ type Compressed = Omit<CompressedImage, 'name' | 'index'> & { format: ImageForma
  * The bitmap at `width` × `height`: resized by the browser, or by drawing
  * where it rejects or ignores the resize options.
  */
-async function scale(full: ImageBitmap, width: number, height: number): Promise<ImageBitmap> {
+async function scale(
+  full: ImageBitmap,
+  width: number,
+  height: number,
+  space: PredefinedColorSpace,
+): Promise<ImageBitmap> {
   try {
     const scaled = await createImageBitmap(full, {
       resizeWidth: width,
@@ -137,7 +159,7 @@ async function scale(full: ImageBitmap, width: number, height: number): Promise<
   } catch {
     // Drawn below.
   }
-  const target = canvas2d(width, height);
+  const target = canvas2d(width, height, space);
   target.context.imageSmoothingQuality = 'high';
   target.context.drawImage(full, 0, 0, width, height);
   return target.canvas.transferToImageBitmap();
@@ -255,27 +277,30 @@ async function compressOne(file: File, options: CompressOptions): Promise<Compre
       if (kept) return kept;
     }
   }
+  const space = await colourSpace(file);
   const full = await decode(file);
   const [width, height] = fitWithin(full.width, full.height, options.maxSide);
   const scaled = width !== full.width || height !== full.height;
   let bitmap = full;
   if (scaled) {
     try {
-      bitmap = await scale(full, width, height);
+      bitmap = await scale(full, width, height, space);
     } finally {
       full.close();
     }
   }
-  const canvas = toCanvas(bitmap, format);
+  const canvas = toCanvas(bitmap, format, space);
   // A scaled PNG, or one that can't be kept without drawing (turned by Exif):
-  // its colours reduced from the canvas where they can be.
-  let reduced = format === 'png' ? await reduceCanvas(canvas, options.quality) : undefined;
+  // its colours reduced from the canvas where they can be. Read before the
+  // browser encodes it, which empties the canvas.
+  const pixels = format === 'png' ? readPixels(canvas) : undefined;
   let encoded: Blob | undefined;
   try {
     encoded = await encodeCanvas(canvas, format, format === 'png' ? undefined : options.quality);
   } catch (error) {
     if (!(error instanceof EngineError && error.code === 'unsupported_format')) throw error;
   }
+  let reduced = pixels && (await reduceCanvas(pixels, options.quality, encoded));
   // The palette only where it beats the browser's own PNG.
   if (reduced && encoded && reduced.data.byteLength >= encoded.size) reduced = undefined;
   if (reduced) {
@@ -313,25 +338,33 @@ async function compressOne(file: File, options: CompressOptions): Promise<Compre
 }
 
 /**
- * A canvas's pixels reduced to a palette, if they can be; the canvas is
- * emptied when they are, as `encodeCanvas` would.
+ * A canvas's pixels, if it may be reduced: checked first, as reading back a
+ * canvas too large to reduce is a full copy for nothing.
  */
-async function reduceCanvas(
-  canvas: OffscreenCanvas,
-  quality: number,
-): Promise<Extract<Reduction, { status: 'palette' }> | undefined> {
-  // Checked first: reading back a canvas too large to reduce is a full copy for nothing.
+function readPixels(canvas: OffscreenCanvas): ImageData | undefined {
   if (!reducible(canvas.width, canvas.height)) return undefined;
-  let pixels: ImageData | undefined;
   try {
-    pixels = canvas.getContext('2d')?.getImageData(0, 0, canvas.width, canvas.height);
+    return canvas.getContext('2d')?.getImageData(0, 0, canvas.width, canvas.height);
   } catch {
     // Too large to read back: encoded by the browser instead.
+    return undefined;
   }
-  if (!pixels) return undefined;
-  const reduction = await reducePixels(pixels, quality);
-  // Canvas pixels are already 8-bit sRGB with premultiplied rounding: an
-  // exact palette of them doesn't keep every pixel of the file.
+}
+
+/**
+ * Canvas pixels with a palette. They are in the canvas's colour space: the
+ * colour profile the browser wrote for it (Display P3) goes into the palette
+ * PNG too.
+ */
+async function reduceCanvas(
+  pixels: ImageData,
+  quality: number,
+  browserPng: Blob | undefined,
+): Promise<Extract<Reduction, { status: 'palette' }> | undefined> {
+  const head = browserPng && new Uint8Array(await browserPng.slice(0, PROFILE_HEAD).arrayBuffer());
+  const reduction = await reducePixels(pixels, quality, head && pngColourProfile(head));
+  // Canvas pixels are already 8-bit with premultiplied rounding: an exact
+  // palette of them doesn't keep every pixel of the file.
   return reduction.status === 'palette' ? { ...reduction, exact: false } : undefined;
 }
 
