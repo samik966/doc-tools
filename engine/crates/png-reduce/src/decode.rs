@@ -131,15 +131,20 @@ pub fn decode(data: &[u8], max_pixels: u64) -> Result<Decoded, Error> {
         if header.is_none() && &kind != b"IHDR" {
             return Err(Error::Unreadable);
         }
+        // Ancillary chunks after the image data are ignored, as are repeats:
+        // decoders take the first before IDAT.
+        let early = idat.is_empty();
         match &kind {
             b"IHDR" => header = Some(parse_header(body)?),
-            b"PLTE" => palette = body,
-            b"tRNS" => trns = body,
+            b"PLTE" if early => palette = body,
+            b"tRNS" if early => trns = body,
             b"IDAT" => idat.push(body),
             b"IEND" => break,
             b"acTL" | b"eXIf" => return Err(Error::Unsupported),
-            b"pHYs" => phys = Some(body.to_vec()),
-            k if CARRIED.contains(&k) => colour.push((kind, body.to_vec())),
+            b"pHYs" if early && phys.is_none() => phys = Some(body.to_vec()),
+            k if early && CARRIED.contains(&k) && !colour.iter().any(|(c, _)| c == k) => {
+                colour.push((kind, body.to_vec()));
+            }
             // Unknown critical chunk (e.g. Apple's CgBI): the image may need it.
             [first, ..] if first.is_ascii_uppercase() => return Err(Error::Unsupported),
             _ => {}

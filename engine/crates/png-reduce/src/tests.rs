@@ -472,3 +472,26 @@ fn judges_banding_by_visible_pixels_only() {
     ));
     assert!(matches!(reduce(&rgba, pw, ph), Ok(Outcome::TooDetailed)));
 }
+
+#[test]
+fn carries_only_the_first_colour_chunks_before_the_image_data() {
+    let rgba: Vec<u16> = (0..4 * 4).flat_map(|i| [i * 9, 0, 0, 255]).collect();
+    let mut png = build(&Spec {
+        w: 4,
+        h: 4,
+        color: 6,
+        depth: 8,
+        interlaced: false,
+        samples: &rgba,
+        extra: &[(b"gAMA", &[0, 0, 177, 143]), (b"gAMA", &[0, 1, 0, 0])],
+    });
+    // A late sRGB and pHYs, before IEND: ignored by decoders, so dropped.
+    let iend = png.len() - 12;
+    let tail = png.split_off(iend);
+    chunk(&mut png, b"sRGB", &[0]);
+    chunk(&mut png, b"pHYs", &[0, 0, 11, 19, 0, 0, 11, 19, 1]);
+    png.extend_from_slice(&tail);
+    let d = decode(&png);
+    assert_eq!(d.colour, vec![(*b"gAMA", vec![0, 0, 177, 143])]);
+    assert_eq!(d.phys, None);
+}
