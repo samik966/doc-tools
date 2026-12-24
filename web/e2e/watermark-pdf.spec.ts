@@ -31,7 +31,7 @@ test('watermarks in Cyrillic with an embedded font', async ({ page }) => {
   const download = page.waitForEvent('download');
   await result.getByRole('button', { name: 'Download' }).click();
   const text = (await readFile(await (await download).path())).toString('latin1');
-  expect(text).toMatch(/\/BaseFont ?\/[A-Z]{6}\+LiberationSans-Bold/);
+  expect(text).toMatch(/\/BaseFont ?\/[A-Z]{6}\+DTGrotesk-Bold/);
   expect(text).toContain('/FontFile2');
   expect(text).not.toContain('/Helvetica');
   // Selectable text: Ч (U+0427) maps back from its glyph.

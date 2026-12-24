@@ -38,7 +38,7 @@ test('numbers pages in a custom format in Greek', async ({ page }) => {
   const download = page.waitForEvent('download');
   await result.getByRole('button', { name: 'Download' }).click();
   const text = (await readFile(await (await download).path())).toString('latin1');
-  expect(text).toMatch(/\/BaseFont ?\/[A-Z]{6}\+LiberationSans\b/);
+  expect(text).toMatch(/\/BaseFont ?\/[A-Z]{6}\+DTGrotesk-Regular/);
   // Σ (U+03A3) maps back from its glyph.
   expect(text).toMatch(/<[0-9A-F]{4}> ?<03A3>/);
 });
@@ -55,7 +55,7 @@ test('keeps Helvetica for custom text it can show', async ({ page }) => {
   await result.getByRole('button', { name: 'Download' }).click();
   const text = (await readFile(await (await download).path())).toString('latin1');
   expect(text).toMatch(/\/BaseFont ?\/Helvetica/);
-  expect(text).not.toContain('LiberationSans');
+  expect(text).not.toContain('DTGrotesk');
 });
 
 test('flags a start page past the end', async ({ page }) => {

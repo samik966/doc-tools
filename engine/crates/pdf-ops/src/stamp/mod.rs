@@ -387,9 +387,9 @@ where
         } => {
             let style = pdf_font::Style {
                 name: if *bold {
-                    "LiberationSans-Bold"
+                    "DTGrotesk-Bold"
                 } else {
-                    "LiberationSans"
+                    "DTGrotesk-Regular"
                 },
                 // Beyond the Adobe standard Latin set: glyphs are addressed by id.
                 flags: FontFlags::SYMBOLIC,
@@ -664,7 +664,7 @@ mod tests {
         let pdf = page_numbers(&f, &numbers).unwrap();
         qpdf_check(&pdf);
         let has = |pdf: &[u8], s: &[u8]| pdf.windows(s.len()).any(|w| w == s);
-        assert!(has(&pdf, b"+LiberationSans"));
+        assert!(has(&pdf, b"+DTGrotesk-Regular"));
         assert!(has(&pdf, b"/FontFile2"));
         assert!(!has(&pdf, b"/Helvetica"));
         // Two bytes a character: glyph ids.
@@ -678,7 +678,7 @@ mod tests {
         };
         let pdf = watermark(&f, &mark).unwrap();
         qpdf_check(&pdf);
-        assert!(has(&pdf, b"+LiberationSans-Bold"));
+        assert!(has(&pdf, b"+DTGrotesk-Bold"));
         assert_eq!(page_count(&pdf), 2);
     }
 

@@ -166,7 +166,7 @@ mod tests {
             Ref::new(next)
         });
         let style = Style {
-            name: "LiberationSans",
+            name: "DTGrotesk-Regular",
             flags: FontFlags::SYMBOLIC,
             stem_v: 80.0,
         };
@@ -175,7 +175,7 @@ mod tests {
         let out = pdf.finish();
         let has = |s: &[u8]| out.windows(s.len()).any(|w| w == s);
         assert!(has(b"/Identity-H"));
-        assert!(has(b"+LiberationSans"));
+        assert!(has(b"+DTGrotesk-Regular"));
         assert!(has(b"/FontFile2"));
         // Text maps back to Unicode from the subset's ids: Ж is U+0416.
         let zhe = subset.id(font.glyph('Ж').unwrap()).unwrap();
