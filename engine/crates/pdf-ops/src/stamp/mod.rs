@@ -207,7 +207,7 @@ pub fn page_numbers(file: &Files, options: &PageNumbers<'_>) -> Result<Vec<u8>, 
         let widest = face.width(&expand(o.template, last, last));
         let room = w - 2.0 * o.margin;
         let size = if widest * o.size > room && widest > 0.0 {
-            (room / widest).max(MIN_FIT_SIZE)
+            (room / widest).max(MIN_FIT_SIZE).min(o.size)
         } else {
             o.size
         };
@@ -613,6 +613,14 @@ mod tests {
         assert_eq!(sizes.len(), 2);
         assert_eq!(sizes[0], sizes[1]);
         assert!(sizes[0] < size);
+        // Never larger than asked, even below the floor.
+        let tiny = PageNumbers {
+            template: &format!("{} {{n}}", "W".repeat(400)),
+            size: 2.0,
+            ..NUMBERS
+        };
+        let (size, _) = text_placement(&overlays(&page_numbers(&f, &tiny).unwrap())[0]);
+        assert!(size <= 2.0, "{size}");
         // Short text keeps its size.
         let (size, _) = text_placement(&overlays(&page_numbers(&f, &NUMBERS).unwrap())[0]);
         assert_eq!(size, NUMBERS.size);
