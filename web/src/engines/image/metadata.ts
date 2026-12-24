@@ -36,6 +36,7 @@ export function stripMetadata(bytes: Uint8Array): Uint8Array | undefined {
   }
 }
 
+const JFIF = [0x4a, 0x46, 0x49, 0x46, 0x00]; // JFIF\0
 const ICC = [0x49, 0x43, 0x43, 0x5f, 0x50, 0x52, 0x4f, 0x46, 0x49, 0x4c, 0x45, 0x00]; // ICC_PROFILE\0
 const EXIF = [0x45, 0x78, 0x69, 0x66, 0x00, 0x00]; // Exif\0\0
 
@@ -91,12 +92,12 @@ function stripJpeg(jpeg: Uint8Array): Uint8Array | undefined {
     const body = jpeg.subarray(i + 4, end);
     const starts = (id: number[]) => id.every((b, k) => body[k] === b);
     if (marker === 0xe1 && starts(EXIF)) orientation = readOrientation(body.subarray(6));
-    // APP0 (JFIF), APP2 when it's a colour profile, APP14 (Adobe) and every
-    // non-APP segment stay. Other APPn (Exif, XMP, IPTC, maker data) and
-    // comments go.
+    // JFIF's APP0, APP2 when it's a colour profile, APP14 (Adobe) and every
+    // non-APP segment stay. Other APPn (Exif, XMP, IPTC, maker data, JFXX
+    // thumbnails) and comments go.
     const app = marker >= 0xe0 && marker <= 0xef;
     const keep = app
-      ? marker === 0xe0 || marker === 0xee || (marker === 0xe2 && starts(ICC))
+      ? (marker === 0xe0 && starts(JFIF)) || marker === 0xee || (marker === 0xe2 && starts(ICC))
       : marker !== 0xfe;
     if (keep) kept.push(jpeg.subarray(i, end));
     i = end;
@@ -145,8 +146,30 @@ function exifOrientation(value: number): Uint8Array {
   return new Uint8Array([0xff, 0xe1, 0x00, 34, ...EXIF, ...tiffOrientation(value)]);
 }
 
-/** PNG chunks that hold text, dates or Exif. */
-const PNG_METADATA = new Set(['tEXt', 'zTXt', 'iTXt', 'tIME']);
+/**
+ * PNG chunks that change how the image looks, or animate it; the rest
+ * (text, dates, provenance, private chunks) goes.
+ */
+const PNG_KEEP = new Set([
+  'IHDR',
+  'PLTE',
+  'IDAT',
+  'IEND',
+  'tRNS',
+  'gAMA',
+  'cHRM',
+  'sRGB',
+  'iCCP',
+  'sBIT',
+  'cICP',
+  'mDCV',
+  'cLLI',
+  'bKGD',
+  'pHYs',
+  'acTL',
+  'fcTL',
+  'fdAT',
+]);
 
 function stripPng(png: Uint8Array): Uint8Array | undefined {
   const kept: Uint8Array[] = [png.subarray(0, 8)];
@@ -158,7 +181,7 @@ function stripPng(png: Uint8Array): Uint8Array | undefined {
     if (end > png.length) return undefined;
     // eXIf may turn the image: dropping it would change how it looks.
     if (type === 'eXIf') return undefined;
-    if (!PNG_METADATA.has(type)) kept.push(png.subarray(i, end));
+    if (PNG_KEEP.has(type)) kept.push(png.subarray(i, end));
     i = end;
     if (type === 'IEND') return concat(kept).data;
   }
@@ -169,6 +192,9 @@ function stripPng(png: Uint8Array): Uint8Array | undefined {
  * A WebP without its XMP and Exif chunks, the orientation kept as the only
  * Exif field. The VP8X flags and the RIFF size follow.
  */
+/** WebP chunks that hold the image, its colour profile or its animation. */
+const WEBP_KEEP = new Set(['VP8 ', 'VP8L', 'ALPH', 'ICCP', 'ANIM', 'ANMF']);
+
 function stripWebp(webp: Uint8Array): Uint8Array | undefined {
   const view = new DataView(webp.buffer, webp.byteOffset, webp.byteLength);
   const riffEnd = 8 + view.getUint32(4, true);
@@ -183,20 +209,18 @@ function stripWebp(webp: Uint8Array): Uint8Array | undefined {
     const size = view.getUint32(i + 4, true);
     const end = i + 8 + size + (size & 1); // chunks are padded to even
     if (end > riffEnd) return undefined;
-    if (fourcc === 'EXIF' || fourcc === 'XMP ') {
+    if (fourcc === 'EXIF') {
       metadata = true;
       const data = webp.subarray(i + 8, i + 8 + size);
       // Some writers keep JPEG's "Exif\0\0" before the TIFF data.
-      if (fourcc === 'EXIF') {
-        orientation = readOrientation(
-          EXIF.every((b, k) => data[k] === b) ? data.subarray(6) : data,
-        );
-      }
+      orientation = readOrientation(EXIF.every((b, k) => data[k] === b) ? data.subarray(6) : data);
     } else if (fourcc === 'VP8X') {
       vp8x = webp.slice(i, end); // its flags change
       kept.push(vp8x);
-    } else {
+    } else if (WEBP_KEEP.has(fourcc)) {
       kept.push(webp.subarray(i, end));
+    } else {
+      metadata = true; // XMP, provenance, private chunks
     }
     i = end;
   }

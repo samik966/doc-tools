@@ -71,6 +71,13 @@ describe('stripMetadata, JPEG', () => {
     ]);
   });
 
+  it('drops a JFXX thumbnail', () => {
+    const jfxx = seg(0xe0, [...ascii('JFXX\0'), 0x10, 1, 2, 3]);
+    expect(Array.from(stripMetadata(jpeg(jfif, jfxx, dqt)) ?? [])).toEqual(
+      Array.from(jpeg(jfif, dqt)),
+    );
+  });
+
   it('keeps the orientation as the only Exif field', () => {
     const out = stripMetadata(jpeg(jfif, seg(0xe1, [...ascii('Exif\0\0'), ...tiff(6)]), dqt));
     expect(out).toBeDefined();
@@ -166,13 +173,15 @@ describe('stripMetadata, PNG', () => {
   const idat = chunk('IDAT', [9, 9]);
   const iend = chunk('IEND', []);
 
-  it('drops text and time chunks, keeps the rest', () => {
+  it('keeps only the chunks that draw the image', () => {
     const input = new Uint8Array([
       ...sig,
       ...ihdr,
       ...chunk('tEXt', ascii('Author\0me')),
       ...iccp,
       ...chunk('tIME', [7, 7, 7, 7, 7, 7, 7]),
+      ...chunk('caBX', [5, 5]), // provenance
+      ...chunk('prVt', [6]), // a private chunk
       ...idat,
       ...chunk('iTXt', ascii('x')),
       ...iend,
@@ -232,7 +241,14 @@ describe('stripMetadata, WebP', () => {
 
   it('drops XMP and Exif, clears their flags and fixes the size', () => {
     const out = stripMetadata(
-      riff(vp8x(0x2c), chunk('ICCP', [7, 7]), image, chunk('EXIF', tiff(1)), chunk('XMP ', [1])),
+      riff(
+        vp8x(0x2c),
+        chunk('ICCP', [7, 7]),
+        image,
+        chunk('EXIF', tiff(1)),
+        chunk('XMP ', [1]),
+        chunk('C2PA', [2]),
+      ),
     );
     expect(Array.from(out ?? [])).toEqual(
       Array.from(riff(vp8x(0x20), chunk('ICCP', [7, 7]), image)),
