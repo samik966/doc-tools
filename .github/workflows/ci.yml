@@ -39,10 +39,12 @@ jobs:
       - run: cargo clippy -p pdf-render -p render-wasm --all-targets -- -D warnings
       - run: cargo clippy -p typeset -p docx -p docx-wasm --all-targets -- -D warnings
       - run: cargo clippy -p pdf-docx -p pdf-docx-wasm --all-targets -- -D warnings
+      - run: cargo clippy -p png-reduce -p image-wasm --all-targets -- -D warnings
       - run: cargo test -p pdf-ops -p pdf-wasm
       - run: cargo test -p pdf-render -p render-wasm
       - run: cargo test -p typeset -p docx -p docx-wasm
       - run: cargo test -p pdf-docx -p pdf-docx-wasm
+      - run: cargo test -p png-reduce -p image-wasm
 
   web:
     name: Web (build, check, e2e)

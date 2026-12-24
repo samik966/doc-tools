@@ -1,7 +1,8 @@
 /// <reference lib="webworker" />
 /**
  * Image engine worker: decodes with the browser's own decoders
- * (`createImageBitmap`) and encodes with its encoders. No WASM. See ADR 0006.
+ * (`createImageBitmap`) and encodes with its encoders (ADR 0006). PNG
+ * colour reduction is the one WASM part, loaded when first needed (ADR 0018).
  */
 import { EngineError } from '@/platform/errors';
 import { canvas2d, encodeCanvas, IMAGE_MIME, type ImageFormat } from '@/platform/image-encode';
@@ -10,6 +11,7 @@ import { outputNames } from '@/platform/names';
 import { exposeWorker, type Progress } from '@/platform/worker-rpc';
 import { zipBlobs } from '@/platform/zip';
 import { isAnimated, sniffImage, stripMetadata } from './metadata';
+import { type Reduction, reducePixels, reducePng } from './png';
 
 export type { ImageFormat };
 
@@ -91,10 +93,13 @@ export interface CompressedImage {
   height: number;
   /**
    * Whether the original was kept, with its metadata removed, and why:
-   * re-encoding wasn't smaller, it is a PNG that needs no scaling, it is
+   * re-encoding wasn't smaller, it is a PNG kept lossless (Light, or more
+   * than 256 colours), a PNG whose colours can't be reduced unnoticed, it is
    * animated, or the browser can't encode its format.
    */
-  kept: false | 'compact' | 'lossless' | 'animated' | 'unsupported';
+  kept: false | 'compact' | 'lossless' | 'detailed' | 'animated' | 'unsupported';
+  /** A PNG stored with a palette: its colours, and whether every pixel was kept. */
+  palette?: { colours: number; exact: boolean };
 }
 
 export interface CompressResult {
@@ -144,8 +149,9 @@ async function stripped(
   format: ImageFormat,
   size: { width: number; height: number },
   kept: Exclude<Compressed['kept'], false>,
+  original?: Uint8Array,
 ): Promise<Compressed | undefined> {
-  const bytes = stripMetadata(new Uint8Array(await file.arrayBuffer()));
+  const bytes = stripMetadata(original ?? new Uint8Array(await file.arrayBuffer()));
   if (!bytes) return undefined;
   const mime = IMAGE_MIME[format];
   return {
@@ -157,6 +163,51 @@ async function stripped(
     ...size,
     kept,
   };
+}
+
+/** A reduced PNG as a result. */
+function paletted(
+  reduction: Extract<Reduction, { status: 'palette' }>,
+  before: number,
+  size: { width: number; height: number },
+): Compressed {
+  return {
+    data: new Blob([reduction.data as Uint8Array<ArrayBuffer>], { type: IMAGE_MIME.png }),
+    mime: IMAGE_MIME.png,
+    format: 'png',
+    before,
+    after: reduction.data.byteLength,
+    ...size,
+    kept: false,
+    palette: { colours: reduction.colours, exact: reduction.exact },
+  };
+}
+
+/**
+ * A PNG kept at its size: stored with a palette where that is smaller (with
+ * every pixel, or below Light's quality with up to 256 colours where the loss
+ * doesn't show), else the original without its metadata. Neither decodes on
+ * a canvas, which would drop 16-bit channels to 8 and convert the colour
+ * profile. `undefined` when neither can be done without drawing.
+ */
+async function pngAtSize(
+  file: File,
+  size: { width: number; height: number },
+  quality: number,
+): Promise<Compressed | undefined> {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const reduction = await reducePng(bytes, quality);
+  const reasons = {
+    palette: reduction.status === 'palette' && !reduction.exact ? 'compact' : 'lossless',
+    not_lossless: 'lossless',
+    too_detailed: 'detailed',
+    skipped: 'lossless',
+  } as const;
+  const kept = await stripped(file, 'png', size, reasons[reduction.status], bytes);
+  if (reduction.status === 'palette' && (!kept || reduction.data.byteLength < kept.after)) {
+    return paletted(reduction, file.size, size);
+  }
+  return kept;
 }
 
 /**
@@ -196,7 +247,7 @@ async function compressOne(file: File, options: CompressOptions): Promise<Compre
     }
     const fits = header && Math.max(...header) <= (options.maxSide ?? Infinity);
     if (format === 'png' && fits) {
-      const kept = await stripped(file, format, size, 'lossless');
+      const kept = await pngAtSize(file, size, options.quality);
       if (kept) return kept;
     }
   }
@@ -212,11 +263,18 @@ async function compressOne(file: File, options: CompressOptions): Promise<Compre
     }
   }
   const canvas = toCanvas(bitmap, format);
+  // A scaled PNG, or one that can't be kept without drawing (turned by Exif):
+  // its colours reduced from the canvas where they can be.
+  const reduced = format === 'png' ? await reduceCanvas(canvas, options.quality) : undefined;
   let encoded: Blob | undefined;
-  try {
-    encoded = await encodeCanvas(canvas, format, format === 'png' ? undefined : options.quality);
-  } catch (error) {
-    if (!(error instanceof EngineError && error.code === 'unsupported_format')) throw error;
+  if (reduced) {
+    encoded = new Blob([reduced.data as Uint8Array<ArrayBuffer>], { type: IMAGE_MIME.png });
+  } else {
+    try {
+      encoded = await encodeCanvas(canvas, format, format === 'png' ? undefined : options.quality);
+    } catch (error) {
+      if (!(error instanceof EngineError && error.code === 'unsupported_format')) throw error;
+    }
   }
   // A size asked for wins over a smaller file: a scaled image is never
   // swapped for the original.
@@ -236,6 +294,7 @@ async function compressOne(file: File, options: CompressOptions): Promise<Compre
       `This browser can't save ${LABEL[format]} images. Choose JPEG under More options.`,
     );
   }
+  if (reduced) return paletted(reduced, file.size, { width, height });
   return {
     data: encoded,
     mime: IMAGE_MIME[format],
@@ -246,6 +305,28 @@ async function compressOne(file: File, options: CompressOptions): Promise<Compre
     height,
     kept: false,
   };
+}
+
+/**
+ * A canvas's pixels reduced to a palette, if they can be; the canvas is
+ * emptied when they are, as `encodeCanvas` would.
+ */
+async function reduceCanvas(
+  canvas: OffscreenCanvas,
+  quality: number,
+): Promise<Extract<Reduction, { status: 'palette' }> | undefined> {
+  let pixels: ImageData | undefined;
+  try {
+    pixels = canvas.getContext('2d')?.getImageData(0, 0, canvas.width, canvas.height);
+  } catch {
+    // Too large to read back: encoded by the browser instead.
+  }
+  if (!pixels) return undefined;
+  const reduction = await reducePixels(pixels, quality);
+  if (reduction.status !== 'palette') return undefined;
+  canvas.width = 0;
+  canvas.height = 0;
+  return reduction;
 }
 
 const api = {

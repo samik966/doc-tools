@@ -144,7 +144,7 @@ export default function CompressImages() {
               <Choice label="Format" value={format} options={FORMATS} onChange={edit(setFormat)} />
               <p className={styles.note}>
                 {format === 'same'
-                  ? 'PNG stays PNG and is only made smaller by scaling. Animated WebP and PNG are kept as they are, at their size. GIF, AVIF and HEIC become JPEG; an animation keeps its first frame.'
+                  ? "PNG stays PNG: below 85% quality it is reduced to at most 256 colours where that doesn't show, as on most screenshots and drawings; otherwise it keeps every pixel. Animated WebP and PNG are kept as they are, at their size. GIF, AVIF and HEIC become JPEG; an animation keeps its first frame."
                   : format === 'jpeg'
                     ? 'Transparent areas become white; an animation keeps its first frame.'
                     : 'WebP keeps transparency and is usually the smallest; an animation keeps its first frame.'}

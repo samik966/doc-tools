@@ -21,6 +21,29 @@ describe('describeImage', () => {
       /animation kept at its size, only its hidden data removed$/,
     );
   });
+  it('says how a PNG was stored with a palette', () => {
+    expect(
+      describeImage({
+        before: 2_000_000,
+        after: 500_000,
+        kept: false,
+        palette: { colours: 256, exact: false },
+      }),
+    ).toMatch(/75% smaller, reduced to 256 colours$/);
+    expect(
+      describeImage({
+        before: 2_000_000,
+        after: 1_000_000,
+        kept: false,
+        palette: { colours: 12, exact: true },
+      }),
+    ).toMatch(/50% smaller, every pixel kept in 12 colours$/);
+  });
+  it('says why a PNG kept its colours', () => {
+    expect(describeImage({ before: 1000, after: 900, kept: 'detailed' })).toMatch(
+      /too many fine shades to reduce its colours unnoticed, so kept lossless/,
+    );
+  });
   it('owns up to a larger file', () => {
     expect(describeImage({ before: 1000, after: 1500, kept: false })).toMatch(/50% larger$/);
   });

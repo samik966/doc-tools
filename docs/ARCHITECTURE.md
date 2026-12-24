@@ -34,8 +34,9 @@ doc-tools/
 │  │                         pdf-render: page rendering; typeset: fonts, line breaking,
 │  │                         pagination, PDF output; docx: reads Word documents into typeset;
 │  │                         pdf-image: JPEG and PNG embedding (Images to PDF, Word to PDF);
-│  │                         pdf-docx: reads a PDF's text, lists, tables, pictures and links into a Word document
-│  └─ wasm/<engine>/         pdf, render, docx, pdf-docx: one wasm module each, built separately
+│  │                         pdf-docx: reads a PDF's text, lists, tables, pictures and links into a Word document;
+│  │                         png-reduce: PNG with a palette of at most 256 colours (Compress Images)
+│  └─ wasm/<engine>/         pdf, render, docx, pdf-docx, image: one wasm module each, built separately
 ├─ web/                      Vite + React app
 │  └─ src/
 │     ├─ app/                shell: App, ErrorBoundary, UpdateNotice, BrowserNotice, hooks/ (useRoute),
@@ -115,7 +116,7 @@ The home page takes files first. It offers the tools whose `accepts` matches the
   4. CI's clippy and test steps for the new crates, also one engine at a time.
   5. Notices for bundled third-party data in `web/public/third-party-notices.txt`.
 
-  An engine built only on browser APIs (`image`, ADR 0006) is just a worker and a client: no crate, no WASM budget.
+  The `image` engine is built on browser APIs (ADR 0006) and loads its WASM module only for PNG colour reduction (ADR 0018), from inside its worker.
 
   Engines never import each other or share state. A feature that needs two chains them: Word to PDF passes the docx engine's output through the PDF engine's `compress`.
 

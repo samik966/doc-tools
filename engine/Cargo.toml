@@ -30,6 +30,7 @@ pdf-render = { path = "crates/pdf-render" }
 typeset = { path = "crates/typeset" }
 docx = { path = "crates/docx" }
 pdf-docx = { path = "crates/pdf-docx" }
+png-reduce = { path = "crates/png-reduce" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -47,3 +48,7 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = false   # wasm-bindgen needs the target_features section; wasm-opt strips afterwards
+
+# PNG colour reduction loops over every pixel: speed over size.
+[profile.release.package.png-reduce]
+opt-level = 3

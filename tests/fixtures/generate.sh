@@ -611,3 +611,43 @@ exif[0x010F] = "Example Camera Co"
 frames[0].save("animated.webp", save_all=True, append_images=frames[1:], duration=200, loop=0,
                lossless=True, exif=exif)
 PY
+
+# 21. PNGs for Compress Images' colour reduction (needs python3-pil):
+#     drawing.png: RGBA with 6 flat colours and transparency, plus a text
+#       chunk (Light stores it with an exact palette);
+#     screenshot.png: RGB panels, anti-aliased text and a soft gradient, over
+#       256 colours (reduced at Recommended);
+#     gradient.png: smooth colours over varying transparency (too many fine
+#       shades to reduce at Recommended).
+python3 - <<'PY'
+from PIL import Image, ImageDraw, PngImagePlugin
+import math
+d = Image.new("RGBA", (320, 200), (0, 0, 0, 0))
+g = ImageDraw.Draw(d)
+g.rectangle((10, 10, 150, 90), fill=(39, 65, 201, 255))
+g.rectangle((170, 10, 310, 90), fill=(255, 255, 255, 255))
+g.ellipse((20, 100, 140, 190), fill=(180, 35, 24, 255))
+g.polygon([(200, 190), (250, 100), (300, 190)], fill=(31, 122, 77, 128))
+g.rectangle((150, 120, 190, 160), fill=(25, 27, 31, 255))
+info = PngImagePlugin.PngInfo(); info.add_text("Comment", "drawn for the tests")
+d.save("drawing.png", pnginfo=info)
+
+s = Image.new("RGB", (480, 320), (236, 238, 234))
+g = ImageDraw.Draw(s)
+for y in range(60):
+  g.line((0, y, 480, y), fill=(39 + y, 65 + y, 201 - y // 2))
+g.rectangle((20, 80, 460, 300), fill=(255, 255, 255), outline=(214, 217, 211))
+for i in range(9):
+  g.text((36, 92 + 22 * i), f"Row {i + 1}: invoice-{1000 + i}.pdf   {12 + 3 * i} KB   ready", fill=(25, 27, 31))
+g.text((24, 20), "Compress Images", fill=(255, 255, 255))
+s.save("screenshot.png")
+
+w, h = 320, 200
+r = Image.new("RGBA", (w, h))
+px = r.load()
+for y in range(h):
+  for x in range(w):
+    px[x, y] = (int(255 * x / w), int(128 + 127 * math.sin(y / 18)), int(255 * (1 - x / w) * y / h),
+                255 if x < w // 2 else int(255 * y / h))
+r.save("gradient.png")
+PY

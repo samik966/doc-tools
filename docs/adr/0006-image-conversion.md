@@ -1,6 +1,6 @@
 # 0006. Convert images with the browser's codecs
 
-- Status: accepted
+- Status: accepted; PNG colour reduction runs in WASM (ADR 0018)
 - Date: 2026-12-19
 
 ## Context

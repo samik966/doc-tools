@@ -1,0 +1,13 @@
+[package]
+name = "png-reduce"
+version = "0.1.0"
+description = "Makes PNG files smaller with a palette of at most 256 colours: exact where the image has that few, else quantised and dithered. Pure Rust: no wasm, no I/O."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+miniz_oxide.workspace = true
+
+[lints]
+workspace = true
