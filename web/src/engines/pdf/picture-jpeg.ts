@@ -26,6 +26,7 @@ const RAW: ImageBitmapOptions = { colorSpaceConversion: 'none', premultiplyAlpha
 /**
  * The picture as a `width` × `height` JPEG at `quality` (0–1), in gray if
  * asked, or `undefined` when the browser can't read it as the PDF shows it.
+ * `decoloured`: gray was asked for and the picture had colour.
  */
 export async function pictureToJpeg(
   picture: PicturePixels,
@@ -33,7 +34,7 @@ export async function pictureToJpeg(
   height: number,
   quality: number,
   gray = false,
-): Promise<Uint8Array | undefined> {
+): Promise<{ jpeg: Uint8Array; decoloured: boolean } | undefined> {
   const jpeg = picture.source === 'jpeg' && withoutProfiles(picture.data);
   const reduced = jpeg && (await decodeReduced(jpeg, picture, width, height));
   const full = reduced || (await decode(picture));
@@ -55,14 +56,15 @@ export async function pictureToJpeg(
           });
     const { canvas, context } = canvas2d(width, height);
     context.drawImage(scaled ?? full, 0, 0);
+    let decoloured = false;
     // Gray samples are gray already.
     if (gray && picture.source !== 'gray') {
       const image = context.getImageData(0, 0, width, height);
-      toGray(image.data);
+      decoloured = toGray(image.data);
       context.putImageData(image, 0, 0);
     }
     const blob = await encodeCanvas(canvas, 'jpeg', quality);
-    return new Uint8Array(await blob.arrayBuffer());
+    return { jpeg: new Uint8Array(await blob.arrayBuffer()), decoloured };
   } finally {
     scaled?.close();
     full.close();
@@ -158,24 +160,28 @@ export function toRgba(samples: Uint8Array, gray: boolean): Uint8ClampedArray<Ar
   return new Uint8ClampedArray(words.buffer);
 }
 
+/** Channels further apart than this anywhere count as colour, past JPEG's rounding. */
+const COLOUR = 4;
+
 /**
  * RGBA pixels to gray in place, by Rec. 601 luma, the weights JPEG's own
  * YCbCr uses: the encoder then keeps the same brightness and no colour.
  * Done on the pixels, not with a canvas `filter`, which not every browser's
- * OffscreenCanvas supports.
+ * OffscreenCanvas supports. Returns whether any pixel had colour.
  */
-export function toGray(rgba: Uint8ClampedArray): void {
+export function toGray(rgba: Uint8ClampedArray): boolean {
+  let colour = false;
   for (let i = 0; i < rgba.length; i += 4) {
-    const y =
-      (19595 * (rgba[i] as number) +
-        38470 * (rgba[i + 1] as number) +
-        7471 * (rgba[i + 2] as number) +
-        32768) >>
-      16;
+    const r = rgba[i] as number;
+    const g = rgba[i + 1] as number;
+    const b = rgba[i + 2] as number;
+    if (!colour && Math.max(r, g, b) - Math.min(r, g, b) > COLOUR) colour = true;
+    const y = (19595 * r + 38470 * g + 7471 * b + 32768) >> 16;
     rgba[i] = y;
     rgba[i + 1] = y;
     rgba[i + 2] = y;
   }
+  return colour;
 }
 
 /** APP1 "Exif\0" and APP2 "ICC_PROFILE\0" segments: marker, then identifier. */

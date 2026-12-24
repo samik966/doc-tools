@@ -20,10 +20,16 @@ describe('toGray', () => {
     const px = new Uint8ClampedArray([
       255, 0, 0, 255, 0, 255, 0, 128, 255, 255, 255, 255, 0, 0, 0, 0,
     ]);
-    toGray(px);
+    expect(toGray(px)).toBe(true);
     expect(Array.from(px)).toEqual([
       76, 76, 76, 255, 150, 150, 150, 128, 255, 255, 255, 255, 0, 0, 0, 0,
     ]);
+  });
+});
+
+describe('toGray on gray', () => {
+  it('reports no colour within rounding', () => {
+    expect(toGray(new Uint8ClampedArray([10, 12, 14, 255, 200, 200, 200, 255]))).toBe(false);
   });
 });
 

@@ -136,7 +136,9 @@ export default function CompressPdf() {
               : `${
                   setting === 'custom'
                     ? `Pictures keep ${ppi} pixels per inch of the size they are shown at, saved at ${percent(quality)} quality.`
-                    : EXPLAINED[setting]
+                    : gray && setting === 'light'
+                      ? 'Pictures stay sharp in print.'
+                      : EXPLAINED[setting]
                 }${gray ? ' Colour pictures turn black and white.' : ''} Text, fonts and drawings stay exactly as they are.`}
           </p>
           <details className={styles.more}>

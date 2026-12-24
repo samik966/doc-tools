@@ -172,3 +172,16 @@ test('greys out the picture options while pictures are kept exactly', async ({ p
   await page.getByRole('radio', { name: 'Strong' }).check();
   await expect(page.getByRole('checkbox', { name: 'Keep pictures exactly' })).not.toBeChecked();
 });
+
+test('leaves pictures without colour alone in black and white at Light', async ({ page }) => {
+  await page.goto('./#/compress-pdf');
+  await opened(page, 'Compress PDF');
+  await page.locator('input[type=file]').setInputFiles(fixture('gray-photos.pdf'));
+  await page.getByRole('radio', { name: 'Light' }).check();
+  await page.getByText('More options').click();
+  await page.getByRole('checkbox', { name: 'Pictures in black and white' }).check();
+  await page.getByRole('button', { name: 'Compress PDF' }).click();
+  await expect(
+    page.getByText('Its 2 pictures are already this size or smaller at this quality'),
+  ).toBeVisible();
+});

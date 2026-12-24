@@ -533,3 +533,43 @@ out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(o
 open(sys.argv[1], "wb").write(out)
 PY
 qpdf --object-streams=disable "$tmp/photos-raw.pdf" photos.pdf
+
+# 18. gray-photos.pdf: pictures without colour, stored at their shown size
+#     (needs python3-pil): a DeviceGray JPEG and an RGB JPEG of gray pixels.
+#     Black and white at Light must leave both as they are.
+python3 - "$tmp/gray-photos-raw.pdf" <<'PY'
+import io, math, sys
+from PIL import Image, ImageFilter
+def jpeg(im):
+  b = io.BytesIO(); im.save(b, "JPEG", quality=92); return b.getvalue()
+def photo(w, h):
+  im = Image.new("L", (w, h))
+  px = im.load()
+  for y in range(h):
+    for x in range(w):
+      px[x, y] = int(128 + 90 * math.sin(6 * x / w + 2 * y / h))
+  grain = Image.effect_noise((w, h), 40).filter(ImageFilter.GaussianBlur(0.6))
+  return Image.blend(im, grain, 0.06)
+def image(dict_, data):
+  return b"<< /Type /XObject /Subtype /Image " + dict_ + b" /Length %d >>\nstream\n" % len(data) + data + b"\nendstream"
+gray = jpeg(photo(600, 400))
+rgb = jpeg(photo(600, 400).convert("RGB"))
+content = b"q 450 0 0 300 72 460 cm /P0 Do Q q 450 0 0 300 72 100 cm /P1 Do Q"
+objs = [
+  b"<< /Type /Catalog /Pages 2 0 R >>",
+  b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+  b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+  b"/Resources << /XObject << /P0 5 0 R /P1 6 0 R >> >> >>",
+  b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream",
+  image(b"/Width 600 /Height 400 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode", gray),
+  image(b"/Width 600 /Height 400 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", rgb),
+]
+out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n"); offs = []
+for i, o in enumerate(objs, 1):
+  offs.append(len(out)); out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+x = len(out); out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+for o in offs: out += b"%010d 00000 n \n" % o
+out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, x)
+open(sys.argv[1], "wb").write(out)
+PY
+qpdf --object-streams=disable "$tmp/gray-photos-raw.pdf" gray-photos.pdf
