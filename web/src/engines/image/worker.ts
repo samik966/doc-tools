@@ -9,7 +9,7 @@ import { sizeFromHeader } from '@/platform/image-size';
 import { outputNames } from '@/platform/names';
 import { exposeWorker, type Progress } from '@/platform/worker-rpc';
 import { zipBlobs } from '@/platform/zip';
-import { isAnimated, mayBeTurned, sniffImage, stripMetadata } from './metadata';
+import { isAnimated, sniffImage, stripMetadata } from './metadata';
 
 export type { ImageFormat };
 
@@ -39,40 +39,23 @@ async function decode(file: File): Promise<ImageBitmap> {
   }
 }
 
-/** A canvas that takes over the bitmap's pixels without copying them. */
-function bitmapCanvas(bitmap: ImageBitmap): OffscreenCanvas {
-  try {
-    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-    const context = canvas.getContext('bitmaprenderer');
-    if (context) {
-      context.transferFromImageBitmap(bitmap);
-      return canvas;
-    }
-  } catch {
-    // Too large: reported below.
-  }
-  throw new EngineError('too_large', 'The image is too large for this browser.');
-}
-
-/** Holds one decoded copy at a time, or two for JPEG or a turned image (see toCanvas). */
+/** Holds two decoded copies at a time, briefly: the bitmap and its canvas. */
 async function convertOne(file: File, format: ImageFormat, quality?: number): Promise<Blob> {
-  const head = new Uint8Array(await file.slice(0, HEAD).arrayBuffer());
-  const canvas = toCanvas(await decode(file), format, mayBeTurned(head));
-  return encodeCanvas(canvas, format, quality);
+  return encodeCanvas(toCanvas(await decode(file), format), format, quality);
 }
 
-/** The first bytes read for the format, orientation and animation. */
+/** The first bytes read for the format and animation. */
 const HEAD = 4096;
 
 /**
- * A canvas holding the bitmap, which is closed. JPEG has no transparency, so
- * it is drawn over white. Otherwise the pixels are handed over without a
- * copy, unless the image may be turned: Chromium keeps a turned image's
- * pixels as stored, and only drawing applies the turn.
+ * A canvas with the bitmap drawn on it; the bitmap is closed. JPEG has no
+ * transparency, so it is drawn over white. Always drawn, not handed over
+ * with `bitmaprenderer`: Chromium keeps such a canvas's memory after
+ * release (about 100 MB over 60 photos of 12 MP, against 2 MB drawn), and
+ * doesn't apply a turned photo's orientation.
  */
-function toCanvas(bitmap: ImageBitmap, format: ImageFormat, turned: boolean): OffscreenCanvas {
+function toCanvas(bitmap: ImageBitmap, format: ImageFormat): OffscreenCanvas {
   try {
-    if (format !== 'jpeg' && !turned) return bitmapCanvas(bitmap);
     const { width, height } = bitmap;
     const target = canvas2d(width, height);
     if (format === 'jpeg') {
@@ -202,10 +185,7 @@ async function compressOne(file: File, options: CompressOptions): Promise<Compre
       full.close();
     }
   }
-  // A JPEG has no transparency: when it isn't turned, its pixels need no
-  // white backing and are handed over without a copy.
-  const opaque = source === 'jpeg' && format === 'jpeg';
-  const canvas = toCanvas(bitmap, opaque ? 'png' : format, mayBeTurned(head));
+  const canvas = toCanvas(bitmap, format);
   let encoded: Blob | undefined;
   try {
     encoded = await encodeCanvas(canvas, format, format === 'png' ? undefined : options.quality);

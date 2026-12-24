@@ -42,9 +42,6 @@
   /* A bar in the pen colour: 3:1 against the paper in both themes. */
   box-shadow: inset 4px 0 0 var(--pen);
 }
-.result[aria-pressed="true"] .name {
-  color: var(--pen);
-}
 .name {
   font-weight: 700;
   overflow-wrap: anywhere;
@@ -52,6 +49,9 @@
 .meta {
   color: var(--muted);
   font-size: var(--text-sm);
+}
+.result[aria-pressed="true"] .name {
+  color: var(--pen);
 }
 @media (hover: hover) {
   .result:hover .name {

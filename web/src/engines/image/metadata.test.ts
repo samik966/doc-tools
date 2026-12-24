@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isAnimated, mayBeTurned, readOrientation, sniffImage, stripMetadata } from './metadata';
+import { isAnimated, readOrientation, sniffImage, stripMetadata } from './metadata';
 
 const seg = (marker: number, body: number[]) => [
   0xff,
@@ -69,6 +69,13 @@ describe('stripMetadata, JPEG', () => {
       ...dqt,
       ...SOS,
     ]);
+  });
+
+  it('takes the orientation from the first Exif', () => {
+    const exif = (o: number) => seg(0xe1, [...ascii('Exif\0\0'), ...tiff(o)]);
+    const out = stripMetadata(jpeg(jfif, exif(6), exif(1), dqt)) as Uint8Array;
+    const at = 2 + jfif.length;
+    expect(readOrientation(out.subarray(at + 10, at + 36))).toBe(6);
   });
 
   it('drops a JFXX thumbnail', () => {
@@ -278,23 +285,5 @@ describe('stripMetadata, WebP', () => {
   it('knows an animated WebP', () => {
     expect(isAnimated(riff(vp8x(0x02), image))).toBe(true);
     expect(isAnimated(riff(vp8x(0x10), image))).toBe(false);
-  });
-});
-
-describe('mayBeTurned', () => {
-  it('reads a JPEG orientation from its first bytes', () => {
-    const exif = (o: number) => seg(0xe1, [...ascii('Exif\0\0'), ...tiff(o)]);
-    expect(mayBeTurned(jpeg(exif(6)))).toBe(true);
-    expect(mayBeTurned(jpeg(exif(1)))).toBe(false);
-    expect(mayBeTurned(jpeg())).toBe(false);
-  });
-  it('reads IFD0 when the rest of a large Exif is cut off', () => {
-    const big = [...ascii('Exif\0\0'), ...tiff(1), ...new Array(9000).fill(0)];
-    const head = jpeg(seg(0xe1, big)).subarray(0, 4096);
-    expect(mayBeTurned(head)).toBe(false);
-  });
-  it("says yes when it can't tell", () => {
-    expect(mayBeTurned(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x40, 0]))).toBe(true);
-    expect(mayBeTurned(new Uint8Array(ascii('GIF89a')))).toBe(true);
   });
 });

@@ -83,7 +83,8 @@ export default function CompressImages() {
     // Images are compressed one at a time, so the limit is per image.
     const { fit, problem } = fitting([], images, 'each');
     setTooBig(problem);
-    edit(setItems)([...items, ...toFileItems(fit)]);
+    // Nothing added: an earlier result stays.
+    if (fit.length > 0) edit(setItems)([...items, ...toFileItems(fit)]);
   };
   useHandoff(add);
   const dropping = useWindowDrop(add);

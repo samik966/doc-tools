@@ -51,6 +51,7 @@ const standalone = (marker: number) => marker === 0x01 || (marker >= 0xd0 && mar
 function stripJpeg(jpeg: Uint8Array): Uint8Array | undefined {
   const kept: Uint8Array[] = [jpeg.subarray(0, 2)];
   let orientation = 1;
+  let exif = false;
   let i = 2;
   for (;;) {
     if (i + 1 >= jpeg.length || jpeg[i] !== 0xff) return undefined;
@@ -91,7 +92,11 @@ function stripJpeg(jpeg: Uint8Array): Uint8Array | undefined {
     }
     const body = jpeg.subarray(i + 4, end);
     const starts = (id: number[]) => id.every((b, k) => body[k] === b);
-    if (marker === 0xe1 && starts(EXIF)) orientation = readOrientation(body.subarray(6));
+    // The first Exif counts, as for browsers.
+    if (marker === 0xe1 && starts(EXIF) && !exif) {
+      exif = true;
+      orientation = readOrientation(body.subarray(6));
+    }
     // JFIF's APP0, APP2 when it's a colour profile, APP14 (Adobe) and every
     // non-APP segment stay. Other APPn (Exif, XMP, IPTC, maker data, JFXX
     // thumbnails) and comments go.
@@ -106,11 +111,6 @@ function stripJpeg(jpeg: Uint8Array): Uint8Array | undefined {
 
 /** Exif's orientation (1–8) from its TIFF data, or 1. */
 export function readOrientation(tiff: Uint8Array): number {
-  return orientationIn(tiff) ?? 1;
-}
-
-/** Exif's orientation, 1 when it has none, or undefined when its IFD0 is cut off. */
-function orientationIn(tiff: Uint8Array): number | undefined {
   const little = tiff[0] === 0x49 && tiff[1] === 0x49;
   if (!little && !(tiff[0] === 0x4d && tiff[1] === 0x4d)) return 1;
   const u16 = (o: number) =>
@@ -119,11 +119,10 @@ function orientationIn(tiff: Uint8Array): number | undefined {
       : ((tiff[o] ?? 0) << 8) | (tiff[o + 1] ?? 0);
   const u32 = (o: number) => (little ? u16(o) + u16(o + 2) * 65536 : u16(o) * 65536 + u16(o + 2));
   const ifd = u32(4);
-  if (ifd + 2 > tiff.length) return undefined;
   const count = u16(ifd);
   for (let n = 0; n < count; n++) {
     const entry = ifd + 2 + n * 12;
-    if (entry + 12 > tiff.length) return undefined;
+    if (entry + 12 > tiff.length) return 1;
     if (u16(entry) === 0x0112) {
       const value = u16(entry + 8);
       return value >= 1 && value <= 8 ? value : 1;
@@ -258,47 +257,4 @@ export function isAnimated(head: Uint8Array): boolean | undefined {
     i += 12 + view.getUint32(i);
   }
   return undefined;
-}
-
-/**
- * Whether an image may be stored turned (an orientation other than 1), from
- * its first bytes. True when it can't tell: a JPEG whose Exif is past
- * them, or a format other than JPEG, PNG or WebP.
- */
-export function mayBeTurned(head: Uint8Array): boolean {
-  switch (sniffImage(head)) {
-    case 'jpeg': {
-      for (let i = 2; i + 4 <= head.length; ) {
-        if (head[i] !== 0xff) return true;
-        const marker = head[i + 1] as number;
-        if (marker === 0xda || marker === 0xd9) return false;
-        const end = i + 2 + (((head[i + 2] as number) << 8) | (head[i + 3] as number));
-        const body = head.subarray(i + 4, end);
-        // Phones' Exif runs past the first bytes (it holds a thumbnail),
-        // but IFD0, with the orientation, comes first.
-        if (marker === 0xe1 && EXIF.every((b, k) => body[k] === b)) {
-          return orientationIn(body.subarray(6)) !== 1;
-        }
-        i = end;
-      }
-      return true;
-    }
-    case 'png': {
-      const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
-      for (let i = 8; i + 8 <= head.length; ) {
-        const type = String.fromCharCode(...head.subarray(i + 4, i + 8));
-        if (type === 'eXIf') return true;
-        if (type === 'IDAT') return false;
-        i += 12 + view.getUint32(i);
-      }
-      return true;
-    }
-    case 'webp':
-      // Exif, where the orientation would be, flagged in VP8X.
-      return (
-        String.fromCharCode(...head.subarray(12, 16)) === 'VP8X' && ((head[20] ?? 0) & 0x08) !== 0
-      );
-    default:
-      return true;
-  }
 }
