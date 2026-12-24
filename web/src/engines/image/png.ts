@@ -27,21 +27,21 @@ const LOSSLESS_FROM = 0.85;
 
 const load = loadOnce(async () => {
   const wasm = await import('./pkg/image.js');
-  await wasm.default();
-  return wasm;
+  const { memory } = await wasm.default();
+  return { wasm, memory };
 });
 
 /** Set once the module has trapped (out of memory): its state can't be trusted. */
 let broken = false;
 
-type Wasm = Awaited<ReturnType<typeof load>>;
+type Wasm = Awaited<ReturnType<typeof load>>['wasm'];
 type Result = ReturnType<Wasm['reduce_png']>;
 
 async function run(call: (wasm: Wasm) => Result): Promise<Reduction> {
   if (broken) return { status: 'skipped' };
   let wasm: Wasm;
   try {
-    wasm = await load();
+    ({ wasm } = await load());
   } catch {
     // Not downloaded (offline before it was ever stored): the PNG is kept or
     // drawn as without reduction, and the download is tried again next time.
@@ -72,6 +72,9 @@ const lossy = (quality: number) => (quality < LOSSLESS_FROM ? quality : undefine
 export function reducePng(bytes: Uint8Array, quality: number): Promise<Reduction> {
   return run((wasm) => wasm.reduce_png(bytes, lossy(quality), MAX_PIXELS));
 }
+
+/** The wasm module's memory, once loaded. */
+export const wasmMemory = () => load.loaded()?.memory;
 
 /** Whether an image of this size may be reduced: check before reading its pixels. */
 export const reducible = (width: number, height: number) => width * height <= MAX_PIXELS;

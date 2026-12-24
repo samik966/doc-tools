@@ -11,7 +11,7 @@ import { outputNames } from '@/platform/names';
 import { exposeWorker, type Progress } from '@/platform/worker-rpc';
 import { zipBlobs } from '@/platform/zip';
 import { isAnimated, sniffImage, stripMetadata } from './metadata';
-import { type Reduction, reducePixels, reducePng, reducible } from './png';
+import { type Reduction, reducePixels, reducePng, reducible, wasmMemory } from './png';
 
 export type { ImageFormat };
 
@@ -196,7 +196,10 @@ async function pngAtSize(
   quality: number,
 ): Promise<Compressed | undefined> {
   const bytes = new Uint8Array(await file.arrayBuffer());
-  const reduction = await reducePng(bytes, quality);
+  // Too large to reduce: not copied into wasm memory just to be refused.
+  const reduction: Reduction = reducible(size.width, size.height)
+    ? await reducePng(bytes, quality)
+    : { status: 'skipped' };
   const reasons = {
     palette: reduction.status === 'palette' && !reduction.exact ? 'compact' : 'lossless',
     not_lossless: 'lossless',
@@ -408,4 +411,5 @@ const api = {
 };
 
 export type ImageWorkerApi = typeof api;
-exposeWorker(api);
+// Ended once idle when PNG reduction has grown its memory (worker-rpc).
+exposeWorker(api, { memory: wasmMemory });
