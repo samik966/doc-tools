@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { describeSaving } from './saving';
+import { describePictures, describeSaving } from './saving';
+
+const result = (smaller: boolean, pictures?: { found: number; replaced: number }) => ({
+  data: new Uint8Array(),
+  before: 1000,
+  smaller,
+  ...(pictures && { pictures }),
+});
 
 describe('describeSaving', () => {
   it('rounds the saving down to whole percent', () => {
@@ -9,5 +16,33 @@ describe('describeSaving', () => {
 
   it('says when the original is returned', () => {
     expect(describeSaving(1000, 1000, false)).toBe('already compact: this is the original file');
+  });
+});
+
+describe('describePictures', () => {
+  it('counts the pictures made smaller', () => {
+    expect(describePictures(result(true, { found: 14, replaced: 12 }))).toBe(
+      '12 of 14 pictures made smaller; the others were already compact.',
+    );
+    expect(describePictures(result(true, { found: 3, replaced: 3 }))).toBe(
+      'All 3 pictures were made smaller.',
+    );
+    expect(describePictures(result(true, { found: 1, replaced: 1 }))).toBe(
+      'Its picture was made smaller.',
+    );
+  });
+
+  it('says why nothing got smaller', () => {
+    expect(describePictures(result(false, { found: 0, replaced: 0 }))).toMatch(
+      /^It has no pictures this tool can shrink/,
+    );
+    expect(describePictures(result(false, { found: 2, replaced: 0 }))).toBe(
+      'Its 2 pictures are already this size or smaller at this quality, so they were kept as they are.',
+    );
+    expect(describePictures(result(false))).toMatch(/pictures were kept as they are/);
+  });
+
+  it('says nothing more for a smaller file with pictures kept on purpose', () => {
+    expect(describePictures(result(true))).toBeUndefined();
   });
 });
