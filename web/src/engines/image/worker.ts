@@ -229,23 +229,23 @@ const api = {
     }
     const done: (Compressed & { index: number })[] = [];
     const failed: CompressResult['failed'] = [];
-    let firstError: unknown;
+    let firstError: EngineError | undefined;
     for (const [index, file] of files.entries()) {
       try {
         done.push({ ...(await compressOne(file, options)), index });
-      } catch (error) {
-        // One image the browser can't open doesn't cost the others.
-        firstError ??= error;
-        const message = error instanceof EngineError ? error.message : "It couldn't be compressed.";
-        failed.push({
-          name: file.name,
-          // Every message names its image, for a batch.
-          message: message.includes(file.name) ? message : `${file.name}: ${message}`,
-        });
+      } catch (caught) {
+        // One image the browser can't open doesn't cost the others. Every
+        // message names its image, for a batch.
+        const error = EngineError.from(caught);
+        const message = error.message.includes(file.name)
+          ? error.message
+          : `${file.name}: ${error.message}`;
+        firstError ??= new EngineError(error.code, message);
+        failed.push({ name: file.name, message });
       }
       progress?.(index + 1, files.length);
     }
-    if (done.length === 0) throw firstError;
+    if (firstError && done.length === 0) throw firstError;
     // Named here, not by the caller as in `convert`: each extension follows
     // the format found in the file.
     const names = outputNames(
