@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { outputNames } from './names';
 
 describe('outputNames', () => {
+  it('takes an extension per input', () => {
+    expect(outputNames(['a.png', 'a.jpg', 'b.gif'], ['png', 'jpg', 'jpg'])).toEqual([
+      'a.png',
+      'a.jpg',
+      'b.jpg',
+    ]);
+  });
+
   it('replaces the extension', () => {
     expect(outputNames(['a.png', 'b.final.jpeg', 'c'], 'webp')).toEqual([
       'a.webp',

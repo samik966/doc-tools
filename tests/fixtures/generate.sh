@@ -573,3 +573,30 @@ out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(o
 open(sys.argv[1], "wb").write(out)
 PY
 qpdf --object-streams=disable "$tmp/gray-photos-raw.pdf" gray-photos.pdf
+
+# 19. camera.jpg: a camera photo for Compress Images (needs python3-pil):
+#     3200 × 2000 at quality 95, with Make, Model, GPS and orientation 6 (turned
+#     a quarter right) in its Exif, as a phone writes them.
+python3 - <<'PY'
+import math, random
+from PIL import Image, ImageFilter
+random.seed(19)
+w, h = 3200, 2000
+small = Image.new("RGB", (w // 8, h // 8))
+px = small.load()
+for y in range(h // 8):
+  for x in range(w // 8):
+    u, v = x / (w / 8), y / (h / 8)
+    px[x, y] = (int(110 + 90 * math.sin(5 * u + 1.5 * v)), int(130 + 70 * math.cos(4 * v - 2 * u)),
+                int(150 + 60 * math.sin(3 * (u - v))))
+im = small.resize((w, h), Image.BICUBIC)
+grain = Image.effect_noise((w, h), 30).filter(ImageFilter.GaussianBlur(1.2)).convert("RGB")
+im = Image.blend(im, grain, 0.08)
+exif = Image.Exif()
+exif[0x010F] = "Example Camera Co"
+exif[0x0110] = "Model 7"
+exif[0x0112] = 6
+gps = exif.get_ifd(0x8825)
+gps[1] = "N"; gps[2] = (51.0, 30.0, 0.0); gps[3] = "W"; gps[4] = (0.0, 7.0, 0.0)
+im.save("camera.jpg", quality=95, exif=exif)
+PY

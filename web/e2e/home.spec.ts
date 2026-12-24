@@ -31,7 +31,11 @@ test('offers only multi-file tools for several images', async ({ page }) => {
   await page.locator('input[type=file]').setInputFiles([fixture('rgb.png'), fixture('gray.jpg')]);
 
   const offered = page.getByRole('heading', { name: 'What do you want to do?' }).locator('..');
-  await expect(offered.getByRole('link')).toHaveText([/Convert Images/, /Images to PDF/]);
+  await expect(offered.getByRole('link')).toHaveText([
+    /Compress Images/,
+    /Convert Images/,
+    /Images to PDF/,
+  ]);
   await offered.getByRole('link', { name: /Images to PDF/ }).click();
   await expect(page.getByText('gray.jpg')).toBeVisible();
 });
@@ -78,14 +82,14 @@ test('shows one group of tools under its tab', async ({ page }) => {
   await page.goto('./');
   const panel = page.getByRole('tabpanel');
   await expect(page.getByRole('tab', { name: /All/ })).toHaveAttribute('aria-selected', 'true');
-  await expect(panel.getByRole('link')).toHaveCount(15);
+  await expect(panel.getByRole('link')).toHaveCount(16);
   await page.getByRole('tab', { name: /Security/ }).click();
   await expect(panel.getByRole('link')).toHaveCount(2);
   await expect(panel.getByRole('link', { name: /Unlock PDF/ })).toBeVisible();
   // Arrow keys move between tabs and choose.
   await page.keyboard.press('ArrowRight');
   await expect(page.getByRole('tab', { name: /Optimize & edit/ })).toBeFocused();
-  await expect(panel.getByRole('link')).toHaveCount(3);
+  await expect(panel.getByRole('link')).toHaveCount(4);
   await page.keyboard.press('Home');
-  await expect(panel.getByRole('link')).toHaveCount(15);
+  await expect(panel.getByRole('link')).toHaveCount(16);
 });

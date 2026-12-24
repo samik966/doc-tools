@@ -15,7 +15,7 @@ import { useJob } from '@/hooks/useJob';
 import { useWindowDrop } from '@/hooks/useWindowDrop';
 import { type FileItem, isImage, toFileItems } from '@/platform/files';
 import { fitting, pictureProblem } from '@/platform/limits';
-import { outputNames } from './lib/names';
+import { outputNames } from '@/platform/names';
 
 const FORMATS = [
   { value: 'jpeg', label: 'JPEG' },

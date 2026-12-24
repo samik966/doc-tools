@@ -29,6 +29,8 @@ const PATHS = {
   numbers: `${PAGE}M10.5 12l-1 6M14 12l-1 6M8.5 14h6.5M8 16h6.5`,
   stamp: 'M12 3s-6 6.5-6 11a6 6 0 0 0 12 0c0-4.5-6-11-6-11z',
   compress: 'M12 2v6M9 5l3 3 3-3M12 22v-6M9 19l3-3 3 3M4 12h16',
+  shrinkPicture:
+    'M3 3l5 5M8 4v4H4M21 3l-5 5M16 4v4h4M3 21l5-5M8 20v-4H4M21 21l-5-5M16 20v-4h4M10.5 10.5h3v3h-3z',
 } as const;
 
 export type IconName = keyof typeof PATHS;
