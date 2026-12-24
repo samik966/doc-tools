@@ -495,3 +495,34 @@ fn carries_only_the_first_colour_chunks_before_the_image_data() {
     assert_eq!(d.colour, vec![(*b"gAMA", vec![0, 0, 177, 143])]);
     assert_eq!(d.phys, None);
 }
+
+#[test]
+fn takes_the_first_palette_and_transparency() {
+    let indices: Vec<u16> = (0..4 * 2).map(|i| i % 2).collect();
+    let png = |extra: &[(&[u8; 4], &[u8])]| {
+        build(&Spec {
+            w: 4,
+            h: 2,
+            color: 3,
+            depth: 8,
+            interlaced: false,
+            samples: &indices,
+            extra,
+        })
+    };
+    let plte: &[u8] = &[10, 20, 30, 40, 50, 60];
+    // Repeated tRNS: the first wins.
+    let d = decode(&png(&[
+        (b"PLTE", plte),
+        (b"tRNS", &[255, 0]),
+        (b"tRNS", &[0, 255]),
+    ]));
+    assert_eq!(&d.rgba[..8], &[10, 20, 30, 255, 40, 50, 60, 0]);
+    // tRNS before PLTE is ignored; a second PLTE too.
+    let d = decode(&png(&[
+        (b"tRNS", &[0, 0]),
+        (b"PLTE", plte),
+        (b"PLTE", &[1, 1, 1, 2, 2, 2]),
+    ]));
+    assert_eq!(&d.rgba[..8], &[10, 20, 30, 255, 40, 50, 60, 255]);
+}

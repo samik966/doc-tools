@@ -269,16 +269,17 @@ async function compressOne(file: File, options: CompressOptions): Promise<Compre
   const canvas = toCanvas(bitmap, format);
   // A scaled PNG, or one that can't be kept without drawing (turned by Exif):
   // its colours reduced from the canvas where they can be.
-  const reduced = format === 'png' ? await reduceCanvas(canvas, options.quality) : undefined;
+  let reduced = format === 'png' ? await reduceCanvas(canvas, options.quality) : undefined;
   let encoded: Blob | undefined;
+  try {
+    encoded = await encodeCanvas(canvas, format, format === 'png' ? undefined : options.quality);
+  } catch (error) {
+    if (!(error instanceof EngineError && error.code === 'unsupported_format')) throw error;
+  }
+  // The palette only where it beats the browser's own PNG.
+  if (reduced && encoded && reduced.data.byteLength >= encoded.size) reduced = undefined;
   if (reduced) {
     encoded = new Blob([reduced.data as Uint8Array<ArrayBuffer>], { type: IMAGE_MIME.png });
-  } else {
-    try {
-      encoded = await encodeCanvas(canvas, format, format === 'png' ? undefined : options.quality);
-    } catch (error) {
-      if (!(error instanceof EngineError && error.code === 'unsupported_format')) throw error;
-    }
   }
   // A size asked for wins over a smaller file: a scaled image is never
   // swapped for the original.
@@ -329,10 +330,9 @@ async function reduceCanvas(
   }
   if (!pixels) return undefined;
   const reduction = await reducePixels(pixels, quality);
-  if (reduction.status !== 'palette') return undefined;
-  canvas.width = 0;
-  canvas.height = 0;
-  return reduction;
+  // Canvas pixels are already 8-bit sRGB with premultiplied rounding: an
+  // exact palette of them doesn't keep every pixel of the file.
+  return reduction.status === 'palette' ? { ...reduction, exact: false } : undefined;
 }
 
 const api = {

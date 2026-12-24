@@ -136,8 +136,16 @@ pub fn decode(data: &[u8], max_pixels: u64) -> Result<Decoded, Error> {
         let early = idat.is_empty();
         match &kind {
             b"IHDR" => header = Some(parse_header(body)?),
-            b"PLTE" if early => palette = body,
-            b"tRNS" if early => trns = body,
+            b"PLTE" if early && palette.is_empty() => palette = body,
+            // For a palette image, only after PLTE.
+            b"tRNS"
+                if early
+                    && trns.is_empty()
+                    && !(palette.is_empty() && header.as_ref().is_some_and(|h| h.color == 3)) =>
+            {
+                trns = body;
+            }
+            b"PLTE" | b"tRNS" => {}
             b"IDAT" => idat.push(body),
             b"IEND" => break,
             b"acTL" | b"eXIf" => return Err(Error::Unsupported),
