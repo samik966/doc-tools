@@ -126,6 +126,7 @@ The home page takes files first. It offers the tools whose `accepts` matches the
 4. Rust works entirely in WASM memory and returns one `Vec<u8>`; the worker transfers it back. An engine that serves several queries on one file (render) exposes a wasm class instead: its constructor opens the file, its methods answer queries, and the worker frees it in `finally`.
 5. The main thread never parses or encodes files, so the UI never blocks.
 6. A worker whose wasm memory is over 128 MB after a call asks to be ended, since wasm memory never shrinks; the client ends it once no call is pending, and the next call starts a fresh one. The render worker doesn't ask while documents are open for thumbnails.
+7. A tool's job runs through `useJob`, which passes the job its progress callback and an `AbortSignal`; the tool forwards both to its engine calls (`call?: CallOptions`). Cancel, a changed file or option, a new run or leaving the tool aborts it: WebAssembly can't be interrupted mid-call, so the client ends the worker. The call rejects with `cancelled`, any other call on that worker with `interrupted` (retryable: thumbnails reopen their document, and a file check caught by it flags nothing), and the next call starts a fresh worker.
 
 Errors cross the boundary as `{ code, message }`. Rust returns `Result<_, JsError>`; the client turns it into a typed `EngineError`.
 

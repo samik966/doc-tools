@@ -80,9 +80,6 @@ const open = new Map<number, { doc: Document; sizes: Float32Array }>();
 /** Widest thumbnail served, in pixels. */
 const MAX_THUMBNAIL = 1024;
 
-/** Each toImages call takes a number; an older call stops at its next page. */
-let latestJob = 0;
-
 const api = {
   /** Displayed width and height of every page in points: [w0, h0, w1, h1, …]. */
   async pageSizes(file: ArrayBuffer): Promise<Float32Array> {
@@ -135,14 +132,11 @@ const api = {
     if (pages.length === 0 || names.length !== pages.length) {
       throw new EngineError('bad_request', 'Something went wrong. Reload the page and try again.');
     }
-    const job = ++latestJob;
     await load();
     const doc = new Document(new Uint8Array(file));
     try {
       const entries = [];
       for (const [i, page] of pages.entries()) {
-        if (job !== latestJob)
-          throw new EngineError('cancelled', 'A newer conversion replaced this one.');
         const data = await encode(doc.render(page, dpi / 72), format, quality);
         entries.push({ name: names[i] as string, data });
         progress?.(i + 1, pages.length);

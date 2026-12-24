@@ -113,11 +113,57 @@ describe('createWorkerClient', () => {
     };
     const client = createWorkerClient<{ work: () => string }>(() => worker as unknown as Worker);
     const seen: [number, number][] = [];
-    await expect(client.call('work', [], [], (d, t) => seen.push([d, t]))).resolves.toBe('done');
+    await expect(
+      client.call('work', [], [], { onProgress: (d, t) => seen.push([d, t]) }),
+    ).resolves.toBe('done');
     expect(seen).toEqual([
       [1, 2],
       [2, 2],
     ]);
+  });
+  it('ends the worker when a call is stopped, and starts a fresh one after', async () => {
+    const spawned: { terminated: boolean; reply: boolean }[] = [];
+    const client = createWorkerClient<{ work: () => string; other: () => string }>(() => {
+      const w = {
+        onmessage: null as ((event: MessageEvent) => void) | null,
+        onerror: null,
+        terminated: false,
+        reply: spawned.length > 0,
+        terminate() {
+          this.terminated = true;
+        },
+        postMessage({ id }: { id: number }) {
+          // The first worker never answers: a long job.
+          if (this.reply)
+            queueMicrotask(() =>
+              this.onmessage?.({ data: { id, ok: true, value: 'done' } } as MessageEvent),
+            );
+        },
+      };
+      spawned.push(w);
+      return w as unknown as Worker;
+    });
+    const abort = new AbortController();
+    const work = client.call('work', [], [], { signal: abort.signal });
+    const other = client.call('other', []);
+    abort.abort();
+    await expect(work).rejects.toMatchObject({ code: 'cancelled' });
+    await expect(other).rejects.toMatchObject({ code: 'interrupted' });
+    expect(spawned[0]?.terminated).toBe(true);
+    await expect(client.call('work', [])).resolves.toBe('done');
+    expect(spawned).toHaveLength(2);
+  });
+
+  it('refuses a call whose signal is already aborted, without a worker', async () => {
+    let spawned = 0;
+    const client = createWorkerClient<{ work: () => string }>(() => {
+      spawned++;
+      return {} as Worker;
+    });
+    await expect(
+      client.call('work', [], [], { signal: AbortSignal.abort() }),
+    ).rejects.toMatchObject({ code: 'cancelled' });
+    expect(spawned).toBe(0);
   });
 });
 

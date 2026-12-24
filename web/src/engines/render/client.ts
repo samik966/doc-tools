@@ -5,7 +5,7 @@
  */
 
 import { EngineError } from '@/platform/errors';
-import { createWorkerClient, type Progress } from '@/platform/worker-rpc';
+import { type CallOptions, createWorkerClient } from '@/platform/worker-rpc';
 import type { ImageFormat, ImageOptions, ImagesResult, RenderWorkerApi } from './worker';
 
 export type { ImageFormat, ImageOptions, ImagesResult };
@@ -87,7 +87,8 @@ export async function openDocument(file: Blob): Promise<RenderDocument> {
       return await client.call('thumbnail', [id, page, width]);
     } catch (error) {
       const lost =
-        error instanceof EngineError && ['not_open', 'worker_crashed'].includes(error.code);
+        error instanceof EngineError &&
+        ['not_open', 'worker_crashed', 'interrupted'].includes(error.code);
       if (closed || !lost) throw error;
       await reopen();
       return client.call('thumbnail', [id, page, width]);
@@ -142,13 +143,13 @@ export async function openDocument(file: Blob): Promise<RenderDocument> {
 
 /**
  * Render pages as PNG, JPEG or WebP images: one page gives that image,
- * several give a ZIP. A newer call stops an unfinished one, which rejects
- * with code `cancelled`. The buffer is transferred.
+ * several give a ZIP. Stops when `call.signal` aborts, rejecting with code
+ * `cancelled`. The buffer is transferred.
  */
 export function toImages(
   file: ArrayBuffer,
   options: ImageOptions,
-  onProgress?: Progress,
+  call?: CallOptions,
 ): Promise<ImagesResult> {
-  return client.call('toImages', [file, options], [file], onProgress);
+  return client.call('toImages', [file, options], [file], call);
 }

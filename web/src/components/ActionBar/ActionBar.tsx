@@ -6,5 +6,9 @@ import styles from './ActionBar.module.css';
  * it stays in view at the bottom of the screen; on desktop it ends the options panel.
  */
 export function ActionBar({ children }: { children: ReactNode }) {
-  return <div className={styles.bar}>{children}</div>;
+  return (
+    <div className={styles.bar} data-action-bar>
+      {children}
+    </div>
+  );
 }

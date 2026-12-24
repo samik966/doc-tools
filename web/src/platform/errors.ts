@@ -50,6 +50,7 @@ const RETRYABLE = new Set([
   'out_of_memory',
   'engine_stopped',
   'worker_crashed',
+  'interrupted',
   'engine_download',
   'font_download',
   'file_unreadable',

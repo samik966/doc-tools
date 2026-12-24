@@ -43,7 +43,9 @@ export default function MergePdf() {
   const dropping = useWindowDrop(add);
 
   const run = () =>
-    job.run(async () => merge(await Promise.all(items.map((item) => item.file.arrayBuffer()))));
+    job.run(async (call) =>
+      merge(await Promise.all(items.map((item) => item.file.arrayBuffer())), call),
+    );
 
   const { state } = job;
   return (
@@ -57,7 +59,11 @@ export default function MergePdf() {
               : `${items.length} files will be merged in the order shown.`}
           </p>
           <ActionBar>
-            {state.status === 'running' && <Status tone="working">Merging…</Status>}
+            {state.status === 'running' && (
+              <Status tone="working" onCancel={job.cancel}>
+                Merging…
+              </Status>
+            )}
             {state.status === 'error' && <ErrorNotice error={state.error} onRetry={run} />}
             {state.status === 'done' ? (
               <ResultCard

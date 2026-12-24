@@ -3,7 +3,7 @@
  * run in a worker. Features import only this file.
  */
 
-import { createWorkerClient, type Progress } from '@/platform/worker-rpc';
+import { type CallOptions, createWorkerClient } from '@/platform/worker-rpc';
 import type { ConvertOptions, ConvertResult, ImageFormat, ImageWorkerApi } from './worker';
 
 export type { ConvertOptions, ConvertResult, ImageFormat };
@@ -17,13 +17,13 @@ const client = createWorkerClient<ImageWorkerApi>(
 
 /**
  * Convert images to PNG, JPEG or WebP: one image gives that image, several
- * give a ZIP. A newer call stops an unfinished one, which rejects with code
+ * give a ZIP. Stops when `call.signal` aborts, rejecting with code
  * `cancelled`.
  */
 export function convertImages(
   files: File[],
   options: ConvertOptions,
-  onProgress?: Progress,
+  call?: CallOptions,
 ): Promise<ConvertResult> {
-  return client.call('convert', [files, options], [], onProgress);
+  return client.call('convert', [files, options], [], call);
 }

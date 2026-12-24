@@ -9,6 +9,7 @@ export function Button({ variant = 'secondary', className, type = 'button', ...r
   return (
     <button
       type={type}
+      data-variant={variant}
       className={[styles.button, styles[variant], className].filter(Boolean).join(' ')}
       {...rest}
     />

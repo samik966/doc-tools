@@ -50,7 +50,7 @@ export default function WatermarkPdf() {
       opacity: Number(opacity),
       diagonal: layout === 'diagonal',
     };
-    job.run(async () => watermark(await file.arrayBuffer(), options));
+    job.run(async (call) => watermark(await file.arrayBuffer(), options, call));
   };
 
   const { state } = job;
@@ -77,7 +77,11 @@ export default function WatermarkPdf() {
             {input.info.status === 'error' && (
               <ErrorNotice error={input.info.error} file={input.file} onRetry={input.recheck} />
             )}
-            {state.status === 'running' && <Status tone="working">Adding watermark…</Status>}
+            {state.status === 'running' && (
+              <Status tone="working" onCancel={job.cancel}>
+                Adding watermark…
+              </Status>
+            )}
             {state.status === 'error' && (
               <ErrorNotice error={state.error} file={input.file} onRetry={run} />
             )}

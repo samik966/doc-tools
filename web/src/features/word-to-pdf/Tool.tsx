@@ -8,7 +8,7 @@ import { Status } from '@/components/Status';
 import { ToolLayout } from '@/components/ToolLayout';
 import { type ConvertReport, convert } from '@/engines/docx/client';
 import { compress } from '@/engines/pdf/client';
-import { useJob } from '@/hooks/useJob';
+import { type JobCall, useJob } from '@/hooks/useJob';
 import { useSingleFile } from '@/hooks/useSingleFile';
 import { DOCX_ACCEPT, isDocx, stripExtension } from '@/platform/files';
 import { checkDocx } from './lib/check';
@@ -20,9 +20,9 @@ interface Result {
 }
 
 /** Lay the document out, then pack the PDF's streams with the PDF engine. */
-async function toPdf(file: File): Promise<Result> {
-  const { data, report } = await convert(await file.arrayBuffer());
-  const packed = await compress(data.buffer as ArrayBuffer);
+async function toPdf(file: File, call: JobCall): Promise<Result> {
+  const { data, report } = await convert(await file.arrayBuffer(), call);
+  const packed = await compress(data.buffer as ArrayBuffer, undefined, call);
   return { data: packed.data, report };
 }
 
@@ -32,7 +32,7 @@ export default function WordToPdf() {
   const { file } = input;
 
   const run = () => {
-    if (file) job.run(() => toPdf(file));
+    if (file) job.run((call) => toPdf(file, call));
   };
 
   const { state } = job;
@@ -49,7 +49,11 @@ export default function WordToPdf() {
             {input.info.status === 'error' && (
               <ErrorNotice error={input.info.error} file={input.file} onRetry={input.recheck} />
             )}
-            {state.status === 'running' && <Status tone="working">Converting…</Status>}
+            {state.status === 'running' && (
+              <Status tone="working" onCancel={job.cancel}>
+                Converting…
+              </Status>
+            )}
             {state.status === 'error' && (
               <ErrorNotice error={state.error} file={input.file} onRetry={run} />
             )}

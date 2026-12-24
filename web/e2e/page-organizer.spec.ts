@@ -35,3 +35,17 @@ test('explains password-protected files', async ({ page }) => {
   await page.locator('input[type=file]').setInputFiles(fixture('encrypted-user.pdf'));
   await expect(page.getByRole('alert')).toContainText('password-protected');
 });
+
+test('returns focus to Save PDF after Cancel', async ({ page, context }) => {
+  // Hold the PDF engine, which saves, so the job is still running when Cancel is pressed.
+  await context.route('**/pdf_bg-*.wasm', () => {});
+  await page.goto('./#/page-organizer');
+  await opened(page, 'Organize Pages');
+  await page.locator('input[type=file]').setInputFiles(fixture('inherited-3p.pdf'));
+  await page.getByRole('button', { name: 'Remove page 2' }).click();
+  const save = page.getByRole('button', { name: 'Save PDF' });
+  await save.click();
+  await page.getByRole('button', { name: 'Cancel' }).press('Enter');
+  // Not "Undo all changes", which comes first in the bar.
+  await expect(save).toBeFocused();
+});
