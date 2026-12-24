@@ -19,6 +19,9 @@ export function describePictures({ smaller, pictures: p }: CompressResult): stri
   if (!p.complete) {
     return `Its pages are too complex to measure the size its pictures are shown at, so they were kept as they are${smaller ? '; its structure was packed more tightly' : ''}.`;
   }
+  if (p.found === 0 && p.unreadable > 0) {
+    return `This browser couldn't read its ${pictures(p.unreadable)}, so they were kept as they are${smaller ? '; its structure was packed more tightly' : ''}.`;
+  }
   if (p.found === 0) {
     return smaller
       ? 'It has no pictures this tool can shrink; its structure was packed more tightly.'

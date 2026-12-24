@@ -3,12 +3,12 @@ import { describePictures, describeSaving } from './saving';
 
 const result = (
   smaller: boolean,
-  counts?: { found: number; replaced: number; complete?: boolean },
+  counts?: { found: number; replaced: number; unreadable?: number; complete?: boolean },
 ) => ({
   data: new Uint8Array(),
   before: 1000,
   smaller,
-  ...(counts && { pictures: { complete: true, ...counts } }),
+  ...(counts && { pictures: { complete: true, unreadable: 0, ...counts } }),
 });
 
 describe('describeSaving', () => {
@@ -45,6 +45,12 @@ describe('describePictures', () => {
     expect(describePictures(result(false))).toMatch(/pictures were kept as they are/);
     expect(describePictures(result(false, { found: 3, replaced: 3 }))).toBe(
       '3 of 3 pictures got smaller, but not the file as a whole, so this is the original.',
+    );
+  });
+
+  it("doesn't call pictures the browser couldn't read missing", () => {
+    expect(describePictures(result(false, { found: 0, replaced: 0, unreadable: 2 }))).toBe(
+      "This browser couldn't read its 2 pictures, so they were kept as they are.",
     );
   });
 

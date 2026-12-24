@@ -100,10 +100,11 @@ export interface CompressResult {
   /**
    * With picture options: the pictures looked at (read, and re-encoded or
    * left at their shown size), and how many were replaced, being enough
-   * smaller. Others (CMYK, masks, …) are never counted. `complete` is false
+   * smaller. `unreadable`: those this browser couldn't read or encode.
+   * Others (CMYK, masks, …) are never counted. `complete` is false
    * when the pages were too complex to measure, and then none is looked at.
    */
-  pictures?: { found: number; replaced: number; complete: boolean };
+  pictures?: { found: number; replaced: number; unreadable: number; complete: boolean };
 }
 
 /** Deflate jobs in flight at once: enough to overlap, few enough to cap memory. */
@@ -140,10 +141,17 @@ async function withPictures(
   input: Uint8Array,
   options: PictureOptions,
   progress?: Progress,
-): Promise<{ prepared: Uint8Array; found: number; replaced: number; complete: boolean }> {
+): Promise<{
+  prepared: Uint8Array;
+  found: number;
+  replaced: number;
+  unreadable: number;
+  complete: boolean;
+}> {
   const found = new wasm.Pictures(input, options.ppi);
   const complete = found.complete();
   let looked = 0;
+  let unreadable = 0;
   const results: (Uint8Array | undefined)[] = [];
   const running = new Map<number, Promise<void>>();
   let pixels = 0;
@@ -192,9 +200,11 @@ async function withPictures(
               options.quality,
             ));
           if (jpeg) looked++;
+          else unreadable++;
           if (jpeg && jpeg.byteLength <= stored * (1 - MIN_SAVING)) results[i] = jpeg;
         } catch {
           // A picture that can't be encoded stays as it is.
+          unreadable++;
         }
       })().finally(() => {
         running.delete(i);
@@ -228,7 +238,7 @@ async function withPictures(
   jpegs.length = 0;
   // Consumes `found`.
   const prepared = found.prepare(Uint32Array.from(chosen), Uint32Array.from(sizes), data, lengths);
-  return { prepared, found: looked, replaced: chosen.length, complete };
+  return { prepared, found: looked, replaced: chosen.length, unreadable, complete };
 }
 
 const api = {
@@ -326,8 +336,8 @@ const api = {
       smaller,
     };
     if (recoded) {
-      const { found, replaced, complete } = recoded;
-      result.pictures = { found, replaced, complete };
+      const { found, replaced, unreadable, complete } = recoded;
+      result.pictures = { found, replaced, unreadable, complete };
     }
     return result;
   },
