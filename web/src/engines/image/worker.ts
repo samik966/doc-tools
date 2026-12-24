@@ -5,10 +5,11 @@
  */
 import { EngineError } from '@/platform/errors';
 import { canvas2d, encodeCanvas, IMAGE_MIME, type ImageFormat } from '@/platform/image-encode';
-import { sniffImage, stripMetadata } from '@/platform/image-metadata';
+import { sizeFromHeader } from '@/platform/image-size';
 import { outputNames } from '@/platform/names';
 import { exposeWorker, type Progress } from '@/platform/worker-rpc';
 import { zipBlobs } from '@/platform/zip';
+import { isAnimated, mayBeTurned, sniffImage, stripMetadata } from './metadata';
 
 export type { ImageFormat };
 
@@ -58,22 +59,34 @@ function bitmapCanvas(bitmap: ImageBitmap): OffscreenCanvas {
  * without a copy; JPEG draws it over white (no alpha) and closes it before encoding.
  */
 async function convertOne(file: File, format: ImageFormat, quality?: number): Promise<Blob> {
-  const bitmap = await decode(file);
-  let canvas: OffscreenCanvas;
+  const head = new Uint8Array(await file.slice(0, HEAD).arrayBuffer());
+  const canvas = toCanvas(await decode(file), format, mayBeTurned(head));
+  return encodeCanvas(canvas, format, quality);
+}
+
+/** The first bytes read for the format, orientation and animation. */
+const HEAD = 4096;
+
+/**
+ * A canvas holding the bitmap, which is closed. JPEG has no transparency, so
+ * it is drawn over white. Otherwise the pixels are handed over without a
+ * copy, unless the image may be turned: Chromium keeps a turned image's
+ * pixels as stored, and only drawing applies the turn.
+ */
+function toCanvas(bitmap: ImageBitmap, format: ImageFormat, turned: boolean): OffscreenCanvas {
   try {
+    if (format !== 'jpeg' && !turned) return bitmapCanvas(bitmap);
+    const { width, height } = bitmap;
+    const target = canvas2d(width, height);
     if (format === 'jpeg') {
-      const target = canvas2d(bitmap.width, bitmap.height);
       target.context.fillStyle = '#fff';
-      target.context.fillRect(0, 0, bitmap.width, bitmap.height);
-      target.context.drawImage(bitmap, 0, 0);
-      canvas = target.canvas;
-    } else {
-      canvas = bitmapCanvas(bitmap);
+      target.context.fillRect(0, 0, width, height);
     }
+    target.context.drawImage(bitmap, 0, 0);
+    return target.canvas;
   } finally {
     bitmap.close();
   }
-  return encodeCanvas(canvas, format, quality);
 }
 
 export interface CompressOptions {
@@ -87,6 +100,8 @@ export interface CompressOptions {
 
 export interface CompressedImage {
   name: string;
+  /** Its place among the files given. */
+  index: number;
   data: Blob;
   mime: string;
   /** Bytes before and after. */
@@ -100,27 +115,62 @@ export interface CompressedImage {
 
 export interface CompressResult {
   images: CompressedImage[];
+  /** Images that couldn't be compressed, with the reason. */
+  failed: { name: string; message: string }[];
   /** All of them in a ZIP, when there are several. */
   zip?: Blob;
 }
 
 const EXTENSION = { jpeg: 'jpg', png: 'png', webp: 'webp' } as const;
+const LABEL = { jpeg: 'JPEG', png: 'PNG', webp: 'WebP' } as const;
 
 /** Width and height scaled so the longer side is at most `max`. */
-export function fitWithin(width: number, height: number, max = Infinity): [number, number] {
+function fitWithin(width: number, height: number, max = Infinity): [number, number] {
   const scale = Math.min(1, max / Math.max(width, height));
   return [Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale))];
 }
 
-/** Re-encode one image, or keep it, without metadata, where that is smaller. */
-async function compressOne(
+type Compressed = Omit<CompressedImage, 'name' | 'index'> & { format: ImageFormat };
+
+/** The original without its metadata, if that can be done without decoding. */
+async function stripped(
   file: File,
-  options: CompressOptions,
-): Promise<Omit<CompressedImage, 'name'> & { format: ImageFormat }> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const source = sniffImage(bytes);
+  format: ImageFormat,
+  size: { width: number; height: number },
+): Promise<Compressed | undefined> {
+  const bytes = stripMetadata(new Uint8Array(await file.arrayBuffer()));
+  if (!bytes) return undefined;
+  const mime = IMAGE_MIME[format];
+  return {
+    data: new Blob([bytes as Uint8Array<ArrayBuffer>], { type: mime }),
+    mime,
+    format,
+    before: file.size,
+    after: bytes.byteLength,
+    ...size,
+    kept: true,
+  };
+}
+
+/**
+ * Re-encode one image; in its own format, keep the original without its
+ * metadata instead where that is smaller (never larger than it was), where
+ * it is animated, or where the browser can't encode the format.
+ */
+async function compressOne(file: File, options: CompressOptions): Promise<Compressed> {
+  // The first bytes say the format; the whole file is read only to keep it.
+  const head = new Uint8Array(await file.slice(0, HEAD).arrayBuffer());
+  const source = sniffImage(head);
   const format = options.format === 'same' ? (source ?? 'jpeg') : options.format;
+  const same = format === source;
+  if (same && isAnimated(head)) {
+    // Decoding would keep only the first frame.
+    const size = sizeFromHeader(new DataView(head.buffer));
+    const kept = size && (await stripped(file, format, { width: size[0], height: size[1] }));
+    if (kept) return kept;
+  }
   const full = await decode(file);
+  const original = { width: full.width, height: full.height };
   const [width, height] = fitWithin(full.width, full.height, options.maxSide);
   const scaled = width !== full.width || height !== full.height;
   let bitmap = full;
@@ -135,40 +185,25 @@ async function compressOne(
       full.close();
     }
   }
-  let canvas: OffscreenCanvas;
+  // A JPEG has no transparency: when it isn't turned, its pixels need no
+  // white backing and are handed over without a copy.
+  const opaque = source === 'jpeg' && format === 'jpeg';
+  const canvas = toCanvas(bitmap, opaque ? 'png' : format, mayBeTurned(head));
+  let encoded: Blob | undefined;
   try {
-    if (format === 'jpeg') {
-      const target = canvas2d(width, height);
-      target.context.fillStyle = '#fff';
-      target.context.fillRect(0, 0, width, height);
-      target.context.drawImage(bitmap, 0, 0);
-      canvas = target.canvas;
-    } else {
-      canvas = bitmapCanvas(bitmap);
-    }
-  } finally {
-    bitmap.close();
+    encoded = await encodeCanvas(canvas, format, format === 'png' ? undefined : options.quality);
+  } catch (error) {
+    if (!(error instanceof EngineError && error.code === 'unsupported_format')) throw error;
   }
-  const encoded = await encodeCanvas(
-    canvas,
-    format,
-    format === 'png' ? undefined : options.quality,
-  );
-  // Same format and size: the original, without its metadata, if that is smaller.
-  if (format === source && !scaled) {
-    const stripped = stripMetadata(bytes);
-    if (stripped && stripped.byteLength <= encoded.size) {
-      return {
-        data: new Blob([stripped as Uint8Array<ArrayBuffer>], { type: IMAGE_MIME[format] }),
-        mime: IMAGE_MIME[format],
-        format,
-        before: file.size,
-        after: stripped.byteLength,
-        width,
-        height,
-        kept: true,
-      };
-    }
+  if (same && (!encoded || encoded.size >= file.size || !scaled)) {
+    const kept = await stripped(file, format, original);
+    if (kept && (!encoded || kept.after <= encoded.size)) return kept;
+  }
+  if (!encoded) {
+    throw new EngineError(
+      'unsupported_format',
+      `This browser can't save ${LABEL[format]} images. Choose JPEG under More options.`,
+    );
   }
   return {
     data: encoded,
@@ -195,18 +230,37 @@ const api = {
     if (files.length === 0) {
       throw new EngineError('bad_request', 'Something went wrong. Reload the page and try again.');
     }
-    const done: Awaited<ReturnType<typeof compressOne>>[] = [];
-    for (const [i, file] of files.entries()) {
-      done.push(await compressOne(file, options));
-      progress?.(i + 1, files.length);
+    const done: (Compressed & { index: number })[] = [];
+    const failed: CompressResult['failed'] = [];
+    let firstError: unknown;
+    for (const [index, file] of files.entries()) {
+      try {
+        done.push({ ...(await compressOne(file, options)), index });
+      } catch (error) {
+        // One image the browser can't open doesn't cost the others.
+        firstError ??= error;
+        failed.push({
+          name: file.name,
+          message:
+            error instanceof EngineError ? error.message : `${file.name} couldn't be compressed.`,
+        });
+      }
+      progress?.(index + 1, files.length);
     }
+    if (done.length === 0) throw firstError;
+    // Named here, not by the caller as in `convert`: each extension follows
+    // the format found in the file.
     const names = outputNames(
-      files.map((f) => f.name),
+      done.map((d) => files[d.index]?.name ?? ''),
       done.map((d) => EXTENSION[d.format]),
     );
     const images = done.map(({ format: _, ...d }, i) => ({ ...d, name: names[i] as string }));
-    if (images.length === 1) return { images };
-    return { images, zip: await zipBlobs(images.map(({ name, data }) => ({ name, data }))) };
+    if (images.length === 1) return { images, failed };
+    return {
+      images,
+      failed,
+      zip: await zipBlobs(images.map(({ name, data }) => ({ name, data }))),
+    };
   },
 
   /** Re-encode images one at a time. Files arrive by reference, not copied. */

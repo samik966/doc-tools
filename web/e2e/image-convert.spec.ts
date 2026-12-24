@@ -83,3 +83,17 @@ test('names an image the browser cannot read', async ({ page }) => {
   await page.getByRole('button', { name: 'Convert' }).click();
   await expect(page.getByRole('alert')).toContainText("broken.png can't be opened");
 });
+
+test('keeps a turned photo upright in PNG', async ({ page }) => {
+  await page.goto('./#/image-convert');
+  await opened(page, 'Convert Images');
+  await page.locator('input[type=file]').setInputFiles(fixture('photo-exif6.jpg'));
+  await page.getByRole('radio', { name: 'PNG' }).check();
+  await page.getByRole('button', { name: 'Convert' }).click();
+  const result = page.getByRole('region', { name: 'Result' });
+  const download = page.waitForEvent('download');
+  await result.getByRole('button', { name: 'Download' }).click();
+  const png = await readFile(await (await download).path());
+  // IHDR: stored 40 × 20, orientation 6 applied.
+  expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([20, 40]);
+});

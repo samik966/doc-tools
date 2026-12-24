@@ -99,7 +99,7 @@ export default function CompressImages() {
   const { state } = job;
   const result = state.status === 'done' ? state.result : undefined;
   const compared = result?.images[shown];
-  const original = items[shown]?.file;
+  const original = compared && items[compared.index]?.file;
 
   return (
     <ToolLayout
@@ -143,10 +143,10 @@ export default function CompressImages() {
               <Choice label="Format" value={format} options={FORMATS} onChange={edit(setFormat)} />
               <p className={styles.note}>
                 {format === 'same'
-                  ? 'PNG stays PNG and is only made smaller by scaling. GIF, AVIF and HEIC become JPEG.'
+                  ? 'PNG stays PNG and is only made smaller by scaling. Animated WebP and PNG are kept as they are. GIF, AVIF and HEIC become JPEG; an animation keeps its first frame.'
                   : format === 'jpeg'
-                    ? 'Transparent areas become white.'
-                    : 'WebP keeps transparency and is usually the smallest.'}
+                    ? 'Transparent areas become white; an animation keeps its first frame.'
+                    : 'WebP keeps transparency and is usually the smallest; an animation keeps its first frame.'}
               </p>
             </div>
           </details>
@@ -192,10 +192,22 @@ export default function CompressImages() {
     >
       {result && compared && original ? (
         <>
-          <Compare before={original} after={compared.data} name={compared.name} />
+          <Compare
+            key={compared.index}
+            before={original}
+            after={compared.data}
+            name={compared.name}
+          />
+          {result.failed.length > 0 && (
+            <Status tone="error">
+              {result.failed.length === 1
+                ? `${result.failed[0]?.message} The other images are done.`
+                : `${result.failed.length} images couldn't be compressed: ${result.failed.map((f) => f.name).join(', ')}.`}
+            </Status>
+          )}
           <ul className={styles.results} aria-label="Compressed images">
             {result.images.map((image, i) => (
-              <li key={image.name}>
+              <li key={image.index}>
                 <button
                   type="button"
                   className={styles.result}

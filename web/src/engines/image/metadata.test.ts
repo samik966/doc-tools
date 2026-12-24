@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readOrientation, sniffImage, stripMetadata } from './image-metadata';
+import { isAnimated, mayBeTurned, readOrientation, sniffImage, stripMetadata } from './metadata';
 
 const seg = (marker: number, body: number[]) => [
   0xff,
@@ -75,9 +75,10 @@ describe('stripMetadata, JPEG', () => {
     const out = stripMetadata(jpeg(jfif, seg(0xe1, [...ascii('Exif\0\0'), ...tiff(6)]), dqt));
     expect(out).toBeDefined();
     const bytes = out as Uint8Array;
-    // SOI, then the new APP1.
-    expect(Array.from(bytes.subarray(2, 4))).toEqual([0xff, 0xe1]);
-    const app1 = bytes.subarray(4, 4 + 32);
+    // JFIF first, then the new APP1.
+    const at = 2 + jfif.length;
+    expect(Array.from(bytes.subarray(at, at + 2))).toEqual([0xff, 0xe1]);
+    const app1 = bytes.subarray(at + 2, at + 2 + 32);
     expect(readOrientation(app1.subarray(8))).toBe(6);
     expect(String.fromCharCode(...app1.subarray(2, 6))).toBe('Exif');
     // The new segment: its marker, then the 34 bytes its length counts.
@@ -86,6 +87,33 @@ describe('stripMetadata, JPEG', () => {
 
   it("gives up on a file it can't follow", () => {
     expect(stripMetadata(new Uint8Array([0xff, 0xd8, 0xff, 0xe1, 0xff, 0xff]))).toBeUndefined();
+  });
+
+  it('drops what follows the End of Image', () => {
+    const input = new Uint8Array([...jpeg(jfif, dqt), ...ascii('ftypmp42 a video')]);
+    expect(Array.from(stripMetadata(input) ?? [])).toEqual(Array.from(jpeg(jfif, dqt)));
+  });
+
+  it('follows several scans, stuffed bytes and restart markers', () => {
+    const scan = (data: number[]) => [0xff, 0xda, 0, 2, ...data];
+    const body = [
+      ...scan([1, 0xff, 0x00, 2, 0xff, 0xd0, 3]),
+      ...seg(0xc4, [9]), // a table between scans
+      ...scan([4, 0xff, 0xff, 0xff, 0xd1, 5]),
+    ];
+    const input = new Uint8Array([0xff, 0xd8, ...jfif, ...body, 0xff, 0xd9, 7, 7]);
+    expect(Array.from(stripMetadata(input) ?? [])).toEqual([
+      0xff,
+      0xd8,
+      ...jfif,
+      ...body,
+      0xff,
+      0xd9,
+    ]);
+  });
+
+  it('gives up when the image data has no end', () => {
+    expect(stripMetadata(new Uint8Array([0xff, 0xd8, 0xff, 0xda, 0, 2, 1, 2, 3]))).toBeUndefined();
   });
 });
 
@@ -158,6 +186,17 @@ describe('stripMetadata, PNG', () => {
     ]);
   });
 
+  it('knows an animated PNG by acTL before its image data', () => {
+    expect(
+      isAnimated(
+        new Uint8Array([...sig, ...ihdr, ...chunk('acTL', [0, 0, 0, 2, 0, 0, 0, 0]), ...idat]),
+      ),
+    ).toBe(true);
+    expect(isAnimated(new Uint8Array([...sig, ...ihdr, ...idat, ...chunk('acTL', [])]))).toBe(
+      false,
+    );
+  });
+
   it('leaves a PNG with eXIf to be re-encoded', () => {
     const input = new Uint8Array([...sig, ...ihdr, ...chunk('eXIf', [1]), ...idat, ...iend]);
     expect(stripMetadata(input)).toBeUndefined();
@@ -183,7 +222,7 @@ describe('stripMetadata, WebP', () => {
 
   it('keeps a simple WebP as it is', () => {
     const simple = riff(image);
-    expect(stripMetadata(simple)).toBe(simple);
+    expect(stripMetadata(simple)).toEqual(simple);
   });
 
   it('drops XMP and Exif, clears their flags and fixes the size', () => {
@@ -209,5 +248,27 @@ describe('stripMetadata, WebP', () => {
 
   it("gives up on a file it can't follow", () => {
     expect(stripMetadata(riff(vp8x(0), [...ascii('VP8L'), 99, 0, 0, 0]))).toBeUndefined();
+  });
+
+  it('gives up on a simple WebP that holds metadata', () => {
+    expect(stripMetadata(riff(image, chunk('EXIF', tiff(1))))).toBeUndefined();
+  });
+
+  it('knows an animated WebP', () => {
+    expect(isAnimated(riff(vp8x(0x02), image))).toBe(true);
+    expect(isAnimated(riff(vp8x(0x10), image))).toBe(false);
+  });
+});
+
+describe('mayBeTurned', () => {
+  it('reads a JPEG orientation from its first bytes', () => {
+    const exif = (o: number) => seg(0xe1, [...ascii('Exif\0\0'), ...tiff(o)]);
+    expect(mayBeTurned(jpeg(exif(6)))).toBe(true);
+    expect(mayBeTurned(jpeg(exif(1)))).toBe(false);
+    expect(mayBeTurned(jpeg())).toBe(false);
+  });
+  it("says yes when it can't tell", () => {
+    expect(mayBeTurned(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x40, 0]))).toBe(true);
+    expect(mayBeTurned(new Uint8Array(ascii('GIF89a')))).toBe(true);
   });
 });

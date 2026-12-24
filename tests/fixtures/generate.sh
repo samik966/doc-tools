@@ -600,3 +600,14 @@ gps = exif.get_ifd(0x8825)
 gps[1] = "N"; gps[2] = (51.0, 30.0, 0.0); gps[3] = "W"; gps[4] = (0.0, 7.0, 0.0)
 im.save("camera.jpg", quality=95, exif=exif)
 PY
+
+# 20. animated.webp: two 64 × 48 frames, lossless, with Exif (Make), for
+#     Compress Images keeping an animation (needs python3-pil with WebP).
+python3 - <<'PY'
+from PIL import Image
+frames = [Image.new("RGB", (64, 48), c) for c in ("#c33", "#36c")]
+exif = Image.Exif()
+exif[0x010F] = "Example Camera Co"
+frames[0].save("animated.webp", save_all=True, append_images=frames[1:], duration=200, loop=0,
+               lossless=True, exif=exif)
+PY

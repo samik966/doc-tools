@@ -4,7 +4,7 @@
  * JPEG's Adobe marker (CMYK) and its orientation, rewritten as the only Exif
  * field. Pure functions, worker-safe.
  */
-import { concat } from './concat';
+import { concat } from '@/platform/concat';
 
 export type ImageKind = 'jpeg' | 'png' | 'webp';
 
@@ -39,26 +39,55 @@ export function stripMetadata(bytes: Uint8Array): Uint8Array | undefined {
 const ICC = [0x49, 0x43, 0x43, 0x5f, 0x50, 0x52, 0x4f, 0x46, 0x49, 0x4c, 0x45, 0x00]; // ICC_PROFILE\0
 const EXIF = [0x45, 0x78, 0x69, 0x66, 0x00, 0x00]; // Exif\0\0
 
+/** A standalone JPEG marker, without a length: TEM and RST0–7. */
+const standalone = (marker: number) => marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7);
+
+/**
+ * The JPEG's segments up to its End of Image without the metadata ones.
+ * Anything after EOI goes too: phones append motion-photo video (with its
+ * own location), secondary images and maker data there.
+ */
 function stripJpeg(jpeg: Uint8Array): Uint8Array | undefined {
   const kept: Uint8Array[] = [jpeg.subarray(0, 2)];
   let orientation = 1;
   let i = 2;
   for (;;) {
-    if (i + 3 >= jpeg.length || jpeg[i] !== 0xff) return undefined;
+    if (i + 1 >= jpeg.length || jpeg[i] !== 0xff) return undefined;
     const marker = jpeg[i + 1] as number;
     if (marker === 0xff) {
       i++; // fill byte
       continue;
     }
-    // Image data: the rest is kept as is.
-    if (marker === 0xda) {
-      if (orientation !== 1) kept.splice(1, 0, exifOrientation(orientation));
-      kept.push(jpeg.subarray(i));
+    if (marker === 0xd9) {
+      kept.push(jpeg.subarray(i, i + 2));
+      // JFIF's APP0 has to come first.
+      if (orientation !== 1)
+        kept.splice(kept[1]?.[1] === 0xe0 ? 2 : 1, 0, exifOrientation(orientation));
       return concat(kept).data;
     }
+    if (standalone(marker)) {
+      kept.push(jpeg.subarray(i, i + 2));
+      i += 2;
+      continue;
+    }
+    if (i + 3 >= jpeg.length) return undefined;
     const length = ((jpeg[i + 2] as number) << 8) | (jpeg[i + 3] as number);
-    const end = i + 2 + length;
+    let end = i + 2 + length;
     if (length < 2 || end > jpeg.length) return undefined;
+    if (marker === 0xda) {
+      // A scan: its header, then image data up to the next marker. In the
+      // data 0xFF is followed by 0x00 (a stuffed byte), a restart marker or
+      // another 0xFF (fill).
+      while (end + 1 < jpeg.length) {
+        const next = jpeg[end + 1] as number;
+        if (jpeg[end] === 0xff && next !== 0x00 && next !== 0xff && !standalone(next)) break;
+        end++;
+      }
+      if (end + 1 >= jpeg.length) return undefined; // no End of Image
+      kept.push(jpeg.subarray(i, end));
+      i = end;
+      continue;
+    }
     const body = jpeg.subarray(i + 4, end);
     const starts = (id: number[]) => id.every((b, k) => body[k] === b);
     if (marker === 0xe1 && starts(EXIF)) orientation = readOrientation(body.subarray(6));
@@ -136,28 +165,38 @@ function stripPng(png: Uint8Array): Uint8Array | undefined {
  */
 function stripWebp(webp: Uint8Array): Uint8Array | undefined {
   const view = new DataView(webp.buffer, webp.byteOffset, webp.byteLength);
+  const riffEnd = 8 + view.getUint32(4, true);
+  if (riffEnd > webp.length) return undefined;
   const kept: Uint8Array[] = [webp.subarray(0, 12)];
   let orientation = 1;
+  let metadata = false;
   let vp8x: Uint8Array | undefined;
   let i = 12;
-  while (i + 8 <= webp.length) {
+  while (i + 8 <= riffEnd) {
     const fourcc = String.fromCharCode(...webp.subarray(i, i + 4));
     const size = view.getUint32(i + 4, true);
     const end = i + 8 + size + (size & 1); // chunks are padded to even
-    if (end > webp.length) return undefined;
-    if (fourcc === 'EXIF') {
+    if (end > riffEnd) return undefined;
+    if (fourcc === 'EXIF' || fourcc === 'XMP ') {
+      metadata = true;
       const data = webp.subarray(i + 8, i + 8 + size);
       // Some writers keep JPEG's "Exif\0\0" before the TIFF data.
-      orientation = readOrientation(EXIF.every((b, k) => data[k] === b) ? data.subarray(6) : data);
-    } else if (fourcc !== 'XMP ') {
-      const chunk = webp.slice(i, end);
-      if (fourcc === 'VP8X') vp8x = chunk;
-      kept.push(chunk);
+      if (fourcc === 'EXIF') {
+        orientation = readOrientation(
+          EXIF.every((b, k) => data[k] === b) ? data.subarray(6) : data,
+        );
+      }
+    } else if (fourcc === 'VP8X') {
+      vp8x = webp.slice(i, end); // its flags change
+      kept.push(vp8x);
+    } else {
+      kept.push(webp.subarray(i, end));
     }
     i = end;
   }
-  if (i !== webp.length) return undefined;
-  if (!vp8x) return webp; // a simple WebP holds no metadata
+  if (i !== riffEnd) return undefined;
+  // A simple WebP holds no metadata; one with metadata but no VP8X is broken.
+  if (!vp8x) return metadata ? undefined : webp.subarray(0, riffEnd);
   // Exif 0x08, XMP 0x04.
   vp8x[8] = ((vp8x[8] as number) & ~0x0c) | (orientation !== 1 ? 0x08 : 0);
   if (orientation !== 1) {
@@ -167,4 +206,66 @@ function stripWebp(webp: Uint8Array): Uint8Array | undefined {
   const out = concat(kept).data;
   new DataView(out.buffer).setUint32(4, out.length - 8, true);
   return out;
+}
+
+/**
+ * Whether a WebP or PNG is animated, from its first bytes: the VP8X
+ * animation flag, or an acTL chunk ahead of the image data.
+ */
+export function isAnimated(head: Uint8Array): boolean {
+  const kind = sniffImage(head);
+  if (kind === 'webp')
+    return (
+      String.fromCharCode(...head.subarray(12, 16)) === 'VP8X' && ((head[20] ?? 0) & 0x02) !== 0
+    );
+  if (kind !== 'png') return false;
+  const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
+  for (let i = 8; i + 8 <= head.length; ) {
+    const type = String.fromCharCode(...head.subarray(i + 4, i + 8));
+    if (type === 'acTL') return true;
+    if (type === 'IDAT') return false;
+    i += 12 + view.getUint32(i);
+  }
+  return false;
+}
+
+/**
+ * Whether an image may be stored turned (an orientation other than 1), from
+ * its first bytes. True when it can't tell: a JPEG whose Exif is past
+ * them, or a format other than JPEG, PNG or WebP.
+ */
+export function mayBeTurned(head: Uint8Array): boolean {
+  switch (sniffImage(head)) {
+    case 'jpeg': {
+      for (let i = 2; i + 4 <= head.length; ) {
+        if (head[i] !== 0xff) return true;
+        const marker = head[i + 1] as number;
+        if (marker === 0xda || marker === 0xd9) return false;
+        const end = i + 2 + (((head[i + 2] as number) << 8) | (head[i + 3] as number));
+        const body = head.subarray(i + 4, end);
+        if (marker === 0xe1 && EXIF.every((b, k) => body[k] === b)) {
+          return end > head.length || readOrientation(body.subarray(6)) !== 1;
+        }
+        i = end;
+      }
+      return true;
+    }
+    case 'png': {
+      const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
+      for (let i = 8; i + 8 <= head.length; ) {
+        const type = String.fromCharCode(...head.subarray(i + 4, i + 8));
+        if (type === 'eXIf') return true;
+        if (type === 'IDAT') return false;
+        i += 12 + view.getUint32(i);
+      }
+      return true;
+    }
+    case 'webp':
+      // Exif, where the orientation would be, flagged in VP8X.
+      return (
+        String.fromCharCode(...head.subarray(12, 16)) === 'VP8X' && ((head[20] ?? 0) & 0x08) !== 0
+      );
+    default:
+      return true;
+  }
 }

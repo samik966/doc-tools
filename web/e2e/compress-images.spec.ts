@@ -79,3 +79,57 @@ test('gives several images as a ZIP, with a result for each', async ({ page }) =
   await list.getByRole('button', { name: /rgba\.webp/ }).click();
   await expect(page.getByRole('img', { name: 'rgba.webp, compressed' })).toBeVisible();
 });
+
+test('cuts what a phone appends after the photo', async ({ page }) => {
+  await page.goto('./#/compress-images');
+  await opened(page, 'Compress Images');
+  await page.getByRole('radio', { name: 'Light' }).check();
+  const photo = await readFile(fixture('photo-exif6.jpg'));
+  const video = Buffer.from('....ftypmp42 a motion photo with its own location');
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'motion.jpg',
+    mimeType: 'image/jpeg',
+    buffer: Buffer.concat([photo, video]),
+  });
+  await page.getByRole('button', { name: 'Compress' }).click();
+  const result = page.getByRole('region', { name: 'Result' });
+  const download = page.waitForEvent('download');
+  await result.getByRole('button', { name: 'Download' }).click();
+  const out = await readFile(await (await download).path());
+  expect(out.includes('ftyp')).toBe(false);
+  expect(out.subarray(-2)).toEqual(Buffer.from([0xff, 0xd9]));
+});
+
+test('keeps an animation, without its hidden data', async ({ page }) => {
+  await page.goto('./#/compress-images');
+  await opened(page, 'Compress Images');
+  await page.locator('input[type=file]').setInputFiles(fixture('animated.webp'));
+  await page.getByRole('button', { name: 'Compress' }).click();
+  const result = page.getByRole('region', { name: 'Result' });
+  const download = page.waitForEvent('download');
+  await result.getByRole('button', { name: 'Download' }).click();
+  const out = await readFile(await (await download).path());
+  expect(out.includes('ANIM')).toBe(true);
+  expect(out.includes('Example Camera Co')).toBe(false);
+});
+
+test('compresses the rest when one image cannot be opened', async ({ page }) => {
+  await page.goto('./#/compress-images');
+  await opened(page, 'Compress Images');
+  // A PNG header with damaged image data: its size reads, it doesn't decode.
+  const png = await readFile(fixture('rgb.png'));
+  const broken = Buffer.concat([png.subarray(0, 33), Buffer.alloc(40, 0x55)]);
+  await page.locator('input[type=file]').setInputFiles([
+    { name: 'camera.jpg', mimeType: 'image/jpeg', buffer: await readFile(fixture('camera.jpg')) },
+    { name: 'broken.png', mimeType: 'image/png', buffer: broken },
+  ]);
+  await page.getByRole('button', { name: 'Compress' }).click();
+  await expect(
+    page.getByText(/broken\.png can't be opened.*The other images are done\./),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('list', { name: 'Compressed images' }).getByRole('button'),
+  ).toHaveCount(1);
+  // One image left: it comes as itself, not in a ZIP.
+  await expect(page.getByRole('region', { name: 'Result' })).toContainText('camera.jpg');
+});
