@@ -197,6 +197,11 @@ describe('stripMetadata, PNG', () => {
     );
   });
 
+  it("can't tell from first bytes that end before acTL or the image data", () => {
+    const iccp = [0, 0, 0x20, 0, ...ascii('iCCP')]; // 8 KB, cut off
+    expect(isAnimated(new Uint8Array([...sig, ...ihdr, ...iccp]))).toBeUndefined();
+  });
+
   it('leaves a PNG with eXIf to be re-encoded', () => {
     const input = new Uint8Array([...sig, ...ihdr, ...chunk('eXIf', [1]), ...idat, ...iend]);
     expect(stripMetadata(input)).toBeUndefined();
@@ -266,6 +271,11 @@ describe('mayBeTurned', () => {
     expect(mayBeTurned(jpeg(exif(6)))).toBe(true);
     expect(mayBeTurned(jpeg(exif(1)))).toBe(false);
     expect(mayBeTurned(jpeg())).toBe(false);
+  });
+  it('reads IFD0 when the rest of a large Exif is cut off', () => {
+    const big = [...ascii('Exif\0\0'), ...tiff(1), ...new Array(9000).fill(0)];
+    const head = jpeg(seg(0xe1, big)).subarray(0, 4096);
+    expect(mayBeTurned(head)).toBe(false);
   });
   it("says yes when it can't tell", () => {
     expect(mayBeTurned(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x40, 0]))).toBe(true);

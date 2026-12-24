@@ -54,10 +54,7 @@ function bitmapCanvas(bitmap: ImageBitmap): OffscreenCanvas {
   throw new EngineError('too_large', 'The image is too large for this browser.');
 }
 
-/**
- * Holds one decoded copy at a time: PNG and WebP hand the bitmap to the canvas
- * without a copy; JPEG draws it over white (no alpha) and closes it before encoding.
- */
+/** Holds one decoded copy at a time, or two for JPEG or a turned image (see toCanvas). */
 async function convertOne(file: File, format: ImageFormat, quality?: number): Promise<Blob> {
   const head = new Uint8Array(await file.slice(0, HEAD).arrayBuffer());
   const canvas = toCanvas(await decode(file), format, mayBeTurned(head));
@@ -109,7 +106,10 @@ export interface CompressedImage {
   after: number;
   width: number;
   height: number;
-  /** Re-encoding wasn't smaller: the original, with its metadata removed. */
+  /**
+   * The original, with its metadata removed: re-encoding wasn't smaller, it
+   * is animated, or the browser can't encode its format.
+   */
   kept: boolean;
 }
 
@@ -163,7 +163,11 @@ async function compressOne(file: File, options: CompressOptions): Promise<Compre
   const source = sniffImage(head);
   const format = options.format === 'same' ? (source ?? 'jpeg') : options.format;
   const same = format === source;
-  if (same && isAnimated(head)) {
+  // A PNG's acTL can follow a large colour profile or text: then the whole
+  // file says.
+  const animated =
+    isAnimated(head) ?? (same && isAnimated(new Uint8Array(await file.arrayBuffer())));
+  if (same && animated) {
     // Decoding would keep only the first frame.
     const size = sizeFromHeader(new DataView(head.buffer));
     const kept = size && (await stripped(file, format, { width: size[0], height: size[1] }));
@@ -239,10 +243,11 @@ const api = {
       } catch (error) {
         // One image the browser can't open doesn't cost the others.
         firstError ??= error;
+        const message = error instanceof EngineError ? error.message : "It couldn't be compressed.";
         failed.push({
           name: file.name,
-          message:
-            error instanceof EngineError ? error.message : `${file.name} couldn't be compressed.`,
+          // Every message names its image, for a batch.
+          message: message.includes(file.name) ? message : `${file.name}: ${message}`,
         });
       }
       progress?.(index + 1, files.length);

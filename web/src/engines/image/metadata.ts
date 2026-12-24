@@ -105,6 +105,11 @@ function stripJpeg(jpeg: Uint8Array): Uint8Array | undefined {
 
 /** Exif's orientation (1–8) from its TIFF data, or 1. */
 export function readOrientation(tiff: Uint8Array): number {
+  return orientationIn(tiff) ?? 1;
+}
+
+/** Exif's orientation, 1 when it has none, or undefined when its IFD0 is cut off. */
+function orientationIn(tiff: Uint8Array): number | undefined {
   const little = tiff[0] === 0x49 && tiff[1] === 0x49;
   if (!little && !(tiff[0] === 0x4d && tiff[1] === 0x4d)) return 1;
   const u16 = (o: number) =>
@@ -113,10 +118,11 @@ export function readOrientation(tiff: Uint8Array): number {
       : ((tiff[o] ?? 0) << 8) | (tiff[o + 1] ?? 0);
   const u32 = (o: number) => (little ? u16(o) + u16(o + 2) * 65536 : u16(o) * 65536 + u16(o + 2));
   const ifd = u32(4);
+  if (ifd + 2 > tiff.length) return undefined;
   const count = u16(ifd);
   for (let n = 0; n < count; n++) {
     const entry = ifd + 2 + n * 12;
-    if (entry + 12 > tiff.length) return 1;
+    if (entry + 12 > tiff.length) return undefined;
     if (u16(entry) === 0x0112) {
       const value = u16(entry + 8);
       return value >= 1 && value <= 8 ? value : 1;
@@ -210,9 +216,10 @@ function stripWebp(webp: Uint8Array): Uint8Array | undefined {
 
 /**
  * Whether a WebP or PNG is animated, from its first bytes: the VP8X
- * animation flag, or an acTL chunk ahead of the image data.
+ * animation flag, or an acTL chunk ahead of the image data. Undefined when
+ * a PNG's chunks before its image data run past them.
  */
-export function isAnimated(head: Uint8Array): boolean {
+export function isAnimated(head: Uint8Array): boolean | undefined {
   const kind = sniffImage(head);
   if (kind === 'webp')
     return (
@@ -226,7 +233,7 @@ export function isAnimated(head: Uint8Array): boolean {
     if (type === 'IDAT') return false;
     i += 12 + view.getUint32(i);
   }
-  return false;
+  return undefined;
 }
 
 /**
@@ -243,8 +250,10 @@ export function mayBeTurned(head: Uint8Array): boolean {
         if (marker === 0xda || marker === 0xd9) return false;
         const end = i + 2 + (((head[i + 2] as number) << 8) | (head[i + 3] as number));
         const body = head.subarray(i + 4, end);
+        // Phones' Exif runs past the first bytes (it holds a thumbnail),
+        // but IFD0, with the orientation, comes first.
         if (marker === 0xe1 && EXIF.every((b, k) => body[k] === b)) {
-          return end > head.length || readOrientation(body.subarray(6)) !== 1;
+          return orientationIn(body.subarray(6)) !== 1;
         }
         i = end;
       }
