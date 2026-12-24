@@ -42,9 +42,13 @@ for (const colorScheme of ['light', 'dark'] as const) {
     });
 
     test('keeps the size limit and a disabled button readable', async ({ page }) => {
+      // A phone's memory, so its limit shows whatever machine runs the test.
+      await page.addInitScript(() =>
+        Object.defineProperty(navigator, 'deviceMemory', { value: 4 }),
+      );
       await page.goto('./#/unlock-pdf');
       await opened(page, 'Unlock PDF');
-      expect(await contrast(page.getByText('Up to 250 MB'))).toBeGreaterThanOrEqual(4.5);
+      expect(await contrast(page.getByText('Up to 100 MB'))).toBeGreaterThanOrEqual(4.5);
       const unlock = page.getByRole('button', { name: 'Unlock' });
       await expect(unlock).toBeDisabled();
       expect(await contrast(unlock)).toBeGreaterThanOrEqual(4.5);
