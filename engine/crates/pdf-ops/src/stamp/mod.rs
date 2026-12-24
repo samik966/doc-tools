@@ -200,15 +200,18 @@ pub fn page_numbers(file: &Files, options: &PageNumbers<'_>) -> Result<Vec<u8>, 
         }
         let number = |i: usize| u64::from(o.start) + (i - o.first_page) as u64;
         let text = expand(o.template, number(index), number(count - 1));
-        // Shrunk to fit between the margins: custom formats can be long.
-        let unit = face.width(&text);
+        // Shrunk to fit between the margins (custom formats can be long),
+        // measured on the widest number so pages of one width match: digits
+        // share one width in both fonts.
+        let last = number(count - 1);
+        let widest = face.width(&expand(o.template, last, last));
         let room = w - 2.0 * o.margin;
-        let size = if unit * o.size > room && unit > 0.0 {
-            (room / unit).max(MIN_FIT_SIZE)
+        let size = if widest * o.size > room && widest > 0.0 {
+            (room / widest).max(MIN_FIT_SIZE)
         } else {
             o.size
         };
-        let width = unit * size;
+        let width = face.width(&text) * size;
         let x = match o.position {
             Position::TopLeft | Position::BottomLeft => o.margin,
             Position::TopCenter | Position::BottomCenter => (w - width) / 2.0,
@@ -591,6 +594,25 @@ mod tests {
                 "{m:?}"
             );
         }
+        // One size on every page: numbered 9 and 10, at a size where "… 9"
+        // fits and "… 10" doesn't, both pages shrink alike.
+        let wide = "W".repeat(30);
+        let unit = |n: &str| Font::Helvetica.width(&encode(&format!("{wide} {n}")).unwrap());
+        let room = w - 2.0 * NUMBERS.margin;
+        let size = room / ((unit("9") + unit("10")) / 2.0);
+        let options = PageNumbers {
+            template: &format!("{wide} {{n}}"),
+            start: 9,
+            size,
+            ..NUMBERS
+        };
+        let sizes: Vec<f32> = overlays(&page_numbers(&f, &options).unwrap())
+            .iter()
+            .map(|s| text_placement(s).0)
+            .collect();
+        assert_eq!(sizes.len(), 2);
+        assert_eq!(sizes[0], sizes[1]);
+        assert!(sizes[0] < size);
         // Short text keeps its size.
         let (size, _) = text_placement(&overlays(&page_numbers(&f, &NUMBERS).unwrap())[0]);
         assert_eq!(size, NUMBERS.size);
