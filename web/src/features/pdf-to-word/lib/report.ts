@@ -20,9 +20,19 @@ export function describeDifferences(report: ConvertReport): string[] {
       `${count(report.turned, 'character is', 'characters are')} set at an angle and left out.`,
     );
   }
-  if (report.pictures) {
+  if (report.skewed) {
     notes.push(
-      `${count(report.pictures, 'picture is', 'pictures are')} turned, too large, or in a format this tool can't read, and left out.`,
+      `${count(report.skewed, 'picture is', 'pictures are')} set at an angle and left out.`,
+    );
+  }
+  if (report.unreadable) {
+    notes.push(
+      `${count(report.unreadable, 'picture is', 'pictures are')} in a form this tool can't read, and left out.`,
+    );
+  }
+  if (report.overBudget) {
+    notes.push(
+      `${count(report.overBudget, 'picture is', 'pictures are')} left out to stay within the memory one conversion may use. Splitting the PDF and converting the parts keeps more of them.`,
     );
   }
   if (report.unknown) {

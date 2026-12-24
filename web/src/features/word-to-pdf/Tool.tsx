@@ -11,6 +11,7 @@ import { compress } from '@/engines/pdf/client';
 import { useJob } from '@/hooks/useJob';
 import { useSingleFile } from '@/hooks/useSingleFile';
 import { DOCX_ACCEPT, isDocx, stripExtension } from '@/platform/files';
+import { checkDocx } from './lib/check';
 import { describeDifferences, describePages } from './lib/report';
 
 interface Result {
@@ -27,7 +28,7 @@ async function toPdf(file: File): Promise<Result> {
 
 export default function WordToPdf() {
   const job = useJob<Result>();
-  const input = useSingleFile({ accept: isDocx, onChange: job.reset });
+  const input = useSingleFile({ accept: isDocx, inspect: checkDocx, onChange: job.reset });
   const { file } = input;
 
   const run = () => {
@@ -45,6 +46,9 @@ export default function WordToPdf() {
             be selected and searched. Fonts are embedded.
           </p>
           <ActionBar>
+            {input.info.status === 'error' && (
+              <ErrorNotice error={input.info.error} file={input.file} onRetry={input.recheck} />
+            )}
             {state.status === 'running' && <Status tone="working">Converting…</Status>}
             {state.status === 'error' && (
               <ErrorNotice error={state.error} file={input.file} onRetry={run} />
@@ -67,7 +71,7 @@ export default function WordToPdf() {
             ) : (
               <Button
                 variant="primary"
-                disabled={!file || state.status === 'running'}
+                disabled={input.info.status !== 'done' || state.status === 'running'}
                 onClick={run}
               >
                 Convert to PDF

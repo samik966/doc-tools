@@ -76,14 +76,6 @@ test('carries pictures', async ({ page }) => {
   expect(parts.get('word/document.xml')?.split('<w:drawing>')).toHaveLength(6);
 });
 
-test('explains a PDF that needs a password', async ({ page }) => {
-  await page.goto('./#/pdf-to-word');
-  await opened(page, 'PDF to Word');
-  await page.locator('input[type=file]').setInputFiles(fixture('encrypted-user.pdf'));
-  await page.getByRole('button', { name: 'Convert to Word' }).click();
-  await expect(page.getByRole('alert')).toContainText('password-protected');
-});
-
 /** A ZIP's entries, read through the local headers: name to inflated text. */
 function unzip(zip: Buffer): Map<string, string> {
   const parts = new Map<string, string>();

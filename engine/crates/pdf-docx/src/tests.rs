@@ -204,7 +204,10 @@ fn carries_pictures() {
     let doc = part(&c, "word/document.xml");
     // One picture is shown twice; the one behind the text is left out.
     assert_eq!(doc.matches("<w:drawing>").count(), 5);
-    assert_eq!(c.report.pictures, 0);
+    assert_eq!(
+        (c.report.skewed, c.report.unreadable, c.report.over_budget),
+        (0, 0, 0)
+    );
     // The soft mask became the PNG's alpha.
     let png = c
         .parts
@@ -253,7 +256,13 @@ fn reads_every_fixture() {
     assert_eq!(
         convert(b"not a pdf".to_vec()).err(),
         Some(Error::InvalidPdf)
+    ); // The quick check gives the same answers.
+    assert_eq!(
+        check(fixture("encrypted-user.pdf")),
+        Err(Error::PasswordRequired)
     );
+    assert_eq!(check(b"not a pdf".to_vec()), Err(Error::InvalidPdf));
+    assert_eq!(check(fixture("text-2p.pdf")), Ok(()));
 }
 
 /// A PDF of objects `bodies` (numbered from 1, the catalog first), with a
@@ -372,7 +381,10 @@ fn crops_flips_and_masks_pictures() {
         ),
     ];
     let c = convert(pdf(&bodies)).unwrap();
-    assert_eq!(c.report.pictures, 0);
+    assert_eq!(
+        (c.report.skewed, c.report.unreadable, c.report.over_budget),
+        (0, 0, 0)
+    );
     let doc = part(&c, "word/document.xml");
     assert!(doc.contains(r#"<a:srcRect l="50000"/>"#), "{doc}");
     assert!(doc.contains(r#"<a:xfrm flipH="1">"#), "{doc}");

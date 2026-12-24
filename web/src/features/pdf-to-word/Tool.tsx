@@ -6,17 +6,18 @@ import { FilePicker } from '@/components/FilePicker';
 import { ResultCard } from '@/components/ResultCard';
 import { Status } from '@/components/Status';
 import { ToolLayout } from '@/components/ToolLayout';
-import { type ConvertResult, convert } from '@/engines/pdf-docx/client';
+import { type ConvertResult, check, convert } from '@/engines/pdf-docx/client';
 import { useJob } from '@/hooks/useJob';
 import { useSingleFile } from '@/hooks/useSingleFile';
-import { isPdf, stripExtension } from '@/platform/files';
+import { isPdf, readWith, stripExtension } from '@/platform/files';
 import { describeDifferences, describePages } from './lib/report';
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 export default function PdfToWord() {
   const job = useJob<ConvertResult>();
-  const input = useSingleFile({ accept: isPdf, onChange: job.reset });
+  // Opening the PDF finds a damaged or protected file before converting.
+  const input = useSingleFile({ accept: isPdf, inspect: readWith(check), onChange: job.reset });
   const { file } = input;
 
   const run = () => {
@@ -34,6 +35,9 @@ export default function PdfToWord() {
             fonts, sizes, colours and page setup. Columns are read one after the other.
           </p>
           <ActionBar>
+            {input.info.status === 'error' && (
+              <ErrorNotice error={input.info.error} file={input.file} onRetry={input.recheck} />
+            )}
             {state.status === 'running' && <Status tone="working">Converting…</Status>}
             {state.status === 'error' && (
               <ErrorNotice error={state.error} file={input.file} onRetry={run} />
@@ -56,7 +60,7 @@ export default function PdfToWord() {
             ) : (
               <Button
                 variant="primary"
-                disabled={!file || state.status === 'running'}
+                disabled={input.info.status !== 'done' || state.status === 'running'}
                 onClick={run}
               >
                 Convert to Word

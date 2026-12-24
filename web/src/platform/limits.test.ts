@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fitting, inputLimit, limitText, tooLarge } from './limits';
+import { fitting, inputLimit, limitText, tooLarge, tooManyPixels } from './limits';
 
 const MB = 1024 * 1024;
 const file = (name: string, size: number) => ({ name, size }) as File;
@@ -38,6 +38,15 @@ describe('fitting', () => {
     const result = fitting([], [small, big('a.png'), big('b.png'), big('c.png')], 'each');
     expect(result.fit).toEqual([small]);
     expect(result.problem).toMatch(/^a\.png is .* 2 more are too large too\.$/);
+  });
+});
+
+describe('tooManyPixels', () => {
+  it('names a picture past the limit, in megapixels', () => {
+    expect(tooManyPixels([10_000, 10_000], 150_000_000)).toBeUndefined();
+    expect(tooManyPixels([20_000, 10_000], 150_000_000)).toBe(
+      'This picture is 20000 × 10000 pixels (200 megapixels). Pictures up to 150 megapixels work on this device.',
+    );
   });
 });
 

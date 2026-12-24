@@ -121,6 +121,14 @@ export function compress(
 }
 
 /**
+ * Whether Images to PDF puts this image in as it is, without decoding it
+ * (most JPEGs and PNGs). The buffer is transferred.
+ */
+export function canEmbedImage(file: ArrayBuffer): Promise<boolean> {
+  return client.call('canEmbedImage', [file], [file]);
+}
+
+/**
  * How a file is protected: `restricted` opens without a password but limits
  * printing, copying or editing. The buffer is transferred.
  */

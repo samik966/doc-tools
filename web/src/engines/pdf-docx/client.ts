@@ -17,6 +17,11 @@ const client = createWorkerClient<PdfDocxWorkerApi>(
   { idleMs: 60_000 },
 );
 
+/** Whether a PDF opens for conversion: throws as `convert` would for a damaged or protected file. The buffer is transferred. */
+export function check(file: ArrayBuffer): Promise<void> {
+  return client.call('check', [file], [file]);
+}
+
 /** Convert a PDF to a Word document (.docx). The buffer is transferred. */
 export function convert(file: ArrayBuffer): Promise<ConvertResult> {
   return client.call('convert', [file], [file]);

@@ -67,6 +67,12 @@ export function isDocx(file: File): boolean {
   return file.type === DOCX_MIME || file.name.toLowerCase().endsWith('.docx');
 }
 
+/** A check on a whole file's bytes, as a check on the file. */
+export const readWith =
+  <T>(check: (data: ArrayBuffer) => Promise<T>) =>
+  async (file: File): Promise<T> =>
+    check(await file.arrayBuffer());
+
 /** A picked file with a stable id, for list keys and reordering. */
 export interface FileItem {
   id: string;

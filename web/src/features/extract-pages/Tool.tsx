@@ -12,7 +12,7 @@ import { ToolLayout } from '@/components/ToolLayout';
 import { pageCount, split } from '@/engines/pdf/client';
 import { useJob } from '@/hooks/useJob';
 import { useSingleFile } from '@/hooks/useSingleFile';
-import { isPdf, stripExtension } from '@/platform/files';
+import { isPdf, readWith, stripExtension } from '@/platform/files';
 import { type Mode, planPages } from './lib/plan';
 
 const MODES = [
@@ -33,7 +33,7 @@ export default function ExtractPages() {
       set(value);
       job.reset();
     };
-  const input = useSingleFile({ accept: isPdf, inspect: pageCount, onChange: job.reset });
+  const input = useSingleFile({ accept: isPdf, inspect: readWith(pageCount), onChange: job.reset });
   const { file } = input;
   const base = file ? stripExtension(file.name) : 'document';
   const count = input.info.status === 'done' ? input.info.result : undefined;

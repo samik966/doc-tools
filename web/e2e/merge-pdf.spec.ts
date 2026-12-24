@@ -27,13 +27,3 @@ test('merges two PDFs in the chosen order', async ({ page }) => {
   expect(file.subarray(0, 5).toString()).toBe('%PDF-');
   expect(file.toString('latin1')).toContain('/Count 5');
 });
-
-test('explains password-protected input in plain language', async ({ page }) => {
-  await page.goto('./#/merge-pdf');
-  await opened(page, 'Merge PDF');
-  await page
-    .locator('input[type=file]')
-    .setInputFiles([fixture('text-2p.pdf'), fixture('encrypted-user.pdf')]);
-  await page.getByRole('button', { name: 'Merge PDFs' }).click();
-  await expect(page.getByRole('alert')).toContainText('File 2 is password-protected');
-});

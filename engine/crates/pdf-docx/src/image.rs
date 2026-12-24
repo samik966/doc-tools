@@ -5,7 +5,7 @@
 //! package is deflated as a whole, so the samples are compressed once.
 
 use hayro_syntax::object::{Array, Dict, Name, Object, ObjectIdentifier, Stream};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// A picture's file.
 #[derive(Debug, Clone, PartialEq)]
@@ -48,11 +48,18 @@ pub struct Images<'a> {
     tried: Vec<bool>,
     /// Masks read, by object and whether a stencil: shared by pictures.
     masks: HashMap<(ObjectIdentifier, bool), Option<MaskValues>>,
+    /// Masks left out for the budget: each picture using one is too.
+    masks_over_budget: HashSet<(ObjectIdentifier, bool)>,
     /// Bytes of pictures and masks kept, and of data decoded.
     spent: usize,
     decoded: usize,
-    /// Pictures left out: in a form Word can't show, or past the budget.
+    /// Pictures left out in a form Word can't show or this reader doesn't read.
     pub left_out: usize,
+    /// Pictures left out because the pictures kept, or the data decoded,
+    /// reached their budget.
+    pub over_budget: usize,
+    /// The picture being read hit a budget.
+    hit_budget: bool,
 }
 
 impl<'a> Images<'a> {
@@ -72,9 +79,11 @@ impl<'a> Images<'a> {
             if let Some(t) = self.tried.get_mut(at) {
                 *t = true;
             }
+            self.hit_budget = false;
             let media = self.streams.get(at).cloned().and_then(|s| self.picture(&s));
             match &media {
                 Some(m) => self.spent += m.data.len(),
+                None if self.hit_budget => self.over_budget += 1,
                 None => self.left_out += 1,
             }
             if let Some(slot) = self.list.get_mut(at) {
@@ -89,17 +98,29 @@ impl<'a> Images<'a> {
         MAX_MEDIA.saturating_sub(self.spent)
     }
 
+    /// Whether `bytes` fit in the room left; notes it when they don't.
+    fn fits(&mut self, bytes: usize) -> bool {
+        let fits = bytes <= self.room();
+        self.hit_budget |= !fits;
+        fits
+    }
+
     /// The stream's data, decoded, while the decoding budget lasts.
     /// Encoded data far larger than the `expected` samples is refused
     /// before decoding: no filter grows data much, so it would inflate
     /// into far more than the picture needs.
     fn decode(&mut self, stream: &Stream, expected: usize) -> Option<Vec<u8>> {
         let raw = stream.raw_data().len();
-        if self.decoded >= MAX_DECODED || raw > expected.saturating_mul(4).saturating_add(4096) {
+        if raw > expected.saturating_mul(4).saturating_add(4096) {
+            return None;
+        }
+        if self.decoded >= MAX_DECODED {
+            self.hit_budget = true;
             return None;
         }
         let data = stream.decoded_data().ok()?.into_owned();
         self.decoded += data.len();
+        self.hit_budget |= self.decoded > MAX_DECODED;
         (self.decoded <= MAX_DECODED).then_some(data)
     }
 }
@@ -230,7 +251,7 @@ impl Images<'_> {
                 return None;
             }
             let data = stream.raw_data().into_owned();
-            if data.len() > self.room() || data.get(..2) != Some(&[0xFF, 0xD8]) {
+            if data.get(..2) != Some(&[0xFF, 0xD8]) || !self.fits(data.len()) {
                 return None;
             }
             return Some(Media {
@@ -273,8 +294,8 @@ impl Images<'_> {
         let n = space.components();
         let packed = (w * n * bits as usize).div_ceil(8);
         // The samples and the PNG both fit.
-        let room = self.room();
-        if (row + 1).checked_mul(h)? > room || packed.checked_mul(h)? > room {
+        // Past usize (wasm32) is past any budget.
+        if !self.fits((row + 1).saturating_mul(h).max(packed.saturating_mul(h))) {
             return None;
         }
         let mut data = self.decode(stream, packed * h)?;
@@ -322,11 +343,19 @@ impl Images<'_> {
     fn mask(&mut self, mask: &Stream, stencil: bool, w: usize, h: usize) -> Option<Vec<u8>> {
         let key = (mask.obj_id(), stencil);
         if !self.masks.contains_key(&key) {
+            let over = self.hit_budget;
+            self.hit_budget = false;
             let values = self.mask_values(mask, stencil);
             if let Some((_, _, v)) = &values {
                 self.spent += v.len();
             }
+            if self.hit_budget {
+                self.masks_over_budget.insert(key);
+            }
+            self.hit_budget |= over;
             self.masks.insert(key, values);
+        } else if self.masks_over_budget.contains(&key) {
+            self.hit_budget = true;
         }
         let (mw, mh, values) = self.masks.get(&key)?.as_ref()?;
         let mut out = Vec::with_capacity(w * h);
@@ -351,7 +380,7 @@ impl Images<'_> {
         } else {
             dict.get::<f32>(b"BitsPerComponent").unwrap_or(8.0) as u32
         };
-        if !matches!(bits, 1 | 2 | 4 | 8 | 16) || mw.checked_mul(mh)? > self.room() {
+        if !matches!(bits, 1 | 2 | 4 | 8 | 16) || !self.fits(mw.checked_mul(mh)?) {
             return None;
         }
         let row = (mw * bits as usize).div_ceil(8);
@@ -617,6 +646,18 @@ mod tests {
         clippy::indexing_slicing
     )]
     use super::*;
+
+    #[test]
+    fn notes_a_picture_past_the_budget() {
+        let mut images = Images {
+            spent: MAX_MEDIA - 10,
+            ..Images::default()
+        };
+        assert!(images.fits(10));
+        assert!(!images.hit_budget);
+        assert!(!images.fits(11));
+        assert!(images.hit_budget);
+    }
 
     #[test]
     fn checksums_match_known_values() {

@@ -332,6 +332,11 @@ const api = {
     );
   },
 
+  async canEmbedImage(file: ArrayBuffer): Promise<boolean> {
+    await load();
+    return wasm.can_embed_image(new Uint8Array(file));
+  },
+
   async encryption(file: ArrayBuffer): Promise<Encryption> {
     await load();
     return ENCRYPTION[wasm.encryption(new Uint8Array(file))] ?? 'unsupported';

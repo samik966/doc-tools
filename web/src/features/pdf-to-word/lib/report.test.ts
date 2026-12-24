@@ -7,7 +7,9 @@ const report = (over: Partial<ConvertReport> = {}): ConvertReport => ({
   scanned: 0,
   unknown: 0,
   turned: 0,
-  pictures: 0,
+  skewed: 0,
+  unreadable: 0,
+  overBudget: 0,
   ...over,
 });
 
@@ -23,14 +25,18 @@ describe('describeDifferences', () => {
     expect(describeDifferences(report())).toEqual([]);
   });
   it('names what is left out', () => {
-    expect(describeDifferences(report({ scanned: 1, turned: 3, unknown: 1, pictures: 2 }))).toEqual(
-      [
-        '1 page is scanned and kept as a picture, with no text to edit.',
-        '3 characters are set at an angle and left out.',
-        "2 pictures are turned, too large, or in a format this tool can't read, and left out.",
-        "1 character couldn't be read: the PDF's fonts don't say what they are.",
-      ],
-    );
+    expect(
+      describeDifferences(
+        report({ scanned: 1, turned: 3, unknown: 1, skewed: 1, unreadable: 2, overBudget: 4 }),
+      ),
+    ).toEqual([
+      '1 page is scanned and kept as a picture, with no text to edit.',
+      '3 characters are set at an angle and left out.',
+      '1 picture is set at an angle and left out.',
+      "2 pictures are in a form this tool can't read, and left out.",
+      '4 pictures are left out to stay within the memory one conversion may use. Splitting the PDF and converting the parts keeps more of them.',
+      "1 character couldn't be read: the PDF's fonts don't say what they are.",
+    ]);
   });
   it('explains a PDF that is all scans', () => {
     expect(describeDifferences(report({ scanned: 2 }))).toEqual([
