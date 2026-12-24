@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { describePictures, describeSaving } from './saving';
 
-const result = (smaller: boolean, pictures?: { found: number; replaced: number }) => ({
+const result = (
+  smaller: boolean,
+  counts?: { found: number; replaced: number; complete?: boolean },
+) => ({
   data: new Uint8Array(),
   before: 1000,
   smaller,
-  ...(pictures && { pictures }),
+  ...(counts && { pictures: { complete: true, ...counts } }),
 });
 
 describe('describeSaving', () => {
@@ -40,6 +43,15 @@ describe('describePictures', () => {
       'Its 2 pictures are already this size or smaller at this quality, so they were kept as they are.',
     );
     expect(describePictures(result(false))).toMatch(/pictures were kept as they are/);
+    expect(describePictures(result(false, { found: 3, replaced: 3 }))).toBe(
+      '3 of 3 pictures got smaller, but not the file as a whole, so this is the original.',
+    );
+  });
+
+  it("doesn't call pages it couldn't measure picture-free", () => {
+    expect(describePictures(result(false, { found: 0, replaced: 0, complete: false }))).toBe(
+      'Its pages are too complex to measure the size its pictures are shown at, so they were kept as they are.',
+    );
   });
 
   it('says nothing more for a smaller file with pictures kept on purpose', () => {

@@ -28,6 +28,11 @@ export interface PictureOptions {
   ppi: number;
   /** JPEG quality, 0–1. */
   quality: number;
+  /**
+   * Re-encode only pictures stored larger than `ppi` asks for, leaving one
+   * at its shown size as it is, however much a JPEG would save.
+   */
+  shrinkOnly?: boolean;
 }
 
 /** JPEG pictures encoded at once, and the pixels they may hold together. */
@@ -93,11 +98,12 @@ export interface CompressResult {
   /** `false` when the rewrite wasn't smaller: `data` is then the input. */
   smaller: boolean;
   /**
-   * With picture options: the pictures the engine can re-encode, and how
-   * many it replaced, being enough smaller. Others (CMYK, masks, …) are
-   * never counted.
+   * With picture options: the pictures looked at (read, and re-encoded or
+   * left at their shown size), and how many were replaced, being enough
+   * smaller. Others (CMYK, masks, …) are never counted. `complete` is false
+   * when the pages were too complex to measure, and then none is looked at.
    */
-  pictures?: { found: number; replaced: number };
+  pictures?: { found: number; replaced: number; complete: boolean };
 }
 
 /** Deflate jobs in flight at once: enough to overlap, few enough to cap memory. */
@@ -134,8 +140,10 @@ async function withPictures(
   input: Uint8Array,
   options: PictureOptions,
   progress?: Progress,
-): Promise<{ prepared: Uint8Array; found: number; replaced: number }> {
+): Promise<{ prepared: Uint8Array; found: number; replaced: number; complete: boolean }> {
   const found = new wasm.Pictures(input, options.ppi);
+  const complete = found.complete();
+  let looked = 0;
   const results: (Uint8Array | undefined)[] = [];
   const running = new Map<number, Promise<void>>();
   let pixels = 0;
@@ -151,6 +159,11 @@ async function withPictures(
       const kind = SOURCES[source];
       // A source this build doesn't know stays as it is.
       if (!kind) {
+        progress?.(++done, count);
+        continue;
+      }
+      if (options.shrinkOnly && targetWidth >= width && targetHeight >= height) {
+        looked++;
         progress?.(++done, count);
         continue;
       }
@@ -178,6 +191,7 @@ async function withPictures(
               targetHeight,
               options.quality,
             ));
+          if (jpeg) looked++;
           if (jpeg && jpeg.byteLength <= stored * (1 - MIN_SAVING)) results[i] = jpeg;
         } catch {
           // A picture that can't be encoded stays as it is.
@@ -214,7 +228,7 @@ async function withPictures(
   jpegs.length = 0;
   // Consumes `found`.
   const prepared = found.prepare(Uint32Array.from(chosen), Uint32Array.from(sizes), data, lengths);
-  return { prepared, found: count, replaced: chosen.length };
+  return { prepared, found: looked, replaced: chosen.length, complete };
 }
 
 const api = {
@@ -311,7 +325,10 @@ const api = {
       before: input.byteLength,
       smaller,
     };
-    if (recoded) result.pictures = { found: recoded.found, replaced: recoded.replaced };
+    if (recoded) {
+      const { found, replaced, complete } = recoded;
+      result.pictures = { found, replaced, complete };
+    }
     return result;
   },
 

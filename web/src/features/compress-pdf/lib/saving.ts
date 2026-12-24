@@ -16,6 +16,9 @@ export function describePictures({ smaller, pictures: p }: CompressResult): stri
       ? undefined
       : 'Its structure is already packed tightly, and pictures were kept as they are.';
   }
+  if (!p.complete) {
+    return `Its pages are too complex to measure the size its pictures are shown at, so they were kept as they are${smaller ? '; its structure was packed more tightly' : ''}.`;
+  }
   if (p.found === 0) {
     return smaller
       ? 'It has no pictures this tool can shrink; its structure was packed more tightly.'
@@ -23,6 +26,9 @@ export function describePictures({ smaller, pictures: p }: CompressResult): stri
   }
   if (p.replaced === 0) {
     return `Its ${pictures(p.found)} are already this size or smaller at this quality, so they were kept as they are.`;
+  }
+  if (!smaller) {
+    return `${p.replaced} of ${pictures(p.found)} got smaller, but not the file as a whole, so this is the original.`;
   }
   return p.replaced === p.found
     ? `${p.found === 1 ? 'Its picture was' : `All ${pictures(p.found)} were`} made smaller.`

@@ -31,14 +31,13 @@ const LEVEL_OPTIONS = [
 
 /** Resolution kept and JPEG quality for each level (ADR 0014). */
 const LEVELS: Record<Level, PictureOptions> = {
-  light: { ppi: 220, quality: 0.85 },
+  light: { ppi: 220, quality: 0.85, shrinkOnly: true },
   recommended: { ppi: 150, quality: 0.8 },
   strong: { ppi: 96, quality: 0.6 },
 };
 
 const EXPLAINED: Record<Level, string> = {
-  light:
-    'Pictures stay sharp in print: only those stored far larger than they are shown get smaller.',
+  light: 'Pictures stay sharp in print: only those stored larger than they are shown get smaller.',
   recommended:
     'Pictures are scaled to the size they are shown at: sharp on screen and printed at home.',
   strong: 'The smallest file, for email and upload limits. Pictures may look soft when zoomed in.',
@@ -61,7 +60,7 @@ export default function CompressPdf() {
   const { state } = job;
   const done = state.status === 'done' ? state : undefined;
   const result = done?.result;
-  // Strong can only help where pictures were looked at and some can shrink.
+  // Strong can only help where pictures were looked at.
   const strongMayHelp =
     result && level !== 'strong' && !keepPictures && (result.pictures?.found ?? 0) > 0;
   return (
