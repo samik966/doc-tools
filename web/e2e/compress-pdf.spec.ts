@@ -130,6 +130,8 @@ test('turns pictures black and white', async ({ page }) => {
   await page.getByText('More options').click();
   await page.getByRole('checkbox', { name: 'Pictures in black and white' }).check();
   await page.getByRole('button', { name: 'Compress PDF' }).click();
+  // Two colour pictures; the third is gray already.
+  await expect(page.getByText('2 of 3 pictures turned black and white')).toBeVisible();
   const result = page.getByRole('region', { name: 'Result' });
   const download = page.waitForEvent('download');
   await result.getByRole('button', { name: 'Download' }).click();
