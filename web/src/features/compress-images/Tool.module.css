@@ -39,6 +39,11 @@
 }
 .result[aria-pressed="true"] {
   background: var(--pen-soft);
+  /* A bar in the pen colour: 3:1 against the paper in both themes. */
+  box-shadow: inset 4px 0 0 var(--pen);
+}
+.result[aria-pressed="true"] .name {
+  color: var(--pen);
 }
 .name {
   font-weight: 700;

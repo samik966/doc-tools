@@ -42,8 +42,9 @@
   left: var(--split);
   width: 2px;
   margin-left: -1px;
-  background: var(--paper);
-  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.25);
+  /* White with a dark ring in both themes: visible over light and dark photos. */
+  background: #fff;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6);
   pointer-events: none;
 }
 .handle {
@@ -57,9 +58,11 @@
   height: 32px;
   translate: -50% -50%;
   border-radius: 999px;
-  background: var(--paper);
-  color: var(--ink);
-  box-shadow: var(--shadow-paper);
+  background: #fff;
+  color: #1a1c1f;
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 0.6),
+    0 2px 6px rgb(0 0 0 / 0.35);
 }
 .handle svg {
   width: 14px;
