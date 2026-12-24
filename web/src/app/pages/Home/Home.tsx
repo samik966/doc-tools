@@ -7,11 +7,11 @@ import { useWindowDrop } from '@/hooks/useWindowDrop';
 import { DOCX_ACCEPT } from '@/platform/files';
 import { takeHandoff } from '@/platform/handoff';
 import { COMPUTER_LIMIT, limitText, SMALL_DEVICE_LIMIT } from '@/platform/limits';
-import { toolHref } from '@/platform/routes';
 import styles from './Home.module.css';
 import { Matches } from './Matches';
 import paper400 from './paper-400.webp';
 import paper800 from './paper-800.webp';
+import { ToolLink } from './ToolLink';
 import { ToolList } from './ToolList';
 
 /** Tools most visits are for, offered under the picker. */
@@ -64,10 +64,10 @@ export function Home() {
               <ul className={styles.popular} aria-labelledby="popular">
                 {POPULAR.map((tool) => (
                   <li key={tool.id}>
-                    <a className={styles.shortcut} href={toolHref(tool.id)}>
-                      <ToolMark icon={tool.icon} group={tool.category} />
+                    <ToolLink tool={tool} className={styles.shortcut}>
+                      <ToolMark icon={tool.icon} group={tool.category} size="sm" />
                       {tool.title}
-                    </a>
+                    </ToolLink>
                   </li>
                 ))}
               </ul>

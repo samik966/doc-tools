@@ -70,8 +70,8 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
-  min-height: 40px;
-  padding: 0 var(--space-3) 0 var(--space-1);
+  min-height: var(--tap);
+  padding: 0 var(--space-4) 0 var(--space-2);
   border: 1px solid var(--rule);
   border-radius: 999px;
   background: var(--paper);
@@ -85,15 +85,6 @@
 }
 .shortcut:active {
   transform: scale(0.97);
-}
-.shortcut > span {
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-}
-.shortcut svg {
-  width: 18px;
-  height: 18px;
 }
 @media (hover: hover) {
   .shortcut:hover {
@@ -169,18 +160,6 @@
 }
 .card:active {
   transform: scale(0.985);
-}
-.card[data-group="organize"] {
-  --tone: var(--group-organize);
-}
-.card[data-group="convert"] {
-  --tone: var(--group-convert);
-}
-.card[data-group="security"] {
-  --tone: var(--group-security);
-}
-.card[data-group="optimize"] {
-  --tone: var(--group-optimize);
 }
 .text {
   display: grid;

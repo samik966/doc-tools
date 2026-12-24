@@ -50,7 +50,7 @@ export default function MergePdf() {
   const { state } = job;
   return (
     <ToolLayout
-      steps={['Add PDFs in order', 'Merge them']}
+      steps={['Add PDFs in order']}
       dropping={dropping}
       panel={
         <>

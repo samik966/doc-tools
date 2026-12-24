@@ -27,7 +27,7 @@ export default function PdfToWord() {
   const { state } = job;
   return (
     <ToolLayout
-      steps={['Choose a PDF', 'Convert it']}
+      steps={['Choose a PDF']}
       dropping={input.dropping}
       panel={
         <>

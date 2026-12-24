@@ -69,3 +69,21 @@
   --content: 1120px;
   --gutter: var(--space-5);
 }
+
+/* A tool's group colour, for anything marked with its group (ToolMark, tool cards). */
+[data-group="organize"] {
+  --tone: var(--group-organize);
+  --tone-soft: var(--group-organize-soft);
+}
+[data-group="convert"] {
+  --tone: var(--group-convert);
+  --tone-soft: var(--group-convert-soft);
+}
+[data-group="security"] {
+  --tone: var(--group-security);
+  --tone-soft: var(--group-security-soft);
+}
+[data-group="optimize"] {
+  --tone: var(--group-optimize);
+  --tone-soft: var(--group-optimize-soft);
+}

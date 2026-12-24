@@ -11,10 +11,11 @@ interface Props {
    */
   panel: ReactNode;
   /**
-   * The two numbered steps: what to give (over the input) and what to choose
-   * (over the panel). The panel's main button is the last step.
+   * The numbered steps: what to give (over the input), then what to choose
+   * (over the panel), if there is anything. The panel's main button is the
+   * last step and has no number.
    */
-  steps: readonly [string, string];
+  steps: readonly [string] | readonly [string, string];
   /** Files are being dragged over the window. */
   dropping?: boolean;
 }
@@ -31,7 +32,7 @@ export function ToolLayout({ children, panel, steps, dropping = false }: Props) 
         {children}
       </div>
       <div className={styles.panel}>
-        <Step n={2}>{steps[1]}</Step>
+        {steps[1] && <Step n={2}>{steps[1]}</Step>}
         {panel}
       </div>
       <DropOverlay active={dropping} />

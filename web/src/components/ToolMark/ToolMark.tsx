@@ -11,7 +11,7 @@ export function ToolMark({
 }: {
   icon: IconName;
   group: ToolGroup;
-  size?: 'md' | 'lg';
+  size?: 'sm' | 'md' | 'lg';
 }) {
   return (
     <span className={styles.mark} data-group={group} data-size={size}>

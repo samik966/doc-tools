@@ -21,19 +21,12 @@
   width: 28px;
   height: 28px;
 }
-.mark[data-group="organize"] {
-  --tone: var(--group-organize);
-  --tone-soft: var(--group-organize-soft);
+.mark[data-size="sm"] {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
 }
-.mark[data-group="convert"] {
-  --tone: var(--group-convert);
-  --tone-soft: var(--group-convert-soft);
-}
-.mark[data-group="security"] {
-  --tone: var(--group-security);
-  --tone-soft: var(--group-security-soft);
-}
-.mark[data-group="optimize"] {
-  --tone: var(--group-optimize);
-  --tone-soft: var(--group-optimize-soft);
+.mark[data-size="sm"] svg {
+  width: 18px;
+  height: 18px;
 }
