@@ -233,6 +233,11 @@ describe('stripMetadata, PNG', () => {
     expect(isAnimated(new Uint8Array([...sig, ...ihdr, ...iccp]))).toBeUndefined();
   });
 
+  it('leaves a PNG with an unknown critical chunk to be re-encoded', () => {
+    const input = new Uint8Array([...sig, ...chunk('CgBI', [1]), ...ihdr, ...idat, ...iend]);
+    expect(stripMetadata(input)).toBeUndefined();
+  });
+
   it('leaves a PNG with eXIf to be re-encoded', () => {
     const input = new Uint8Array([...sig, ...ihdr, ...chunk('eXIf', [1]), ...idat, ...iend]);
     expect(stripMetadata(input)).toBeUndefined();

@@ -199,6 +199,9 @@ function stripPng(png: Uint8Array): Uint8Array | undefined {
     // eXIf may turn the image: dropping it would change how it looks.
     if (type === 'eXIf') return undefined;
     if (PNG_KEEP.has(type)) kept.push(png.subarray(i, end));
+    // An unknown critical chunk (upper-case first letter, such as Apple's
+    // CgBI) can't be dropped: the image may need it.
+    else if (type.charCodeAt(0) < 0x61) return undefined;
     i = end;
     if (type === 'IEND') return concat(kept).data;
   }
