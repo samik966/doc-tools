@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { EngineError, retryable } from '@/platform/errors';
 import type { FileItem } from '@/platform/files';
 
@@ -15,6 +15,9 @@ export type FileCheck = (file: File) => Promise<string | undefined>;
 export function useFileChecks(items: readonly FileItem[], check: FileCheck) {
   const [checked, setChecked] = useState<ReadonlyMap<string, string | null>>(new Map());
   const next = items.find((item) => !checked.has(item.id));
+  // Read when a check ends, so reordering doesn't restart the check running.
+  const latest = useRef(items);
+  latest.current = items;
 
   useEffect(() => {
     if (!next) return;
@@ -28,14 +31,15 @@ export function useFileChecks(items: readonly FileItem[], check: FileCheck) {
         if (!current) return;
         setChecked((map) => {
           // Keep only the files still in the list.
-          const kept = new Map([...map].filter(([id]) => items.some((item) => item.id === id)));
+          const ids = new Set(latest.current.map((item) => item.id));
+          const kept = new Map([...map].filter(([id]) => ids.has(id)));
           return kept.set(next.id, problem ?? null);
         });
       });
     return () => {
       current = false;
     };
-  }, [next, items, check]);
+  }, [next, check]);
 
   const problems = new Map<string, string>();
   for (const item of items) {
