@@ -113,6 +113,7 @@ export default function PageOrganizer() {
   const { state } = job;
   return (
     <ToolLayout
+      steps={['Choose a PDF and arrange its pages', 'Save the new PDF']}
       dropping={input.dropping}
       panel={
         <>

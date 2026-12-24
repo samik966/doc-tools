@@ -1,6 +1,25 @@
 import type { ComponentType } from 'react';
 
+/** A tool's group on the home page; its mark takes the group's colour. */
 export type Category = 'convert' | 'organize' | 'security' | 'optimize';
+
+/** A tool's icon, one of `components/Icon`'s (the app checks it when it draws the mark). */
+export type ToolIcon =
+  | 'merge'
+  | 'split'
+  | 'pages'
+  | 'extract'
+  | 'turnRight'
+  | 'pictures'
+  | 'pictureToPage'
+  | 'pageToPicture'
+  | 'textPage'
+  | 'typeset'
+  | 'lock'
+  | 'unlock'
+  | 'numbers'
+  | 'stamp'
+  | 'compress';
 
 /** The files a tool takes, so the home page can offer it for a picked file. */
 export interface Accepts {
@@ -21,6 +40,8 @@ export interface ToolManifest {
   /** One sentence, shown in the tool list and under the title. */
   summary: string;
   category: Category;
+  /** Shown on the tool's card and page, in its category's colour. */
+  icon: ToolIcon;
   accepts: Accepts;
   /** Loads the tool UI as its own chunk. */
   load: () => Promise<{ default: ComponentType }>;

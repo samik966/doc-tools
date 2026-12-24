@@ -78,6 +78,7 @@ export default function ImagesToPdf() {
   const { state } = job;
   return (
     <ToolLayout
+      steps={['Add images in order', 'Set up the pages']}
       dropping={dropping}
       panel={
         <>

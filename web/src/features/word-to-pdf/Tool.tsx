@@ -38,6 +38,7 @@ export default function WordToPdf() {
   const { state } = job;
   return (
     <ToolLayout
+      steps={['Choose a Word document', 'Convert it']}
       dropping={input.dropping}
       panel={
         <>

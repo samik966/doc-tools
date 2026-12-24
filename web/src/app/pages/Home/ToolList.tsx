@@ -1,9 +1,10 @@
 import { preloadTool } from '@/app/tool-modules';
+import { ToolMark } from '@/components/ToolMark';
 import type { ToolManifest } from '@/features/registry';
 import { toolHref } from '@/platform/routes';
 import styles from './Home.module.css';
 
-/** Tools as rows of links; each tool's code starts loading on intent. */
+/** Tools as cards; each tool's code starts loading on intent. */
 export function ToolList({
   tools: list,
   onOpen,
@@ -16,7 +17,8 @@ export function ToolList({
       {list.map((tool) => (
         <li key={tool.id} className={styles.item}>
           <a
-            className={styles.row}
+            className={styles.card}
+            data-group={tool.category}
             href={toolHref(tool.id)}
             onClick={(e) => {
               // A new tab or window starts without the files: hand them over only for a plain click.
@@ -25,8 +27,11 @@ export function ToolList({
             onPointerEnter={() => void preloadTool(tool)}
             onFocus={() => void preloadTool(tool)}
           >
-            <span className={styles.name}>{tool.title}</span>
-            <span className={styles.summary}>{tool.summary}</span>
+            <ToolMark icon={tool.icon} group={tool.category} />
+            <span className={styles.text}>
+              <span className={styles.name}>{tool.title}</span>
+              <span className={styles.summary}>{tool.summary}</span>
+            </span>
           </a>
         </li>
       ))}

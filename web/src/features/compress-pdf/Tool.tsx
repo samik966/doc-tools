@@ -116,6 +116,7 @@ export default function CompressPdf() {
     (ppi > LEVELS.strong.ppi || quality > LEVELS.strong.quality);
   return (
     <ToolLayout
+      steps={['Choose a PDF', 'Pick a compression level']}
       dropping={input.dropping}
       panel={
         <>

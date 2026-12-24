@@ -1,16 +1,23 @@
 import { useEffect, useState } from 'react';
 import { DropOverlay } from '@/components/DropOverlay';
 import { FilePicker } from '@/components/FilePicker';
-import { categories, tools } from '@/features/registry';
+import { ToolMark } from '@/components/ToolMark';
+import { categories, findTool, tools } from '@/features/registry';
 import { useWindowDrop } from '@/hooks/useWindowDrop';
 import { DOCX_ACCEPT } from '@/platform/files';
 import { takeHandoff } from '@/platform/handoff';
 import { COMPUTER_LIMIT, limitText, SMALL_DEVICE_LIMIT } from '@/platform/limits';
+import { toolHref } from '@/platform/routes';
 import styles from './Home.module.css';
 import { Matches } from './Matches';
 import paper400 from './paper-400.webp';
 import paper800 from './paper-800.webp';
 import { ToolList } from './ToolList';
+
+/** Tools most visits are for, offered under the picker. */
+const POPULAR = ['compress-pdf', 'merge-pdf', 'pdf-to-word', 'word-to-pdf']
+  .map(findTool)
+  .filter((tool) => tool !== undefined);
 
 /** One transparent pixel: phones skip the picture and download nothing for it. */
 const BLANK = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
@@ -42,14 +49,29 @@ export function Home() {
           {picked.length > 0 ? (
             <Matches key={pickId} files={picked} onClear={() => setPicked([])} />
           ) : (
-            <FilePicker
-              accept={`.pdf,application/pdf,image/*,${DOCX_ACCEPT}`}
-              multiple
-              label="Choose files"
-              hint="PDFs, images or Word documents"
-              onFiles={pick}
-              limit={false}
-            />
+            <>
+              <FilePicker
+                accept={`.pdf,application/pdf,image/*,${DOCX_ACCEPT}`}
+                multiple
+                label="Choose files"
+                hint="PDFs, images or Word documents"
+                onFiles={pick}
+                limit={false}
+              />
+              <h2 id="popular" className={styles.popularLabel}>
+                Popular tools
+              </h2>
+              <ul className={styles.popular} aria-labelledby="popular">
+                {POPULAR.map((tool) => (
+                  <li key={tool.id}>
+                    <a className={styles.shortcut} href={toolHref(tool.id)}>
+                      <ToolMark icon={tool.icon} group={tool.category} />
+                      {tool.title}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </>
           )}
         </div>
         <picture className={styles.art}>

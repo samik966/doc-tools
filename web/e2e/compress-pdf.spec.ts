@@ -3,7 +3,10 @@ import { expect, fixture, opened, test } from './fixtures';
 
 test('compresses losslessly with object streams', async ({ page }) => {
   await page.goto('./');
-  await page.getByRole('link', { name: /Compress PDF/ }).click();
+  await page
+    .getByRole('region', { name: 'All tools' })
+    .getByRole('link', { name: /Compress PDF/ })
+    .click();
   await opened(page, 'Compress PDF');
   await page.locator('input[type=file]').setInputFiles(fixture('uncompressed.pdf'));
   await page.getByRole('button', { name: 'Compress PDF' }).click();

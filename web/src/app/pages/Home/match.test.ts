@@ -6,6 +6,7 @@ const tool = (id: string, accepts: ToolManifest['accepts']): ToolManifest => ({
   id,
   title: id,
   summary: '',
+  icon: 'merge',
   category: 'organize',
   accepts,
   load: async () => ({ default: () => null }),

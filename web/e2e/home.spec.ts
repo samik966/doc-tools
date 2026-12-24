@@ -63,3 +63,13 @@ test('offers no tool for a file over the size limit, without reading it', async 
   await expect(page.getByText('Checking the PDF…')).toHaveCount(0);
   await expect(page.getByText('What do you want to do?')).toHaveCount(0);
 });
+
+test('opens a popular tool from its shortcut', async ({ page }) => {
+  await page.goto('./');
+  await page
+    .getByRole('list', { name: 'Popular tools' })
+    .getByRole('link', { name: 'PDF to Word' })
+    .click();
+  await expect(page.getByRole('heading', { level: 1, name: 'PDF to Word' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '1 Choose a PDF' })).toBeVisible();
+});

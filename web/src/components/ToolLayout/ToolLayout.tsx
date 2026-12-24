@@ -10,6 +10,11 @@ interface Props {
    * only as a direct child of the panel, or of a `<form>` directly inside it.
    */
   panel: ReactNode;
+  /**
+   * The two numbered steps: what to give (over the input) and what to choose
+   * (over the panel). The panel's main button is the last step.
+   */
+  steps: readonly [string, string];
   /** Files are being dragged over the window. */
   dropping?: boolean;
 }
@@ -18,12 +23,27 @@ interface Props {
  * Tool page. Phone: one column, input first, with the ActionBar held at the
  * bottom of the screen. Desktop: input on the left, a sticky options panel on the right.
  */
-export function ToolLayout({ children, panel, dropping = false }: Props) {
+export function ToolLayout({ children, panel, steps, dropping = false }: Props) {
   return (
     <div className={styles.layout}>
-      <div className={styles.input}>{children}</div>
-      <div className={styles.panel}>{panel}</div>
+      <div className={styles.input}>
+        <Step n={1}>{steps[0]}</Step>
+        {children}
+      </div>
+      <div className={styles.panel}>
+        <Step n={2}>{steps[1]}</Step>
+        {panel}
+      </div>
       <DropOverlay active={dropping} />
     </div>
+  );
+}
+
+function Step({ n, children }: { n: number; children: string }) {
+  return (
+    <h2 className={styles.step}>
+      <span className={styles.number}>{n}</span>
+      {children}
+    </h2>
   );
 }

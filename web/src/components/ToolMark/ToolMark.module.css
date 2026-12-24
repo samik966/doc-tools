@@ -1,0 +1,39 @@
+.mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius);
+  color: var(--tone);
+  background: var(--tone-soft);
+}
+.mark[data-size="lg"] {
+  width: 52px;
+  height: 52px;
+  border-radius: var(--radius-lg);
+}
+.mark svg {
+  width: 24px;
+  height: 24px;
+}
+.mark[data-size="lg"] svg {
+  width: 28px;
+  height: 28px;
+}
+.mark[data-group="organize"] {
+  --tone: var(--group-organize);
+  --tone-soft: var(--group-organize-soft);
+}
+.mark[data-group="convert"] {
+  --tone: var(--group-convert);
+  --tone-soft: var(--group-convert-soft);
+}
+.mark[data-group="security"] {
+  --tone: var(--group-security);
+  --tone-soft: var(--group-security-soft);
+}
+.mark[data-group="optimize"] {
+  --tone: var(--group-optimize);
+  --tone-soft: var(--group-optimize-soft);
+}

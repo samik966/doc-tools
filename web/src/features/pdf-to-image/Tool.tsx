@@ -78,6 +78,7 @@ export default function PdfToImage() {
   const { state } = job;
   return (
     <ToolLayout
+      steps={['Choose a PDF', 'Pick a format and resolution']}
       dropping={input.dropping}
       panel={
         <>

@@ -52,6 +52,7 @@ export default function RotatePdf() {
   const { state } = job;
   return (
     <ToolLayout
+      steps={['Choose a PDF', 'Pick the turn']}
       dropping={input.dropping}
       panel={
         <>
