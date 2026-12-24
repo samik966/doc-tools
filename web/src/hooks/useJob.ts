@@ -1,6 +1,6 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { EngineError } from '@/platform/errors';
-import type { Progress } from '@/platform/worker-rpc';
+import type { CallOptions, Progress } from '@/platform/worker-rpc';
 
 export type JobState<T> =
   | { status: 'idle' }
@@ -9,15 +9,12 @@ export type JobState<T> =
   | { status: 'error'; error: EngineError };
 
 /** What a job passes on to the engine calls it makes: progress, and the signal that stops them. */
-export interface JobCall {
-  onProgress: Progress;
-  signal: AbortSignal;
-}
+export type JobCall = Required<CallOptions>;
 
 /**
  * Runs one async job at a time and tracks its state for the UI. `cancel`,
- * `reset` or a newer run stops the engine calls of the one running (their
- * workers are ended) and ignores its result.
+ * `reset`, a newer run or leaving the tool stops the engine calls of the
+ * one running (their workers are ended) and ignores its result.
  */
 export function useJob<T>() {
   const [state, setState] = useState<JobState<T>>({ status: 'idle' });
@@ -55,11 +52,15 @@ export function useJob<T>() {
     [stop],
   );
 
+  // Leaving the tool stops its job.
+  useEffect(() => stop, [stop]);
+
   const reset = useCallback(() => {
     stop();
     // Keep the same object when already idle, so callers can reset freely.
     setState((s) => (s.status === 'idle' ? s : { status: 'idle' }));
   }, [stop]);
 
+  // `cancel` reads better on a Cancel button; it is `reset`.
   return { state, run, reset, cancel: reset };
 }

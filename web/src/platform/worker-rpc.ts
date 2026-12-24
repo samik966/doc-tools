@@ -16,7 +16,7 @@
  *   parameters), and the caller passes `onProgress` to `call`.
  * - A call given an aborted `signal` ends its worker, the only way to stop
  *   WebAssembly mid-run: it rejects with `cancelled`, and any other call on
- *   that worker with `engine_stopped`, which may be tried again.
+ *   that worker with `interrupted`, which may be tried again.
  */
 import { EngineError } from './errors';
 
@@ -33,7 +33,7 @@ export interface CallOptions {
 }
 
 /** The error a stopped call rejects with. */
-export const cancelled = () => new EngineError('cancelled', 'Stopped.');
+const cancelled = () => new EngineError('cancelled', 'Stopped.');
 
 interface Request {
   id: number;
@@ -198,7 +198,7 @@ export function createWorkerClient<T extends WorkerApi>(
           if (!entry) return;
           pending.delete(id);
           entry.reject(cancelled());
-          discard(w, () => new EngineError('engine_stopped', 'The engine was stopped. Try again.'));
+          discard(w, () => new EngineError('interrupted', 'The engine was stopped. Try again.'));
         };
         signal?.addEventListener('abort', stop, { once: true });
         const done =

@@ -148,7 +148,7 @@ describe('createWorkerClient', () => {
     const other = client.call('other', []);
     abort.abort();
     await expect(work).rejects.toMatchObject({ code: 'cancelled' });
-    await expect(other).rejects.toMatchObject({ code: 'engine_stopped' });
+    await expect(other).rejects.toMatchObject({ code: 'interrupted' });
     expect(spawned[0]?.terminated).toBe(true);
     await expect(client.call('work', [])).resolves.toBe('done');
     expect(spawned).toHaveLength(2);

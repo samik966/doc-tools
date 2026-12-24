@@ -28,7 +28,10 @@ export async function convert(file: ArrayBuffer, call?: CallOptions): Promise<Co
   const result = await client.call('convert', [file], [file], call);
   if (!fontsStored && storesOffline()) {
     fontsStored = true;
-    void client.call('storeFonts', []).catch(() => undefined);
+    void client.call('storeFonts', []).catch(() => {
+      // Stopped with its worker, say: try again after the next conversion.
+      fontsStored = false;
+    });
   }
   return result;
 }

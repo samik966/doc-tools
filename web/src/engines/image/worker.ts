@@ -74,9 +74,6 @@ async function convertOne(file: File, format: ImageFormat, quality?: number): Pr
   return encodeCanvas(canvas, format, quality);
 }
 
-/** Each convert call takes a number; an older call stops at its next image. */
-let latestJob = 0;
-
 const api = {
   /** Re-encode images one at a time. Files arrive by reference, not copied. */
   async convert(
@@ -88,11 +85,8 @@ const api = {
     if (files.length === 0 || names.length !== files.length) {
       throw new EngineError('bad_request', 'Something went wrong. Reload the page and try again.');
     }
-    const job = ++latestJob;
     const entries = [];
     for (const [i, file] of files.entries()) {
-      if (job !== latestJob)
-        throw new EngineError('cancelled', 'A newer conversion replaced this one.');
       entries.push({ name: names[i] as string, data: await convertOne(file, format, quality) });
       progress?.(i + 1, files.length);
     }
