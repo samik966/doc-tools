@@ -8,8 +8,8 @@ import { tooLarge as sizeProblem } from '@/platform/limits';
 interface Options<T> {
   /** Whether a picked file is the right kind. */
   accept: (file: File) => boolean;
-  /** Read what the tool needs to know about the file, e.g. its page count. */
-  inspect?: (data: ArrayBuffer) => Promise<T>;
+  /** Read what the tool needs to know about the file, e.g. its page count. Reads only what it needs. */
+  inspect?: (file: File) => Promise<T>;
   /** Called whenever the file changes, e.g. to clear a stale result. */
   onChange?: () => void;
 }
@@ -31,7 +31,7 @@ export function useSingleFile<T>({ accept, inspect, onChange }: Options<T>) {
     if (!ok || problem) return;
     setItems(toFileItems([picked]));
     onChange?.();
-    if (inspect) info.run(async () => inspect(await picked.arrayBuffer()));
+    if (inspect) info.run(() => inspect(picked));
     else info.reset();
   };
   useHandoff(choose);

@@ -12,7 +12,7 @@ import { ToolLayout } from '@/components/ToolLayout';
 import { type ImageFormat, pageSizes, toImages } from '@/engines/render/client';
 import { useJob } from '@/hooks/useJob';
 import { useSingleFile } from '@/hooks/useSingleFile';
-import { isPdf, stripExtension } from '@/platform/files';
+import { isPdf, readWith, stripExtension } from '@/platform/files';
 import { planImages, type Selection } from './lib/plan';
 
 const FORMATS = [
@@ -54,7 +54,7 @@ export default function PdfToImage() {
       job.reset();
     };
 
-  const input = useSingleFile({ accept: isPdf, inspect: pageSizes, onChange: job.reset });
+  const input = useSingleFile({ accept: isPdf, inspect: readWith(pageSizes), onChange: job.reset });
   const { file } = input;
   const base = file ? stripExtension(file.name) : 'document';
   const sizes = input.info.status === 'done' ? input.info.result : undefined;

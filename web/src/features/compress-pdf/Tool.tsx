@@ -16,7 +16,7 @@ import {
 } from '@/engines/pdf/client';
 import { useJob } from '@/hooks/useJob';
 import { useSingleFile } from '@/hooks/useSingleFile';
-import { isPdf, stripExtension } from '@/platform/files';
+import { isPdf, readWith, stripExtension } from '@/platform/files';
 import { describeSaving } from './lib/saving';
 
 type Pictures = 'keep' | 'good' | 'smallest';
@@ -43,7 +43,7 @@ const EXPLAINED: Record<Pictures, string> = {
 export default function CompressPdf() {
   const [pictures, setPictures] = useState<Pictures>('keep');
   const job = useJob<CompressResult>();
-  const input = useSingleFile({ accept: isPdf, inspect: pageCount, onChange: job.reset });
+  const input = useSingleFile({ accept: isPdf, inspect: readWith(pageCount), onChange: job.reset });
   const { file } = input;
   const ready = input.info.status === 'done';
 

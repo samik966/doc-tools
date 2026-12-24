@@ -12,7 +12,7 @@ import { ToolLayout } from '@/components/ToolLayout';
 import { pageCount, protect } from '@/engines/pdf/client';
 import { useJob } from '@/hooks/useJob';
 import { useSingleFile } from '@/hooks/useSingleFile';
-import { isPdf, stripExtension } from '@/platform/files';
+import { isPdf, readWith, stripExtension } from '@/platform/files';
 
 const ACCESS = [
   { value: 'all', label: 'Anything' },
@@ -35,7 +35,7 @@ export default function ProtectPdf() {
       job.reset();
     };
 
-  const input = useSingleFile({ accept: isPdf, inspect: pageCount, onChange: job.reset });
+  const input = useSingleFile({ accept: isPdf, inspect: readWith(pageCount), onChange: job.reset });
   const { file } = input;
   const limited = access !== 'all';
   const mismatch = confirm !== '' && confirm !== password;

@@ -68,6 +68,12 @@ export function isDocx(file: File): boolean {
 }
 
 /** A picked file with a stable id, for list keys and reordering. */
+/** A check on a whole file's bytes, as a check on the file. */
+export const readWith =
+  <T>(check: (data: ArrayBuffer) => Promise<T>) =>
+  async (file: File): Promise<T> =>
+    check(await file.arrayBuffer());
+
 export interface FileItem {
   id: string;
   file: File;

@@ -12,7 +12,7 @@ import { ToolLayout } from '@/components/ToolLayout';
 import { type PageNumberOptions, pageCount, pageNumbers } from '@/engines/pdf/client';
 import { useJob } from '@/hooks/useJob';
 import { useSingleFile } from '@/hooks/useSingleFile';
-import { isPdf, stripExtension } from '@/platform/files';
+import { isPdf, readWith, stripExtension } from '@/platform/files';
 import { planNumbers } from './lib/plan';
 
 const FORMATS = [
@@ -54,7 +54,7 @@ export default function PageNumbers() {
       job.reset();
     };
 
-  const input = useSingleFile({ accept: isPdf, inspect: pageCount, onChange: job.reset });
+  const input = useSingleFile({ accept: isPdf, inspect: readWith(pageCount), onChange: job.reset });
   const { file } = input;
   const count = input.info.status === 'done' ? input.info.result : undefined;
   const plan = count === undefined ? undefined : planNumbers(fromPage, startAt, count);

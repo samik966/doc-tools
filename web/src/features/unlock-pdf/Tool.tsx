@@ -12,14 +12,14 @@ import { encryption, unlock } from '@/engines/pdf/client';
 import { useJob } from '@/hooks/useJob';
 import { useSingleFile } from '@/hooks/useSingleFile';
 import { UNSUPPORTED_ENCRYPTION } from '@/platform/errors';
-import { isPdf, stripExtension } from '@/platform/files';
+import { isPdf, readWith, stripExtension } from '@/platform/files';
 
 export default function UnlockPdf() {
   const [password, setPassword] = useState('');
   const job = useJob<Uint8Array>();
   const input = useSingleFile({
     accept: isPdf,
-    inspect: encryption,
+    inspect: readWith(encryption),
     onChange: () => {
       setPassword('');
       job.reset();
