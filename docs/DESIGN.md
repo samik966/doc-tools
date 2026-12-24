@@ -52,7 +52,7 @@ Mobile first: the base styles are the phone layout, and wider screens add to the
 - **Desktop, from 900 px.** Its own composition, not a stretched phone. Tool pages have two columns: the document on the left, a flat options panel on the right, set off by a rule and sticky while the page scrolls; the action bar ends the panel. The whole window takes dropped files, with an outline while files are over it. The tool list becomes two columns.
 - Content is at most 1120 px wide (`--content`). Spacing uses 4 px steps (`--space-*`).
 - Radii: 3 px for page sheets, 10 px for controls and marks, 14 px for primary actions and cards.
-- **Home.** The picker comes first, under a one-line headline, with shortcuts to the popular tools under it. As on tool pages, the whole window takes dropped files. Tools are cards in their groups: one column on phones, two from 640 px, three from 1000 px. After a pick, the page lists only the tools that take those files, as the same cards.
+- **Home.** The picker comes first, under a one-line headline, with shortcuts to the popular tools under it. As on tool pages, the whole window takes dropped files. Tools are cards under tabs (All, then one per group): one column on phones, two from 640 px, three from 1000 px. After a pick, the page lists only the tools that take those files, as the same cards.
 - **Tool pages.** The tool's mark beside its title, then numbered steps worded for the tool: what to give, over the input, and what to choose, over the panel, where there is anything. The main button ends the panel.
 
 ## Imagery

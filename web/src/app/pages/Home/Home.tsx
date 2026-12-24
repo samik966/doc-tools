@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { DropOverlay } from '@/components/DropOverlay';
 import { FilePicker } from '@/components/FilePicker';
 import { ToolMark } from '@/components/ToolMark';
-import { categories, findTool, tools } from '@/features/registry';
+import { findTool } from '@/features/registry';
 import { useWindowDrop } from '@/hooks/useWindowDrop';
 import { DOCX_ACCEPT } from '@/platform/files';
 import { takeHandoff } from '@/platform/handoff';
@@ -12,7 +12,7 @@ import { Matches } from './Matches';
 import paper400 from './paper-400.webp';
 import paper800 from './paper-800.webp';
 import { ToolLink } from './ToolLink';
-import { ToolList } from './ToolList';
+import { ToolTabs } from './ToolTabs';
 
 /** Tools most visits are for, offered under the picker. */
 const POPULAR = ['compress-pdf', 'merge-pdf', 'pdf-to-word', 'word-to-pdf']
@@ -84,16 +84,7 @@ export function Home() {
         <h2 id="all-tools" className={styles.title}>
           All tools
         </h2>
-        {categories.map((category) => {
-          const list = tools.filter((tool) => tool.category === category.id);
-          if (list.length === 0) return null;
-          return (
-            <div key={category.id} className={styles.group}>
-              <h3 className={styles.heading}>{category.label}</h3>
-              <ToolList tools={list} />
-            </div>
-          );
-        })}
+        <ToolTabs />
       </section>
 
       <section className={styles.section} aria-labelledby="privacy">
