@@ -1,0 +1,27 @@
+# 0015. Compress PDF: More options
+
+- Status: accepted
+- Date: 2026-12-24
+
+## Context
+
+ADR 0014 gives three levels. Some files need a value between or beyond them: a scan read only on screen, a brochure going to a print shop, a document printed on a black-and-white printer. Other tools offer a resolution, a quality and grayscale beside their levels.
+
+## Decision
+
+More options, closed to begin with, holds:
+
+- **Picture resolution**: 72, 96, 150, 220 or 300 pixels per inch of the size a picture is shown at. A list, not a number field: values outside it gain nothing (below 72 is blurred on any screen; above 300 is past print).
+- **Picture quality**: a native range input, 30–95% in steps of 5. Below 30% JPEG blocks show at any size; above 95% the file grows with no visible gain.
+- **Pictures in black and white.** Colour pictures are re-encoded in gray by Rec. 601 luma, the weights of JPEG's own YCbCr, so brightness is kept. It is applied to the pixels, not with a canvas `filter`, which not every browser's `OffscreenCanvas` supports. A gray picture is kept wherever it is no larger than stored, without ADR 0012's 10% minimum saving: the user asked for no colour. Light's rule of leaving pictures at their shown size alone (ADR 0014) gives way to it.
+- **Keep pictures exactly** (ADR 0014) turns the three above off.
+
+The levels set resolution and quality; changing either by hand shows the level with both values, or none. Try Strong is offered only when Strong asks for no more resolution and quality than chosen, so it can only be smaller.
+
+Text and drawings keep their colours. Making them gray means rewriting colour operators in every content stream, form and pattern, across colour spaces; a mistake there changes what a page says, where a picture's colour only changes how it looks.
+
+## Consequences
+
+- No engine change: the PDF worker re-encodes pictures as before, with a `gray` flag.
+- A picture turned gray is stored as a three-channel JPEG whose channels are equal: browsers encode no one-channel JPEG. It is still smaller, since JPEG's chroma channels are then flat: `tests/fixtures/photos.pdf` at Recommended is 34 KB in gray, 36 KB in colour.
+- `Range` is a new shared component.

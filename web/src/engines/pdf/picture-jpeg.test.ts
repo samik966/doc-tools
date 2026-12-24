@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { eighths, toRgba, withoutProfiles } from './picture-jpeg';
+import { eighths, toGray, toRgba, withoutProfiles } from './picture-jpeg';
 
 describe('toRgba', () => {
   it('spreads gray to three channels, opaque', () => {
@@ -11,6 +11,18 @@ describe('toRgba', () => {
   it('adds opaque alpha to RGB', () => {
     expect(Array.from(toRgba(new Uint8Array([1, 2, 3, 4, 5, 6]), false))).toEqual([
       1, 2, 3, 255, 4, 5, 6, 255,
+    ]);
+  });
+});
+
+describe('toGray', () => {
+  it('keeps brightness by luma and leaves alpha', () => {
+    const px = new Uint8ClampedArray([
+      255, 0, 0, 255, 0, 255, 0, 128, 255, 255, 255, 255, 0, 0, 0, 0,
+    ]);
+    toGray(px);
+    expect(Array.from(px)).toEqual([
+      76, 76, 76, 255, 150, 150, 150, 128, 255, 255, 255, 255, 0, 0, 0, 0,
     ]);
   });
 });

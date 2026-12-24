@@ -33,6 +33,12 @@ export interface PictureOptions {
    * at its shown size as it is, however much a JPEG would save.
    */
   shrinkOnly?: boolean;
+  /**
+   * Re-encode every colour picture in gray, wherever it is no larger than
+   * stored, `shrinkOnly` notwithstanding. Gray pictures stay as they are,
+   * unless scaled down.
+   */
+  gray?: boolean;
 }
 
 /** JPEG pictures encoded at once, and the pixels they may hold together. */
@@ -170,7 +176,8 @@ async function withPictures(
         progress?.(++done, count);
         continue;
       }
-      if (options.shrinkOnly && targetWidth >= width && targetHeight >= height) {
+      const toGray = options.gray === true && kind !== 'gray';
+      if (options.shrinkOnly && !toGray && targetWidth >= width && targetHeight >= height) {
         looked++;
         progress?.(++done, count);
         continue;
@@ -198,10 +205,13 @@ async function withPictures(
               targetWidth,
               targetHeight,
               options.quality,
+              toGray,
             ));
           if (jpeg) looked++;
           else unreadable++;
-          if (jpeg && jpeg.byteLength <= stored * (1 - MIN_SAVING)) results[i] = jpeg;
+          // Gray was asked for: any picture no larger will do.
+          const most = toGray ? stored : stored * (1 - MIN_SAVING);
+          if (jpeg && jpeg.byteLength <= most) results[i] = jpeg;
         } catch {
           // A picture that can't be encoded stays as it is.
           unreadable++;

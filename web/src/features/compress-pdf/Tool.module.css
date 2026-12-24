@@ -4,3 +4,14 @@
   font-weight: 650;
   cursor: pointer;
 }
+.options {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  display: grid;
+  gap: var(--space-3);
+}
+.options:disabled {
+  opacity: 0.5;
+}

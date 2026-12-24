@@ -24,14 +24,15 @@ export interface PicturePixels {
 const RAW: ImageBitmapOptions = { colorSpaceConversion: 'none', premultiplyAlpha: 'none' };
 
 /**
- * The picture as a `width` × `height` JPEG at `quality` (0–1), or
- * `undefined` when the browser can't read it as the PDF shows it.
+ * The picture as a `width` × `height` JPEG at `quality` (0–1), in gray if
+ * asked, or `undefined` when the browser can't read it as the PDF shows it.
  */
 export async function pictureToJpeg(
   picture: PicturePixels,
   width: number,
   height: number,
   quality: number,
+  gray = false,
 ): Promise<Uint8Array | undefined> {
   const jpeg = picture.source === 'jpeg' && withoutProfiles(picture.data);
   const reduced = jpeg && (await decodeReduced(jpeg, picture, width, height));
@@ -54,6 +55,12 @@ export async function pictureToJpeg(
           });
     const { canvas, context } = canvas2d(width, height);
     context.drawImage(scaled ?? full, 0, 0);
+    // Gray samples are gray already.
+    if (gray && picture.source !== 'gray') {
+      const image = context.getImageData(0, 0, width, height);
+      toGray(image.data);
+      context.putImageData(image, 0, 0);
+    }
     const blob = await encodeCanvas(canvas, 'jpeg', quality);
     return new Uint8Array(await blob.arrayBuffer());
   } finally {
@@ -149,6 +156,26 @@ export function toRgba(samples: Uint8Array, gray: boolean): Uint8ClampedArray<Ar
     }
   }
   return new Uint8ClampedArray(words.buffer);
+}
+
+/**
+ * RGBA pixels to gray in place, by Rec. 601 luma, the weights JPEG's own
+ * YCbCr uses: the encoder then keeps the same brightness and no colour.
+ * Done on the pixels, not with a canvas `filter`, which not every browser's
+ * OffscreenCanvas supports.
+ */
+export function toGray(rgba: Uint8ClampedArray): void {
+  for (let i = 0; i < rgba.length; i += 4) {
+    const y =
+      (19595 * (rgba[i] as number) +
+        38470 * (rgba[i + 1] as number) +
+        7471 * (rgba[i + 2] as number) +
+        32768) >>
+      16;
+    rgba[i] = y;
+    rgba[i + 1] = y;
+    rgba[i + 2] = y;
+  }
 }
 
 /** APP1 "Exif\0" and APP2 "ICC_PROFILE\0" segments: marker, then identifier. */

@@ -14,7 +14,7 @@ Private PDF, Word and image tools that run **entirely in your browser**. Files a
 | Images → PDF (JPG, PNG and any format the browser decodes) | ✅ |
 | Page numbers | ✅ |
 | Watermark | ✅ |
-| Compress (Light, Recommended or Strong; pictures kept exactly on request) | ✅ |
+| Compress (Light, Recommended or Strong, or a resolution and quality of your own; pictures in black and white or kept exactly on request) | ✅ |
 | PDF → images (PNG, JPEG, WebP) | ✅ |
 | Image convert (to PNG, JPEG, WebP; metadata removed) | ✅ |
 | Unlock (remove a password or permission limits) | ✅ |

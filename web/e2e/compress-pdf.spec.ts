@@ -95,3 +95,80 @@ test('explains password-protected input', async ({ page }) => {
   await page.locator('input[type=file]').setInputFiles(fixture('encrypted-user.pdf'));
   await expect(page.getByRole('alert')).toContainText('password-protected');
 });
+
+test('takes a resolution and quality of its own under More options', async ({ page }) => {
+  await page.goto('./#/compress-pdf');
+  await opened(page, 'Compress PDF');
+  await page.locator('input[type=file]').setInputFiles(fixture('photos.pdf'));
+  await page.getByText('More options').click();
+  await page.getByRole('radio', { name: '72 ppi: screen only' }).check();
+  // No level has 72 ppi: none is shown as chosen.
+  for (const level of ['Light', 'Recommended', 'Strong']) {
+    await expect(page.getByRole('radio', { name: level, exact: true })).not.toBeChecked();
+  }
+  await expect(page.getByText('Pictures keep 72 pixels per inch')).toBeVisible();
+  // Back to a level's values: that level again.
+  await page.getByRole('radio', { name: '150 ppi: screen and home printing' }).check();
+  await expect(page.getByRole('radio', { name: 'Recommended' })).toBeChecked();
+  await page.getByRole('radio', { name: '72 ppi: screen only' }).check();
+
+  await page.getByRole('button', { name: 'Compress PDF' }).click();
+  const result = page.getByRole('region', { name: 'Result' });
+  const download = page.waitForEvent('download');
+  await result.getByRole('button', { name: 'Download' }).click();
+  const text = (await readFile(await (await download).path())).toString('latin1');
+  // The photo shown 3 inches wide, at 72 pixels per inch.
+  expect(text).toMatch(/\/Width 216\b/);
+  // Strong asks for more than 72 ppi: it wouldn't be smaller.
+  await expect(page.getByRole('button', { name: 'Try Strong' })).toHaveCount(0);
+});
+
+test('turns pictures black and white', async ({ page }) => {
+  await page.goto('./#/compress-pdf');
+  await opened(page, 'Compress PDF');
+  await page.locator('input[type=file]').setInputFiles(fixture('photos.pdf'));
+  await page.getByText('More options').click();
+  await page.getByRole('checkbox', { name: 'Pictures in black and white' }).check();
+  await page.getByRole('button', { name: 'Compress PDF' }).click();
+  const result = page.getByRole('region', { name: 'Result' });
+  const download = page.waitForEvent('download');
+  await result.getByRole('button', { name: 'Download' }).click();
+  const pdf = await readFile(await (await download).path());
+  // The picture shown 3 inches wide: its JPEG, decoded in the page.
+  const text = pdf.toString('latin1');
+  const at = text.search(/\/Width 450\b/);
+  const start = text.indexOf('stream', at) + 'stream'.length;
+  const body = pdf.subarray(text[start] === '\r' ? start + 2 : start + 1);
+  const jpeg = body.subarray(0, body.indexOf(Buffer.from([0xff, 0xd9])) + 2);
+  const spread = await page.evaluate(async (bytes) => {
+    const bitmap = await createImageBitmap(
+      new Blob([new Uint8Array(bytes)], { type: 'image/jpeg' }),
+    );
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const context = canvas.getContext('2d');
+    if (!context) return -1;
+    context.drawImage(bitmap, 0, 0);
+    const px = context.getImageData(0, 0, bitmap.width, bitmap.height).data;
+    let most = 0;
+    for (let i = 0; i < px.length; i += 4) {
+      const [r = 0, g = 0, b = 0] = px.subarray(i, i + 3);
+      most = Math.max(most, Math.abs(r - g), Math.abs(g - b));
+    }
+    return most;
+  }, Array.from(jpeg));
+  // Gray within JPEG's rounding.
+  expect(spread).toBeGreaterThanOrEqual(0);
+  expect(spread).toBeLessThanOrEqual(3);
+});
+
+test('greys out the picture options while pictures are kept exactly', async ({ page }) => {
+  await page.goto('./#/compress-pdf');
+  await opened(page, 'Compress PDF');
+  await page.getByText('More options').click();
+  await page.getByRole('checkbox', { name: 'Keep pictures exactly' }).check();
+  await expect(page.getByRole('checkbox', { name: 'Pictures in black and white' })).toBeDisabled();
+  await expect(page.getByRole('slider', { name: 'Picture quality' })).toBeDisabled();
+  // Choosing a level shrinks pictures again.
+  await page.getByRole('radio', { name: 'Strong' }).check();
+  await expect(page.getByRole('checkbox', { name: 'Keep pictures exactly' })).not.toBeChecked();
+});

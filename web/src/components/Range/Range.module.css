@@ -1,0 +1,24 @@
+.range {
+  display: grid;
+  gap: var(--space-1);
+  padding-block: var(--space-2);
+  border-bottom: 1px solid var(--rule);
+}
+.label {
+  display: flex;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 700;
+}
+.value {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.range input {
+  width: 100%;
+  min-height: var(--tap);
+  margin: 0;
+  accent-color: var(--pen);
+  cursor: pointer;
+}
