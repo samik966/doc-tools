@@ -47,6 +47,7 @@ pub struct PageNumbers<'a> {
     pub start: u32,
     /// Index of the first page to number; earlier pages (a cover) stay blank.
     pub first_page: usize,
+    /// Font size, shrunk on pages where the text would overrun the margins.
     pub size: f32,
     /// Distance from the page edges.
     pub margin: f32,
@@ -166,6 +167,8 @@ impl Face {
 
 /// Helvetica's cap height, per unit of font size (AFM `CapHeight 718`).
 const CAP_HEIGHT: f32 = 0.718;
+/// The smallest size page numbers shrink to, in points.
+const MIN_FIT_SIZE: f32 = 4.0;
 /// Share of the available length a fitted watermark takes.
 const WATERMARK_FILL: f32 = 0.7;
 const WATERMARK_GRAY: f32 = 0.5;
@@ -197,7 +200,15 @@ pub fn page_numbers(file: &Files, options: &PageNumbers<'_>) -> Result<Vec<u8>, 
         }
         let number = |i: usize| u64::from(o.start) + (i - o.first_page) as u64;
         let text = expand(o.template, number(index), number(count - 1));
-        let width = face.width(&text) * o.size;
+        // Shrunk to fit between the margins: custom formats can be long.
+        let unit = face.width(&text);
+        let room = w - 2.0 * o.margin;
+        let size = if unit * o.size > room && unit > 0.0 {
+            (room / unit).max(MIN_FIT_SIZE)
+        } else {
+            o.size
+        };
+        let width = unit * size;
         let x = match o.position {
             Position::TopLeft | Position::BottomLeft => o.margin,
             Position::TopCenter | Position::BottomCenter => (w - width) / 2.0,
@@ -205,13 +216,13 @@ pub fn page_numbers(file: &Files, options: &PageNumbers<'_>) -> Result<Vec<u8>, 
         };
         let y = match o.position {
             Position::TopLeft | Position::TopCenter | Position::TopRight => {
-                h - o.margin - face.cap_height() * o.size
+                h - o.margin - face.cap_height() * size
             }
             _ => o.margin,
         };
         Ok(Some(Text {
             bytes: face.encode(&text),
-            size: o.size,
+            size,
             gray: 0.0,
             matrix: [1.0, 0.0, 0.0, 1.0, x, y],
         }))
@@ -554,6 +565,35 @@ mod tests {
         let size = before(" Tf")[0];
         let m = before(" Tm");
         (size, [m[0], m[1], m[2], m[3], m[4], m[5]])
+    }
+
+    #[test]
+    fn shrinks_long_page_numbers_to_fit_between_the_margins() {
+        let f = Files::from_vecs(vec![fixture("text-2p.pdf")]);
+        // 50 W's at 14 pt: about 660 pt, wider than any page here.
+        let wide = "W".repeat(50);
+        let template = &format!("{wide} {{n}}");
+        let options = PageNumbers {
+            template,
+            size: 14.0,
+            ..NUMBERS
+        };
+        let pdf = page_numbers(&f, &options).unwrap();
+        let src = f.open(0).unwrap();
+        let g = Geometry::of(&src, PageSpec::from(0)).unwrap();
+        let w = g.x1 - g.x0;
+        for stream in overlays(&pdf) {
+            let (size, m) = text_placement(&stream);
+            assert!(size < 14.0, "{size}");
+            let width = Font::Helvetica.width(&encode(&format!("{wide} 1")).unwrap()) * size;
+            assert!(
+                m[4] >= NUMBERS.margin - 0.5 && m[4] + width <= w - NUMBERS.margin + 0.5,
+                "{m:?}"
+            );
+        }
+        // Short text keeps its size.
+        let (size, _) = text_placement(&overlays(&page_numbers(&f, &NUMBERS).unwrap())[0]);
+        assert_eq!(size, NUMBERS.size);
     }
 
     #[test]
