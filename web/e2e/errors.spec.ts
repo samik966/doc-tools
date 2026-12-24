@@ -118,6 +118,7 @@ test('cancels a running job and runs it again', async ({ page, context }) => {
   await expect(page.getByRole('status')).toHaveCount(0);
   await expect(page.getByRole('alert')).toHaveCount(0);
   await expect(convert).toBeEnabled();
+  await expect(convert).toBeFocused();
 
   release();
   await convert.click();
