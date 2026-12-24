@@ -11,21 +11,27 @@ const tooLarge = () => new EngineError('too_large', 'The image is too large for 
 
 /**
  * A 2D canvas of the given size; throws `too_large` if the browser can't make
- * one. A browser without Display P3 canvases gives an sRGB one instead, and
- * encodes it untagged as before.
+ * one. A browser without Display P3 canvases gives an sRGB one instead (or
+ * one made again in sRGB, where it rejects the option), encoded untagged as
+ * before.
  */
 export function canvas2d(
   width: number,
   height: number,
   colorSpace: PredefinedColorSpace = 'srgb',
 ): { canvas: OffscreenCanvas; context: OffscreenCanvasRenderingContext2D } {
-  try {
-    const canvas = new OffscreenCanvas(width, height);
-    const context = canvas.getContext('2d', { colorSpace });
-    if (context) return { canvas, context };
-  } catch {
-    // Too large: reported below.
-  }
+  const make = (space: PredefinedColorSpace) => {
+    try {
+      const canvas = new OffscreenCanvas(width, height);
+      const context = canvas.getContext('2d', { colorSpace: space });
+      if (context) return { canvas, context };
+    } catch {
+      // Too large, or the colour space rejected: tried again or reported below.
+    }
+    return undefined;
+  };
+  const made = make(colorSpace) ?? (colorSpace === 'srgb' ? undefined : make('srgb'));
+  if (made) return made;
   throw tooLarge();
 }
 

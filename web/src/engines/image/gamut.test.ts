@@ -115,6 +115,9 @@ describe('isWideGamut', () => {
     );
     expect(await isWideGamut(png(pngChunk('sRGB', [0])))).toBe(false);
     expect(await isWideGamut(png(pngChunk('iCCP', bytes('x\0', [0], [1, 2, 3]))))).toBe(false);
+    // A deflate bomb is cut off, not inflated whole.
+    const bomb = await deflate(new Uint8Array(8 * 1024 * 1024));
+    expect(await isWideGamut(png(pngChunk('iCCP', bytes('x\0', [0], bomb))))).toBe(false);
   });
 
   it("reads a WebP's ICCP chunk", async () => {
@@ -137,6 +140,24 @@ describe('isWideGamut', () => {
     expect(await isWideGamut(heif(bytes('nclx', [0, 12, 0, 13, 0, 0, 0x80])))).toBe(true);
     expect(await isWideGamut(heif(bytes('nclx', [0, 1, 0, 13, 0, 0, 0x80])))).toBe(false);
     expect(await isWideGamut(heif(bytes('prof', profile(P3))))).toBe(true);
+    // Unspecified primaries say nothing; a profile wins over them.
+    const colr = (body: Uint8Array) => box('colr', body);
+    const two = bytes(
+      box('ftyp', bytes('avif', [0, 0, 0, 0])),
+      box(
+        'meta',
+        bytes([0, 0, 0, 0]),
+        box(
+          'iprp',
+          box(
+            'ipco',
+            colr(bytes('nclx', [0, 2, 0, 13, 0, 0, 0])),
+            colr(bytes('prof', profile(P3))),
+          ),
+        ),
+      ),
+    );
+    expect(await isWideGamut(two)).toBe(true);
   });
 
   it('treats untagged and cut-short files as sRGB', async () => {

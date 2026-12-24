@@ -108,28 +108,36 @@ function webpProfile(webp: Uint8Array): Tag | undefined {
   return undefined;
 }
 
-/** HEIF and AVIF: the first `colr` property, under meta → iprp → ipco. */
+/**
+ * HEIF and AVIF: the `colr` properties under meta → iprp → ipco. A profile
+ * wins over coded primaries, and "unspecified" primaries (2) say nothing.
+ */
 function heifTag(file: Uint8Array): Tag | undefined {
-  const find = (from: number, to: number, path: string[]): Tag | undefined => {
+  const found: Tag[] = [];
+  const walk = (from: number, to: number, path: string[]) => {
     for (let i = from; i + 8 <= to; ) {
       let size = u32(file, i);
       const kind = ascii(file, i + 4);
       if (size === 0) size = to - i;
-      if (size < 8) return undefined;
+      if (size < 8) return;
       const end = Math.min(i + size, to);
       if (kind === path[0]) {
         // meta is a full box: version and flags come first.
         const start = i + 8 + (kind === 'meta' ? 4 : 0);
-        if (path.length > 1) return find(start, end, path.slice(1));
-        const type = ascii(file, i + 8);
-        if (type === 'nclx') return { primaries: u16(file, i + 12) };
-        if (type === 'prof' || type === 'rICC') return { profile: file.subarray(i + 12, end) };
+        if (path.length > 1) walk(start, end, path.slice(1));
+        else {
+          const type = ascii(file, i + 8);
+          const primaries = u16(file, i + 12);
+          if (type === 'nclx' && primaries !== 2) found.push({ primaries });
+          if (type === 'prof' || type === 'rICC')
+            found.push({ profile: file.subarray(i + 12, end) });
+        }
       }
       i += size;
     }
-    return undefined;
   };
-  return find(0, file.length, ['meta', 'iprp', 'ipco', 'colr']);
+  walk(0, file.length, ['meta', 'iprp', 'ipco', 'colr']);
+  return found.find((t) => t.profile) ?? found[0];
 }
 
 /** Whether an RGB matrix profile's primaries span a gamut wider than sRGB's. */
@@ -160,13 +168,35 @@ function area([[ax, ay], [bx, by], [cx, cy]]: Triangle): number {
   return Math.abs((bx - ax) * (cy - ay) - (cx - ax) * (by - ay)) / 2;
 }
 
-/** zlib data inflated by the browser, or undefined when it is damaged. */
+/** Larger than any real ICC profile: inflating stops past it. */
+const MAX_PROFILE = 4 * 1024 * 1024;
+
+/** zlib data inflated by the browser, or undefined when it is damaged or too large. */
 async function inflate(data: Uint8Array): Promise<Uint8Array | undefined> {
   try {
-    const stream = new Blob([data as Uint8Array<ArrayBuffer>])
+    const reader = new Blob([data as Uint8Array<ArrayBuffer>])
       .stream()
-      .pipeThrough(new DecompressionStream('deflate'));
-    return new Uint8Array(await new Response(stream).arrayBuffer());
+      .pipeThrough(new DecompressionStream('deflate'))
+      .getReader();
+    const parts: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > MAX_PROFILE) {
+        await reader.cancel();
+        return undefined;
+      }
+      parts.push(value);
+    }
+    const out = new Uint8Array(size);
+    let at = 0;
+    for (const p of parts) {
+      out.set(p, at);
+      at += p.length;
+    }
+    return out;
   } catch {
     return undefined;
   }
