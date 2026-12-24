@@ -344,7 +344,15 @@ pub fn palette(rgba: &[u8], n: usize) -> (Vec<Colour>, f32) {
     if entries.is_empty() {
         return (vec![[0.0; 4]], 0.0);
     }
-    let mut boxes = vec![(0, entries.len(), stats(&entries).1)];
+    // Opaque and translucent pixels never share a colour: a mean of both
+    // would make opaque pixels slightly see-through.
+    entries.sort_unstable_by_key(|e| !opaque(&e.c));
+    let solid = entries.partition_point(|e| opaque(&e.c));
+    let mut boxes: Vec<Box> = [(0, solid), (solid, entries.len())]
+        .into_iter()
+        .filter(|(lo, hi)| hi > lo)
+        .map(|(lo, hi)| (lo, hi, entries.get(lo..hi).map_or(0.0, |r| stats(r).1)))
+        .collect();
     while boxes.len() < n && split(&mut entries, &mut boxes) {}
     let mut colours: Vec<Colour> = boxes
         .iter()
@@ -353,15 +361,18 @@ pub fn palette(rgba: &[u8], n: usize) -> (Vec<Colour>, f32) {
 
     // k-means over the histogram: each colour moves to the mean of the
     // entries nearest to it, until the error stops falling.
-    let total = entries.iter().map(|e| e.w).sum::<f32>() + clear.unwrap_or(0.0);
+    // Averaged over visible pixels: a transparent margin hides no banding.
+    let total = entries.iter().map(|e| e.w).sum::<f32>();
     let mut error = f32::INFINITY;
     for _ in 0..KMEANS_ROUNDS {
-        let nearest = Nearest::new(&colours);
+        let solid = Nearest::among(&colours, Some(true));
+        let soft = Nearest::among(&colours, Some(false));
         let mut sums = vec![([0.0f64; 4], 0.0f64); colours.len()];
         let mut sse = 0.0f64;
         let mut guess = 0;
         for e in &entries {
-            let (i, d) = nearest.find(&e.c, guess);
+            let group = if opaque(&e.c) { &solid } else { &soft };
+            let (i, d) = group.find(&e.c, guess);
             guess = i;
             sse += f64::from(d * e.w);
             if let Some((sum, w)) = sums.get_mut(i) {
@@ -387,6 +398,11 @@ pub fn palette(rgba: &[u8], n: usize) -> (Vec<Colour>, f32) {
         colours.push([0.0; 4]);
     }
     (colours, error)
+}
+
+/// Whether a colour in the weighted space is fully opaque.
+fn opaque(c: &Colour) -> bool {
+    c[0] >= WEIGHT[0]
 }
 
 /// The direction of most variance, by power iteration on the covariance.
@@ -434,28 +450,49 @@ pub struct Nearest {
 
 impl Nearest {
     pub fn new(colours: &[Colour]) -> Self {
-        let axis = principal(colours);
+        Self::among(colours, None)
+    }
+
+    /// Searches only the opaque colours (`Some(true)`) or the translucent
+    /// ones (`Some(false)`); indices stay those of `colours`. With none of
+    /// that kind, searches them all.
+    pub fn among(colours: &[Colour], opaque_only: Option<bool>) -> Self {
+        let kind = |c: &Colour| opaque_only.is_none_or(|o| opaque(c) == o);
+        let any = colours.iter().any(kind);
+        let member = |c: &Colour| !any || kind(c);
+        let kept: Vec<Colour> = colours.iter().copied().filter(|c| member(c)).collect();
+        let axis = principal(&kept);
+        drop(kept);
         let mut sorted: Vec<(f32, usize)> = colours
             .iter()
             .enumerate()
+            .filter(|(_, c)| member(c))
             .map(|(i, c)| (dot(c, &axis), i))
             .collect();
         sorted.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        // Others are infinitely far: a guess among them is never kept.
         let safe = colours
             .iter()
             .enumerate()
             .map(|(i, a)| {
+                if !member(a) {
+                    return -1.0;
+                }
                 colours
                     .iter()
                     .enumerate()
-                    .filter(|&(j, _)| j != i)
+                    .filter(|&(j, b)| j != i && member(b))
                     .map(|(_, b)| distance(a, b))
                     .fold(f32::INFINITY, f32::min)
                     / 4.0
             })
             .collect();
+        let colours = colours
+            .iter()
+            .map(|c| if member(c) { *c } else { [f32::INFINITY; 4] })
+            .collect();
         Self {
-            colours: colours.to_vec(),
+            colours,
             axis,
             sorted,
             safe,
@@ -542,6 +579,11 @@ fn spread(row: &mut [Colour], i: usize, err: &Colour, share: f32) {
 pub fn remap(rgba: &[u8], width: usize, palette: &[[u8; 4]]) -> Vec<u8> {
     let colours: Vec<Colour> = palette.iter().map(|&p| to_space(p)).collect();
     let nearest = Nearest::new(&colours);
+    // Opaque pixels are matched to opaque colours only, and take no alpha
+    // error from translucent neighbours; translucent ones to translucent
+    // colours, as the palette was made.
+    let solid = Nearest::among(&colours, Some(true));
+    let soft = Nearest::among(&colours, Some(false));
     let mut out = vec![0u8; rgba.len() / 4];
     // Error for this row and the next, one pixel of margin on each side.
     let mut here = vec![[0.0f32; 4]; width + 2];
@@ -550,6 +592,7 @@ pub fn remap(rgba: &[u8], width: usize, palette: &[[u8; 4]]) -> Vec<u8> {
     // Dithered colours repeat: remembered at 8 bits a channel, which moves
     // a pixel by at most half a step before it is matched.
     let mut dithered = Cache::new();
+    let mut dithered_solid = Cache::new();
     // Source colours in the palette exactly, for areas with no error.
     let mut exact = Cache::new();
     for (y, (line, indices)) in rgba
@@ -586,7 +629,12 @@ pub fn remap(rgba: &[u8], width: usize, palette: &[[u8; 4]]) -> Vec<u8> {
                 }
             }
             let base = to_space(p);
-            let a = (base[0] + e[0]).clamp(0.0, WEIGHT[0]);
+            let is_solid = p[3] == 255;
+            let a = if is_solid {
+                WEIGHT[0]
+            } else {
+                (base[0] + e[0]).clamp(0.0, WEIGHT[0])
+            };
             let alpha = a / WEIGHT[0];
             let c: Colour = [
                 a,
@@ -598,11 +646,16 @@ pub fn remap(rgba: &[u8], width: usize, palette: &[[u8; 4]]) -> Vec<u8> {
                 .iter()
                 .zip(WEIGHT)
                 .fold(0u32, |k, (&v, w)| (k << 8) | byte(v / w));
-            let i = match dithered.get(k) {
+            let (cache, search) = if is_solid {
+                (&mut dithered_solid, &solid)
+            } else {
+                (&mut dithered, &soft)
+            };
+            let i = match cache.get(k) {
                 Some(i) => usize::from(i),
                 None => {
-                    let (i, _) = nearest.find(&c, guess);
-                    dithered.set(k, i as u16);
+                    let (i, _) = search.find(&c, guess);
+                    cache.set(k, i as u16);
                     i
                 }
             };

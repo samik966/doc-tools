@@ -426,3 +426,49 @@ fn keeps_an_opaque_image_with_very_many_colours_opaque() {
     assert!(!png.windows(4).any(|c| c == b"tRNS"));
     assert!(decode(&png).rgba.chunks(4).all(|p| p[3] == 255));
 }
+
+#[test]
+fn keeps_opaque_pixels_opaque_beside_soft_edges() {
+    // Opaque noise inside, a soft transparent edge around it.
+    let (w, h) = (200u32, 160u32);
+    let mut v = 7u32;
+    let mut rgba = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            v ^= v << 13;
+            v ^= v >> 17;
+            v ^= v << 5;
+            let [r, g, b, _] = v.to_le_bytes();
+            let edge = x.min(y).min(w - 1 - x).min(h - 1 - y);
+            let a = if edge >= 12 { 255 } else { (edge * 21) as u8 };
+            rgba.extend_from_slice(&[r, g, b, a]);
+        }
+    }
+    let (png, _, _) =
+        palette_png(reduce_rgba(&rgba, w, h, Some(0.0)).unwrap_or_else(|e| panic!("{e:?}")));
+    let out = decode(&png).rgba;
+    for (o, i) in out.chunks(4).zip(rgba.chunks(4)) {
+        assert_eq!(o[3] == 255, i[3] == 255, "{i:?} became {o:?}");
+    }
+}
+
+#[test]
+fn judges_banding_by_visible_pixels_only() {
+    // The fixture is refused at 75%; a wide transparent margin mustn't
+    // change that.
+    let inner = decode(include_bytes!("../../../../tests/fixtures/gradient.png"));
+    let (w, h) = (inner.width as usize, inner.height as usize);
+    let (pw, ph) = (w * 3, h * 3);
+    let mut rgba = vec![0u8; pw * ph * 4];
+    for y in 0..h {
+        let to = ((y + h) * pw + w) * 4;
+        rgba[to..to + w * 4].copy_from_slice(&inner.rgba[y * w * 4..(y + 1) * w * 4]);
+    }
+    let reduce =
+        |rgba: &[u8], w: usize, h: usize| reduce_rgba(rgba, w as u32, h as u32, Some(0.75));
+    assert!(matches!(
+        reduce(&inner.rgba, w, h),
+        Ok(Outcome::TooDetailed)
+    ));
+    assert!(matches!(reduce(&rgba, pw, ph), Ok(Outcome::TooDetailed)));
+}
