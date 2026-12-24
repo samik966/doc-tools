@@ -172,6 +172,11 @@ async function compressOne(file: File, options: CompressOptions): Promise<Compre
     const size = sizeFromHeader(new DataView(head.buffer));
     const kept = size && (await stripped(file, format, { width: size[0], height: size[1] }));
     if (kept) return kept;
+    // Never a still frame in place of an animation without saying so.
+    throw new EngineError(
+      'animated',
+      `${file.name} is animated and can't be compressed without losing its animation. To keep its first frame, choose JPEG under More options.`,
+    );
   }
   const full = await decode(file);
   const original = { width: full.width, height: full.height };
@@ -185,6 +190,14 @@ async function compressOne(file: File, options: CompressOptions): Promise<Compre
         resizeHeight: height,
         resizeQuality: 'high',
       });
+      // A browser that ignores the resize options: scale by drawing.
+      if (bitmap.width !== width || bitmap.height !== height) {
+        bitmap.close();
+        const target = canvas2d(width, height);
+        target.context.imageSmoothingQuality = 'high';
+        target.context.drawImage(full, 0, 0, width, height);
+        bitmap = target.canvas.transferToImageBitmap();
+      }
     } finally {
       full.close();
     }
