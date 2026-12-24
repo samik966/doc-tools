@@ -12,6 +12,8 @@
   display: grid;
   gap: var(--space-3);
 }
+/* Disabled: text turns muted (still 4.5:1) rather than fading. */
 .options:disabled {
-  opacity: 0.5;
+  --ink: var(--muted);
+  color: var(--muted);
 }

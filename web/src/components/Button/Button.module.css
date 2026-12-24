@@ -15,8 +15,10 @@
     transform var(--duration-press) var(--ease-out),
     background-color var(--duration-fast) ease;
 }
+/* Disabled: muted text and no fill, still readable (not faded). */
 .button:disabled {
-  opacity: 0.45;
+  color: var(--muted);
+  box-shadow: none;
   cursor: not-allowed;
 }
 .button:not(:disabled):active {
@@ -30,6 +32,10 @@
   color: var(--on-pen);
   font-size: var(--text-md);
   font-weight: 700;
+}
+.primary:disabled {
+  background: transparent;
+  border-color: var(--rule-strong);
 }
 .secondary {
   background: var(--paper);
