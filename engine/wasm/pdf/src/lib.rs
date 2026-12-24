@@ -177,7 +177,9 @@ pub fn organize(data: Vec<u8>, pages: Vec<u32>, turns: Vec<u8>) -> Result<Vec<u8
 
 /// Add page numbers. `template` holds `{n}` and `{total}`; `position` indexes
 /// `pdf_ops::Position::ALL`; `first_page` is 0-based. Sizes are in points.
+/// `font`: the file `stamp_font` names for the template, if any.
 #[wasm_bindgen]
+#[allow(clippy::too_many_arguments)] // wasm-bindgen exports take flat arguments
 pub fn page_numbers(
     data: Vec<u8>,
     template: &str,
@@ -186,6 +188,7 @@ pub fn page_numbers(
     first_page: u32,
     size: f32,
     margin: f32,
+    font: Option<Vec<u8>>,
 ) -> Result<Vec<u8>, JsError> {
     let position = *pdf_ops::Position::ALL
         .get(usize::from(position))
@@ -197,11 +200,21 @@ pub fn page_numbers(
         first_page: first_page as usize, // usize is 32 bits on wasm32
         size,
         margin,
+        font: font.as_deref(),
     };
     pdf_ops::page_numbers(&single(data), &options).map_err(to_js)
 }
 
+/// The bundled font file a stamp's text needs (`page_numbers`' and
+/// `watermark`'s `font`), or `undefined` when the standard Helvetica can show
+/// it. Page numbers are regular, watermarks bold.
+#[wasm_bindgen]
+pub fn stamp_font(text: &str, bold: bool) -> Option<String> {
+    pdf_ops::stamp_font(text, bold).map(str::to_owned)
+}
+
 /// Add a text watermark to every page. `size` 0 fits the text to each page.
+/// `font`: the file `stamp_font` names for the text, if any.
 #[wasm_bindgen]
 pub fn watermark(
     data: Vec<u8>,
@@ -209,12 +222,14 @@ pub fn watermark(
     size: f32,
     opacity: f32,
     diagonal: bool,
+    font: Option<Vec<u8>>,
 ) -> Result<Vec<u8>, JsError> {
     let options = pdf_ops::Watermark {
         text,
         size: (size != 0.0).then_some(size),
         opacity,
         diagonal,
+        font: font.as_deref(),
     };
     pdf_ops::watermark(&single(data), &options).map_err(to_js)
 }

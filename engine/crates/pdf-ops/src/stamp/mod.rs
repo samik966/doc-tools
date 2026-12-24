@@ -1,14 +1,18 @@
 //! Stamps: page numbers and text watermarks drawn over existing pages.
 //!
 //! Each stamped page gets a Form XObject overlay (see [`PageSpec::overlay`])
-//! holding real text in a standard font, laid out in the page's visible
-//! area as displayed: rotated pages get upright stamps.
+//! holding real text, laid out in the page's visible area as displayed:
+//! rotated pages get upright stamps. Text the standard Helvetica can show
+//! uses it, with nothing embedded; other text is drawn in an embedded subset
+//! of Liberation Sans, which has Helvetica's widths (see [`stamp_font`]).
 
 mod font;
 
 use crate::{Error, Files, Geometry, Output, PageSpec};
 use font::{encode, Font};
+use pdf_writer::types::FontFlags;
 use pdf_writer::{Content, Name, Rect, Str};
+use std::collections::BTreeMap;
 
 /// Where page numbers go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +50,8 @@ pub struct PageNumbers<'a> {
     pub size: f32,
     /// Distance from the page edges.
     pub margin: f32,
+    /// The file [`stamp_font`] names for the template, if it names one.
+    pub font: Option<&'a [u8]>,
 }
 
 /// Text watermark options.
@@ -59,6 +65,103 @@ pub struct Watermark<'a> {
     pub opacity: f32,
     /// Along the page's diagonal, bottom-left to top-right; otherwise horizontal.
     pub diagonal: bool,
+    /// The file [`stamp_font`] names for the text, if it names one.
+    pub font: Option<&'a [u8]>,
+}
+
+/// The bundled font file (`web/src/platform/fonts/<name>.woff`) a stamp's
+/// text needs, or `None` when Helvetica can show it. Page numbers are
+/// regular, watermarks bold.
+pub fn stamp_font(text: &str, bold: bool) -> Option<&'static str> {
+    encode(text).is_none().then_some(if bold {
+        "liberation-sans-bold-ext"
+    } else {
+        "liberation-sans-regular-ext"
+    })
+}
+
+/// The font a stamp is drawn in.
+enum Face {
+    /// A standard font: nothing embedded, text in WinAnsi.
+    Standard(Font),
+    /// An embedded TrueType font, subset to the characters a stamp can draw,
+    /// with its glyph ids as codes.
+    Embedded {
+        font: pdf_font::Font,
+        bold: bool,
+        subset: pdf_font::Subset,
+        /// Glyph (in `font`) → the character it draws, for `ToUnicode`.
+        text: BTreeMap<u16, char>,
+    },
+}
+
+impl Face {
+    /// Helvetica where it can show `text`, else the embedded `file` subset
+    /// to `text`'s characters: `text` holds every character the stamp draws.
+    /// [`Error::UnsupportedText`] when neither has every character, and
+    /// [`Error::BadRequest`] when the file [`stamp_font`] names is missing.
+    fn for_text(text: &str, bold: bool, file: Option<&[u8]>) -> Result<Face, Error> {
+        if encode(text).is_some() {
+            return Ok(Face::Standard(if bold {
+                Font::HelveticaBold
+            } else {
+                Font::Helvetica
+            }));
+        }
+        let font =
+            pdf_font::Font::parse(file.ok_or(Error::BadRequest)?).ok_or(Error::BadRequest)?;
+        let mut glyphs = BTreeMap::new();
+        for c in text.chars().filter(|c| !c.is_control()) {
+            glyphs.insert(font.glyph(c).ok_or(Error::UnsupportedText)?, c);
+        }
+        // Renumbered: the subset drops the other glyphs' metrics.
+        let subset = font
+            .subset_renumbered(glyphs.keys().copied())
+            .ok_or(Error::BadRequest)?;
+        Ok(Face::Embedded {
+            font,
+            bold,
+            subset,
+            text: glyphs,
+        })
+    }
+
+    /// Width of `text` at size 1, in text space units.
+    fn width(&self, text: &str) -> f32 {
+        match self {
+            Face::Standard(font) => encode(text).map_or(0.0, |t| font.width(&t)),
+            Face::Embedded { font, .. } => {
+                let units: u32 = text
+                    .chars()
+                    .filter_map(|c| font.glyph(c))
+                    .map(|g| u32::from(font.advance(g)))
+                    .sum();
+                units as f32 / f32::from(font.units_per_em)
+            }
+        }
+    }
+
+    /// Capital height per unit of font size.
+    fn cap_height(&self) -> f32 {
+        match self {
+            Face::Standard(_) => CAP_HEIGHT,
+            Face::Embedded { font, .. } => {
+                f32::from(font.cap_height) / f32::from(font.units_per_em)
+            }
+        }
+    }
+
+    /// `text` as the font's character codes.
+    fn encode(&self, text: &str) -> Vec<u8> {
+        match self {
+            Face::Standard(_) => encode(text).unwrap_or_default(),
+            Face::Embedded { font, subset, .. } => text
+                .chars()
+                .filter_map(|c| subset.id(font.glyph(c)?))
+                .flat_map(u16::to_be_bytes)
+                .collect(),
+        }
+    }
 }
 
 /// Helvetica's cap height, per unit of font size (AFM `CapHeight 718`).
@@ -71,7 +174,8 @@ const MAX_SIZE: f32 = 1000.0;
 /// Add page numbers. Bookmarks, forms and other document-level entries are kept.
 ///
 /// Errors: [`Error::NoInput`], the file's open error,
-/// [`Error::UnsupportedText`] for a template with non-Latin characters,
+/// [`Error::UnsupportedText`] for a template with characters the font
+/// lacks, [`Error::BadRequest`] without the font [`stamp_font`] names,
 /// [`Error::PageOutOfRange`] when `first_page` is past the end, and
 /// [`Error::BadRequest`] for a size or margin out of range.
 pub fn page_numbers(file: &Files, options: &PageNumbers<'_>) -> Result<Vec<u8>, Error> {
@@ -79,8 +183,9 @@ pub fn page_numbers(file: &Files, options: &PageNumbers<'_>) -> Result<Vec<u8>, 
     if !valid_size(o.size) || !(o.margin.is_finite() && o.margin >= 0.0) {
         return Err(Error::BadRequest);
     }
-    let template = encode(o.template).ok_or(Error::UnsupportedText)?;
-    stamp(file, Font::Helvetica, 1.0, |index, count, (w, h)| {
+    // Digits are what the template gains: checked with them.
+    let face = Face::for_text(&format!("{}0123456789", o.template), false, o.font)?;
+    stamp(file, &face, 1.0, |index, count, (w, h)| {
         if o.first_page >= count {
             return Err(Error::PageOutOfRange {
                 page: o.first_page,
@@ -91,8 +196,8 @@ pub fn page_numbers(file: &Files, options: &PageNumbers<'_>) -> Result<Vec<u8>, 
             return Ok(None);
         }
         let number = |i: usize| u64::from(o.start) + (i - o.first_page) as u64;
-        let text = expand(&template, number(index), number(count - 1));
-        let width = Font::Helvetica.width(&text) * o.size;
+        let text = expand(o.template, number(index), number(count - 1));
+        let width = face.width(&text) * o.size;
         let x = match o.position {
             Position::TopLeft | Position::BottomLeft => o.margin,
             Position::TopCenter | Position::BottomCenter => (w - width) / 2.0,
@@ -100,12 +205,12 @@ pub fn page_numbers(file: &Files, options: &PageNumbers<'_>) -> Result<Vec<u8>, 
         };
         let y = match o.position {
             Position::TopLeft | Position::TopCenter | Position::TopRight => {
-                h - o.margin - CAP_HEIGHT * o.size
+                h - o.margin - face.cap_height() * o.size
             }
             _ => o.margin,
         };
         Ok(Some(Text {
-            bytes: text,
+            bytes: face.encode(&text),
             size: o.size,
             gray: 0.0,
             matrix: [1.0, 0.0, 0.0, 1.0, x, y],
@@ -116,7 +221,8 @@ pub fn page_numbers(file: &Files, options: &PageNumbers<'_>) -> Result<Vec<u8>, 
 /// Add a text watermark to every page, centred, in semi-transparent gray.
 ///
 /// Errors: [`Error::NoInput`], the file's open error,
-/// [`Error::UnsupportedText`] for non-Latin characters, and
+/// [`Error::UnsupportedText`] for characters the font lacks,
+/// [`Error::BadRequest`] without the font [`stamp_font`] names, and
 /// [`Error::BadRequest`] for empty text or a size or opacity out of range.
 pub fn watermark(file: &Files, options: &Watermark<'_>) -> Result<Vec<u8>, Error> {
     let o = *options;
@@ -124,10 +230,11 @@ pub fn watermark(file: &Files, options: &Watermark<'_>) -> Result<Vec<u8>, Error
     if o.text.trim().is_empty() || !opacity_ok || !o.size.is_none_or(valid_size) {
         return Err(Error::BadRequest);
     }
-    let text = encode(o.text).ok_or(Error::UnsupportedText)?;
-    let font = Font::HelveticaBold;
-    let unit_width = font.width(&text);
-    stamp(file, font, o.opacity, |_, _, (w, h)| {
+    let face = Face::for_text(o.text, true, o.font)?;
+    let unit_width = face.width(o.text);
+    let cap = face.cap_height();
+    let bytes = face.encode(o.text);
+    stamp(file, &face, o.opacity, |_, _, (w, h)| {
         // Direction of the baseline: the diagonal's unit vector, or +x.
         // (Square roots only: trigonometry would add a libm to the wasm.)
         let diagonal = (w * w + h * h).sqrt();
@@ -138,14 +245,14 @@ pub fn watermark(file: &Files, options: &Watermark<'_>) -> Result<Vec<u8>, Error
         };
         // The text's box (width × cap height per unit of size), turned onto
         // the baseline, must stay inside the page in both directions.
-        let across = unit_width * cos + CAP_HEIGHT * sin;
-        let up = unit_width * sin + CAP_HEIGHT * cos;
+        let across = unit_width * cos + cap * sin;
+        let up = unit_width * sin + cap * cos;
         let fit = WATERMARK_FILL * (w / across).min(h / up);
         let size = o.size.map_or(fit, |s| s.min(fit)).min(MAX_SIZE);
         // Centre the text's box (width × cap height) on the page centre.
-        let (dx, dy) = (-unit_width * size / 2.0, -CAP_HEIGHT * size / 2.0);
+        let (dx, dy) = (-unit_width * size / 2.0, -cap * size / 2.0);
         Ok(Some(Text {
-            bytes: text.clone(),
+            bytes: bytes.clone(),
             size,
             gray: WATERMARK_GRAY,
             matrix: [
@@ -161,36 +268,22 @@ pub fn watermark(file: &Files, options: &Watermark<'_>) -> Result<Vec<u8>, Error
 }
 
 /// `template` with `{n}` replaced by `n` and `{total}` by `total`.
-fn expand(template: &[u8], n: u64, total: u64) -> Vec<u8> {
-    let mut out = Vec::with_capacity(template.len() + 16);
+fn expand(template: &str, n: u64, total: u64) -> String {
+    let mut out = String::with_capacity(template.len() + 16);
     let mut rest = template;
-    while let Some((&first, tail)) = rest.split_first() {
-        if let Some(after) = rest.strip_prefix(b"{n}") {
-            push_decimal(&mut out, n);
+    while let Some(first) = rest.chars().next() {
+        if let Some(after) = rest.strip_prefix("{n}") {
+            out.push_str(&n.to_string());
             rest = after;
-        } else if let Some(after) = rest.strip_prefix(b"{total}") {
-            push_decimal(&mut out, total);
+        } else if let Some(after) = rest.strip_prefix("{total}") {
+            out.push_str(&total.to_string());
             rest = after;
         } else {
             out.push(first);
-            rest = tail;
+            rest = rest.get(first.len_utf8()..).unwrap_or_default();
         }
     }
     out
-}
-
-fn push_decimal(out: &mut Vec<u8>, mut n: u64) {
-    let start = out.len();
-    loop {
-        out.push(b'0' + (n % 10) as u8);
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    if let Some(digits) = out.get_mut(start..) {
-        digits.reverse();
-    }
 }
 
 fn valid_size(size: f32) -> bool {
@@ -200,7 +293,7 @@ fn valid_size(size: f32) -> bool {
 /// One line of text in the page's displayed space (origin at the
 /// bottom-left of the visible area as shown, after `/Rotate`).
 struct Text {
-    /// WinAnsi-encoded.
+    /// In the face's encoding.
     bytes: Vec<u8>,
     size: f32,
     gray: f32,
@@ -212,7 +305,7 @@ struct Text {
 /// page index, the page count and the displayed width and height, and
 /// returns the page's text or `None` to leave it as is. [`Error::NoPages`]
 /// when no page gets text.
-fn stamp<F>(file: &Files, font: Font, opacity: f32, mut draw: F) -> Result<Vec<u8>, Error>
+fn stamp<F>(file: &Files, face: &Face, opacity: f32, mut draw: F) -> Result<Vec<u8>, Error>
 where
     F: FnMut(usize, usize, (f32, f32)) -> Result<Option<Text>, Error>,
 {
@@ -222,11 +315,11 @@ where
     let src = file.open(0)?;
     let count = src.pages().len();
     let mut out = Output::sized_for(file.size(0));
-    let font_ref = out.alloc();
-    out.writer()
-        .type1_font(font_ref)
-        .base_font(Name(font.base_name()))
-        .encoding_predefined(Name(b"WinAnsiEncoding"));
+    let refs = matches!(face, Face::Embedded { .. }).then(|| pdf_font::Refs::new(|| out.alloc()));
+    let font_ref = match refs {
+        Some(refs) => refs.type0,
+        None => out.alloc(),
+    };
     let state = (opacity < 1.0).then(|| {
         let id = out.alloc();
         out.writer().ext_graphics(id).non_stroking_alpha(opacity);
@@ -279,6 +372,33 @@ where
     if !stamped {
         return Err(Error::NoPages);
     }
+    match face {
+        Face::Standard(font) => {
+            out.writer()
+                .type1_font(font_ref)
+                .base_font(Name(font.base_name()))
+                .encoding_predefined(Name(b"WinAnsiEncoding"));
+        }
+        Face::Embedded {
+            font,
+            bold,
+            subset,
+            text,
+        } => {
+            let style = pdf_font::Style {
+                name: if *bold {
+                    "LiberationSans-Bold"
+                } else {
+                    "LiberationSans"
+                },
+                // Beyond the Adobe standard Latin set: glyphs are addressed by id.
+                flags: FontFlags::SYMBOLIC,
+                stem_v: if *bold { 140.0 } else { 80.0 },
+            };
+            let refs = refs.ok_or(Error::BadRequest)?;
+            pdf_font::write(out.writer(), refs, font, &style, subset, text);
+        }
+    }
     let mut importer = out.importer(&src);
     importer.catalog();
     if declares_pdfa(&src) {
@@ -324,6 +444,7 @@ mod tests {
         first_page: 0,
         size: 10.0,
         margin: 24.0,
+        font: None,
     };
 
     const DRAFT: Watermark<'static> = Watermark {
@@ -331,6 +452,7 @@ mod tests {
         size: None,
         opacity: 0.3,
         diagonal: true,
+        font: None,
     };
 
     /// The decoded overlay streams of the output, one per stamped page.
@@ -353,8 +475,9 @@ mod tests {
 
     #[test]
     fn expands_templates() {
-        assert_eq!(expand(b"{n} of {total}", 7, 120), b"7 of 120");
-        assert_eq!(expand(b"{n}{n} {x} {", 0, 1), b"00 {x} {");
+        assert_eq!(expand("{n} of {total}", 7, 120), "7 of 120");
+        assert_eq!(expand("{n}{n} {x} {", 0, 1), "00 {x} {");
+        assert_eq!(expand("Стр. {n} из {total}", 3, 9), "Стр. 3 из 9");
     }
 
     #[test]
@@ -511,14 +634,70 @@ mod tests {
         assert_eq!(m[5], NUMBERS.margin);
     }
 
+    fn bundled_font(name: &str) -> Vec<u8> {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../web/src/platform/fonts")
+            .join(format!("{name}.woff"));
+        std::fs::read(&path).unwrap()
+    }
+
+    #[test]
+    fn names_a_font_only_for_text_helvetica_cannot_show() {
+        assert_eq!(stamp_font("Page {n} — £3, café", false), None);
+        assert_eq!(stamp_font("Strona {n} z {total}", false), None);
+        assert_eq!(stamp_font("Ł", false), Some("liberation-sans-regular-ext"));
+        assert_eq!(
+            stamp_font("ΠΡΟΣΧΕΔΙΟ", true),
+            Some("liberation-sans-bold-ext")
+        );
+    }
+
+    #[test]
+    fn stamps_text_in_an_embedded_font() {
+        let f = Files::from_vecs(vec![fixture("text-2p.pdf")]);
+        let regular = bundled_font("liberation-sans-regular-ext");
+        let numbers = PageNumbers {
+            template: "Стр. {n} из {total}",
+            font: Some(&regular),
+            ..NUMBERS
+        };
+        let pdf = page_numbers(&f, &numbers).unwrap();
+        qpdf_check(&pdf);
+        let has = |pdf: &[u8], s: &[u8]| pdf.windows(s.len()).any(|w| w == s);
+        assert!(has(&pdf, b"+LiberationSans"));
+        assert!(has(&pdf, b"/FontFile2"));
+        assert!(!has(&pdf, b"/Helvetica"));
+        // Two bytes a character: glyph ids.
+        assert!(overlays(&pdf)[1].contains("Tj"));
+
+        let bold = bundled_font("liberation-sans-bold-ext");
+        let mark = Watermark {
+            text: "Bản nháp",
+            font: Some(&bold),
+            ..DRAFT
+        };
+        let pdf = watermark(&f, &mark).unwrap();
+        qpdf_check(&pdf);
+        assert!(has(&pdf, b"+LiberationSans-Bold"));
+        assert_eq!(page_count(&pdf), 2);
+    }
+
     #[test]
     fn validates_input() {
         let f = Files::from_vecs(vec![fixture("text-2p.pdf")]);
+        // Text Helvetica can't show needs the font stamp_font names.
         let cyrillic = PageNumbers {
             template: "Стр. {n}",
             ..NUMBERS
         };
-        assert_eq!(page_numbers(&f, &cyrillic), Err(Error::UnsupportedText));
+        assert_eq!(page_numbers(&f, &cyrillic), Err(Error::BadRequest));
+        let font = bundled_font("liberation-sans-regular-ext");
+        let hindi = PageNumbers {
+            template: "पृष्ठ {n}",
+            font: Some(&font),
+            ..NUMBERS
+        };
+        assert_eq!(page_numbers(&f, &hindi), Err(Error::UnsupportedText));
         let past_end = PageNumbers {
             first_page: 2,
             ..NUMBERS

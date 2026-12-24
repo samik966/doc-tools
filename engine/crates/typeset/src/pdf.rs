@@ -8,11 +8,9 @@ use crate::font::FaceId;
 use crate::layout::{Fonts, Layout, OutlineItem, Page, PlacedImage};
 use crate::model::{ImageData, Link, Sides};
 use crate::Error;
-use pdf_writer::types::{
-    ActionType, AnnotationType, CidFontType, FontFlags, PageMode, SystemInfo, UnicodeCmap,
-};
+use pdf_writer::types::{ActionType, AnnotationType, FontFlags, PageMode};
 use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// Allocates object ids.
 struct Ids(i32);
@@ -81,23 +79,6 @@ fn write_images(
     written
 }
 
-/// Six capital letters naming a subset, as PDF requires: derived from the
-/// face and its glyphs, so the output is reproducible.
-fn subset_tag(face: FaceId, glyphs: &BTreeSet<u16>) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    let bytes = face
-        .postscript_name()
-        .into_bytes()
-        .into_iter()
-        .chain(glyphs.iter().flat_map(|g| g.to_be_bytes()));
-    for byte in bytes {
-        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    (0..6)
-        .map(|i| char::from(b'A' + ((hash >> (i * 8)) % 26) as u8))
-        .collect()
-}
-
 fn rgb([r, g, b]: [u8; 3]) -> (f32, f32, f32) {
     (
         f32::from(r) / 255.0,
@@ -128,42 +109,6 @@ pub fn write(
         let font = fonts
             .get_face(face)
             .ok_or_else(|| Error::MissingFont(face.file_name(false)))?;
-        let glyphs: BTreeSet<u16> = text.keys().copied().chain([0]).collect();
-        let program = font
-            .subset(&glyphs)
-            .ok_or_else(|| Error::BadFont(face.file_name(false)))?;
-        let base = format!("{}+{}", subset_tag(face, &glyphs), face.postscript_name());
-        let (type0, cid, descriptor, file, cmap) =
-            (ids.next(), ids.next(), ids.next(), ids.next(), ids.next());
-        let units = |v: i16| f32::from(v) * 1000.0 / f32::from(font.units_per_em);
-
-        pdf.type0_font(type0)
-            .base_font(Name(base.as_bytes()))
-            .encoding_predefined(Name(b"Identity-H"))
-            .descendant_font(cid)
-            .to_unicode(cmap);
-        let mut cid_font = pdf.cid_font(cid);
-        cid_font
-            .subtype(CidFontType::Type2)
-            .base_font(Name(base.as_bytes()))
-            .system_info(SystemInfo {
-                registry: Str(b"Adobe"),
-                ordering: Str(b"Identity"),
-                supplement: 0,
-            })
-            .font_descriptor(descriptor)
-            .cid_to_gid_map_predefined(Name(b"Identity"))
-            .default_width(units(font.advance(0) as i16));
-        let mut widths = cid_font.widths();
-        for &glyph in &glyphs {
-            widths.consecutive(
-                glyph,
-                [f32::from(font.advance(glyph)) * 1000.0 / f32::from(font.units_per_em)],
-            );
-        }
-        widths.finish();
-        cid_font.finish();
-
         // Symbolic: the fonts reach beyond the Adobe standard Latin set
         // (ISO 32000-1, Table 123); glyphs are addressed by id anyway.
         let mut flags = FontFlags::SYMBOLIC;
@@ -176,33 +121,19 @@ pub fn write(
         if face.family.fixed_pitch() {
             flags |= FontFlags::FIXED_PITCH;
         }
-        let [x0, y0, x1, y1] = font.bbox;
-        pdf.font_descriptor(descriptor)
-            .name(Name(base.as_bytes()))
-            .flags(flags)
-            .bbox(Rect::new(units(x0), units(y0), units(x1), units(y1)))
-            .italic_angle(font.italic_angle)
-            .ascent(units(font.ascender))
-            .descent(units(font.descender))
-            .cap_height(units(font.cap_height))
-            .stem_v(if face.bold { 140.0 } else { 80.0 })
-            .font_file2(file);
-        pdf.stream(file, &program)
-            .pair(Name(b"Length1"), program.len() as i32);
-
-        let mut unicode = UnicodeCmap::new(
-            Name(b"Custom"),
-            SystemInfo {
-                registry: Str(b"Adobe"),
-                ordering: Str(b"UCS"),
-                supplement: 0,
-            },
-        );
-        // .notdef stands for every missing character: it maps to none of them.
-        for (&glyph, &ch) in text.iter().filter(|(&glyph, _)| glyph != 0) {
-            unicode.pair(glyph, ch);
-        }
-        pdf.cmap(cmap, &unicode.finish());
+        let name = face.postscript_name();
+        let style = pdf_font::Style {
+            name: &name,
+            flags,
+            stem_v: if face.bold { 140.0 } else { 80.0 },
+        };
+        let refs = pdf_font::Refs::new(|| ids.next());
+        // Glyph ids stay the same: content streams were laid out with them.
+        let subset = font
+            .subset(text.keys().copied())
+            .ok_or_else(|| Error::BadFont(face.file_name(false)))?;
+        pdf_font::write(&mut pdf, refs, font, &style, &subset, text);
+        let type0 = refs.type0;
         names.insert(face, (format!("F{index}"), type0));
     }
 

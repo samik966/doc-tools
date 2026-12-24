@@ -19,11 +19,30 @@ test('watermarks every page', async ({ page }) => {
   expect(text).toMatch(/\/ca 0\.5/);
 });
 
-test('explains text the standard fonts cannot show', async ({ page }) => {
+test('watermarks in Cyrillic with an embedded font', async ({ page }) => {
   await page.goto('./#/watermark-pdf');
   await opened(page, 'Watermark PDF');
   await page.locator('input[type=file]').setInputFiles(fixture('text-2p.pdf'));
   await page.getByLabel('Watermark text').fill('Черновик');
   await page.getByRole('button', { name: 'Add watermark' }).click();
-  await expect(page.getByRole('alert')).toContainText('Latin letters');
+
+  const result = page.getByRole('region', { name: 'Result' });
+  await expect(result).toContainText('text-2p-watermarked.pdf');
+  const download = page.waitForEvent('download');
+  await result.getByRole('button', { name: 'Download' }).click();
+  const text = (await readFile(await (await download).path())).toString('latin1');
+  expect(text).toMatch(/\/BaseFont ?\/[A-Z]{6}\+LiberationSans-Bold/);
+  expect(text).toContain('/FontFile2');
+  expect(text).not.toContain('/Helvetica');
+  // Selectable text: Ч (U+0427) maps back from its glyph.
+  expect(text).toMatch(/<[0-9A-F]{4}> ?<0427>/);
+});
+
+test('explains scripts the bundled fonts cannot show', async ({ page }) => {
+  await page.goto('./#/watermark-pdf');
+  await opened(page, 'Watermark PDF');
+  await page.locator('input[type=file]').setInputFiles(fixture('text-2p.pdf'));
+  await page.getByLabel('Watermark text').fill('मसौदा');
+  await page.getByRole('button', { name: 'Add watermark' }).click();
+  await expect(page.getByRole('alert')).toContainText("isn't supported yet");
 });

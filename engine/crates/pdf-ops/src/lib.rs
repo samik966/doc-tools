@@ -45,4 +45,4 @@ pub use pictures::{Picture, Pictures, Source as PictureSource};
 pub use rotate::rotate;
 pub use security::{encryption, protect, unlock, Encryption};
 pub use split::split;
-pub use stamp::{page_numbers, watermark, PageNumbers, Position, Watermark};
+pub use stamp::{page_numbers, stamp_font, watermark, PageNumbers, Position, Watermark};

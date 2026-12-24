@@ -22,7 +22,7 @@ pub enum Error {
     PageOutOfRange { page: usize, count: usize },
     /// Image number `index` (0-based) can't be read or embedded.
     InvalidImage { index: usize },
-    /// Stamp text has characters the standard fonts can't show.
+    /// Stamp text has characters neither Helvetica nor the bundled font has.
     UnsupportedText,
     /// The caller's arguments don't fit together (a bug, not a user mistake).
     BadRequest,
@@ -78,7 +78,7 @@ impl fmt::Display for Error {
             ),
             Self::UnsupportedText => write!(
                 f,
-                "The text can only use Latin letters, digits and common symbols."
+                "The text uses a script that isn't supported yet. Latin, Greek, Cyrillic and Vietnamese letters work."
             ),
             Self::BadRequest => write!(f, "Something went wrong. Reload the page and try again."),
             Self::PageOutOfRange { page, count } => write!(

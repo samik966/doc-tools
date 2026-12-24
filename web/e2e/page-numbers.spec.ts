@@ -21,6 +21,43 @@ test('numbers pages from a chosen page as real text', async ({ page }) => {
   expect(text).toMatch(/\/BaseFont ?\/Helvetica/);
 });
 
+test('numbers pages in a custom format in Greek', async ({ page }) => {
+  await page.goto('./#/page-numbers');
+  await opened(page, 'Add page numbers');
+  await page.locator('input[type=file]').setInputFiles(fixture('text-2p.pdf'));
+  await page.getByRole('radio', { name: 'Custom' }).check();
+  const custom = page.getByLabel('Custom format');
+  await custom.fill('Σελίδα');
+  await expect(page.getByText('Include {n} for the page number.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Add page numbers' })).toBeDisabled();
+  await custom.fill('Σελίδα {n} από {total}');
+  await page.getByRole('button', { name: 'Add page numbers' }).click();
+
+  const result = page.getByRole('region', { name: 'Result' });
+  await expect(result).toContainText('text-2p-numbered.pdf');
+  const download = page.waitForEvent('download');
+  await result.getByRole('button', { name: 'Download' }).click();
+  const text = (await readFile(await (await download).path())).toString('latin1');
+  expect(text).toMatch(/\/BaseFont ?\/[A-Z]{6}\+LiberationSans\b/);
+  // Σ (U+03A3) maps back from its glyph.
+  expect(text).toMatch(/<[0-9A-F]{4}> ?<03A3>/);
+});
+
+test('keeps Helvetica for custom text it can show', async ({ page }) => {
+  await page.goto('./#/page-numbers');
+  await opened(page, 'Add page numbers');
+  await page.locator('input[type=file]').setInputFiles(fixture('text-2p.pdf'));
+  await page.getByRole('radio', { name: 'Custom' }).check();
+  await page.getByLabel('Custom format').fill('Página {n}');
+  await page.getByRole('button', { name: 'Add page numbers' }).click();
+  const result = page.getByRole('region', { name: 'Result' });
+  const download = page.waitForEvent('download');
+  await result.getByRole('button', { name: 'Download' }).click();
+  const text = (await readFile(await (await download).path())).toString('latin1');
+  expect(text).toMatch(/\/BaseFont ?\/Helvetica/);
+  expect(text).not.toContain('LiberationSans');
+});
+
 test('flags a start page past the end', async ({ page }) => {
   await page.goto('./#/page-numbers');
   await opened(page, 'Add page numbers');

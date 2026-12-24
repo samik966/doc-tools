@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 hayro-syntax.workspace = true
+pdf-font.workspace = true
 pdf-image.workspace = true
 pdf-writer.workspace = true
 miniz_oxide.workspace = true

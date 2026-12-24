@@ -1,0 +1,14 @@
+[package]
+name = "pdf-font"
+version = "0.1.0"
+description = "Reads TrueType and WOFF fonts, subsets them and embeds them in PDF as CIDFontType2 with a ToUnicode map. Pure Rust: no wasm, no I/O."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+miniz_oxide.workspace = true
+pdf-writer.workspace = true
+
+[lints]
+workspace = true

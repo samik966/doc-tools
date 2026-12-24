@@ -65,7 +65,7 @@ export default function WatermarkPdf() {
             value={text}
             maxLength={MAX_LENGTH}
             onChange={(e) => edit(setText)(e.currentTarget.value)}
-            hint="Latin letters, digits and common symbols."
+            hint="Latin, Greek, Cyrillic or Vietnamese letters, digits and symbols."
           />
           <Choice label="Layout" value={layout} options={LAYOUTS} onChange={edit(setLayout)} />
           <Choice label="Opacity" value={opacity} options={OPACITIES} onChange={edit(setOpacity)} />

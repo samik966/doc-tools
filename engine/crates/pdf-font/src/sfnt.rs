@@ -2,8 +2,6 @@
 //! (`cmap`, `hmtx`, `hhea`, `head`, `OS/2`, `post`) and the outlines for
 //! subsetting (`glyf`, `loca`).
 
-use std::collections::HashMap;
-
 /// Largest table accepted when inflating WOFF (the bundled fonts' tables are far smaller).
 const MAX_TABLE: usize = 16 << 20;
 
@@ -27,8 +25,9 @@ pub(crate) fn u32_at(data: &[u8], offset: usize) -> Option<u32> {
 #[derive(Debug, Clone)]
 pub struct Font {
     tables: Vec<([u8; 4], Vec<u8>)>,
-    cmap: HashMap<u32, u16>,
-    advances: Vec<u16>,
+    /// The Unicode `cmap` subtable (format 4 or 12), looked up per character.
+    cmap: Vec<u8>,
+    pub(crate) advances: Vec<u16>,
     /// Font units per em.
     pub units_per_em: u16,
     /// `hhea` ascender, descender (negative) and line gap, in font units.
@@ -85,7 +84,10 @@ impl Font {
             .and_then(|t| i16_at(t, 88))
             .unwrap_or(ascender);
         let font = Font {
-            cmap: table(b"cmap").and_then(parse_cmap).unwrap_or_default(),
+            cmap: table(b"cmap")
+                .and_then(unicode_cmap)
+                .unwrap_or_default()
+                .to_vec(),
             advances,
             units_per_em: u16_at(head, 18)?.max(16),
             ascender,
@@ -116,10 +118,7 @@ impl Font {
 
     /// The glyph for a character, if the font has one.
     pub fn glyph(&self, ch: char) -> Option<u16> {
-        self.cmap
-            .get(&(ch as u32))
-            .copied()
-            .filter(|&g| g != 0 && g < self.glyph_count)
+        lookup(&self.cmap, ch as u32).filter(|&g| g != 0 && g < self.glyph_count)
     }
 
     /// Advance width of a glyph in font units.
@@ -186,9 +185,9 @@ fn woff_tables(data: &[u8]) -> Option<Vec<([u8; 4], Vec<u8>)>> {
         .collect()
 }
 
-/// Unicode → glyph from the best Unicode subtable: format 12 (full
-/// Unicode) if present, else format 4 (BMP).
-fn parse_cmap(cmap: &[u8]) -> Option<HashMap<u32, u16>> {
+/// The best Unicode subtable of a `cmap` table: format 12 (all planes) over
+/// format 4 (the Basic Multilingual Plane).
+fn unicode_cmap(cmap: &[u8]) -> Option<&[u8]> {
     let count = usize::from(u16_at(cmap, 2)?);
     let mut best: Option<(u8, &[u8])> = None;
     for i in 0..count {
@@ -207,66 +206,72 @@ fn parse_cmap(cmap: &[u8]) -> Option<HashMap<u32, u16>> {
             best = Some((rank, sub));
         }
     }
-    let (rank, sub) = best?;
-    let mut map = HashMap::new();
-    if rank == 2 {
-        let groups = u32_at(sub, 12)? as usize;
-        for g in 0..groups {
-            let at = 16 + g * 12;
-            let (start, end, first) =
-                (u32_at(sub, at)?, u32_at(sub, at + 4)?, u32_at(sub, at + 8)?);
-            // Skip absurd groups rather than allocating for them.
-            if end < start || end - start > 0x10000 {
-                continue;
+    best.map(|(_, sub)| sub)
+}
+
+/// The glyph for character `c` in a format 4 or 12 subtable: a binary search
+/// over its sorted segments or groups.
+fn lookup(sub: &[u8], c: u32) -> Option<u16> {
+    match u16_at(sub, 0)? {
+        12 => {
+            let groups = u32_at(sub, 12)? as usize;
+            let group = |g: usize| {
+                let at = 16 + g * 12;
+                Some((u32_at(sub, at)?, u32_at(sub, at + 4)?, u32_at(sub, at + 8)?))
+            };
+            let (mut lo, mut hi) = (0, groups);
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                let (start, end, first) = group(mid)?;
+                if c < start {
+                    hi = mid;
+                } else if c > end {
+                    lo = mid + 1;
+                } else {
+                    return u16::try_from(first.checked_add(c - start)?).ok();
+                }
             }
-            for c in start..=end {
-                map.insert(c, u16::try_from(first + (c - start)).unwrap_or(0));
-            }
+            None
         }
-    } else {
-        let segments = usize::from(u16_at(sub, 6)? / 2);
-        for s in 0..segments {
-            let end = u32::from(u16_at(sub, 14 + s * 2)?);
+        4 if c < 0xFFFF => {
+            let segments = usize::from(u16_at(sub, 6)? / 2);
+            let end_at = |s: usize| u16_at(sub, 14 + s * 2).map(u32::from);
+            // The first segment ending at or after `c`.
+            let (mut lo, mut hi) = (0, segments);
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if end_at(mid)? < c {
+                    lo = mid + 1;
+                } else {
+                    hi = mid;
+                }
+            }
+            let s = lo;
             let start = u32::from(u16_at(sub, 16 + segments * 2 + s * 2)?);
+            if s >= segments || c < start {
+                return None;
+            }
             let delta = u16_at(sub, 16 + segments * 4 + s * 2)?;
             let range_at = 16 + segments * 6 + s * 2;
             let range = usize::from(u16_at(sub, range_at)?);
-            for c in start..=end.min(0xFFFE) {
-                let glyph = if range == 0 {
-                    (c as u16).wrapping_add(delta)
-                } else {
-                    let g = u16_at(sub, range_at + range + (c - start) as usize * 2).unwrap_or(0);
-                    if g == 0 {
-                        0
-                    } else {
-                        g.wrapping_add(delta)
-                    }
-                };
-                if glyph != 0 {
-                    map.insert(c, glyph);
-                }
+            if range == 0 {
+                return Some((c as u16).wrapping_add(delta));
             }
+            let g = u16_at(sub, range_at + range + (c - start) as usize * 2)?;
+            Some(if g == 0 { 0 } else { g.wrapping_add(delta) })
         }
+        _ => None,
     }
-    Some(map)
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-    use crate::font::{FaceId, Family};
     use crate::test_util::font;
 
     #[test]
     fn reads_metrics_compatible_with_calibri() {
-        let carlito = font(
-            FaceId {
-                family: Family::Carlito,
-                bold: false,
-                italic: false,
-            },
-            false,
-        );
+        let carlito = font("carlito-regular");
         assert_eq!(carlito.units_per_em, 2048);
         // Calibri's single line: (1950 + 550) / 2048 of the size.
         assert_eq!(
@@ -277,6 +282,43 @@ mod tests {
         assert_eq!(carlito.advance(carlito.glyph('a').unwrap()), 981);
         assert_eq!(carlito.advance(carlito.glyph(' ').unwrap()), 463);
         assert!(carlito.glyph('\u{4E00}').is_none());
+    }
+
+    #[test]
+    fn format_4_and_12_lookups_agree() {
+        let font = font("liberation-sans-regular-ext");
+        let f4 = super::unicode_cmap(font.table(b"cmap").unwrap()).unwrap();
+        assert_eq!(super::u16_at(f4, 0), Some(4));
+        // The same mapping as format 12 groups of consecutive glyphs.
+        let mut groups: Vec<(u32, u32, u32)> = Vec::new();
+        for c in 0..0xFFFF {
+            let Some(g) = super::lookup(f4, c).filter(|&g| g != 0) else {
+                continue;
+            };
+            match groups.last_mut() {
+                Some((start, end, first))
+                    if *end + 1 == c && *first + (c - *start) == u32::from(g) =>
+                {
+                    *end = c
+                }
+                _ => groups.push((c, c, u32::from(g))),
+            }
+        }
+        let mut f12 = vec![0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        f12.extend_from_slice(&(groups.len() as u32).to_be_bytes());
+        for (start, end, first) in &groups {
+            for v in [start, end, first] {
+                f12.extend_from_slice(&v.to_be_bytes());
+            }
+        }
+        let mut found = 0;
+        for c in 0..0x11000 {
+            let g4 = super::lookup(f4, c).filter(|&g| g != 0);
+            assert_eq!(g4, super::lookup(&f12, c), "U+{c:04X}");
+            found += usize::from(g4.is_some());
+        }
+        assert_eq!(found, 1715, "fontTools counts 1715 characters");
+        assert_eq!(font.glyph('Ж'), super::lookup(&f12, 0x416));
     }
 
     #[test]

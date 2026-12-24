@@ -3,10 +3,7 @@
 //! Word's fonts are replaced by open fonts with the same advance widths and
 //! vertical metrics, so lines and pages break where Word breaks them.
 
-mod sfnt;
-mod subset;
-
-pub use sfnt::Font;
+pub use pdf_font::Font;
 
 /// A bundled family, metric-compatible with a common Word font.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

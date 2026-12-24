@@ -34,6 +34,7 @@ doc-tools/
 │  │                         pdf-render: page rendering; typeset: fonts, line breaking,
 │  │                         pagination, PDF output; docx: reads Word documents into typeset;
 │  │                         pdf-image: JPEG and PNG embedding (Images to PDF, Word to PDF);
+│  │                         pdf-font: TrueType reading, subsetting and embedding (Word to PDF, text stamps);
 │  │                         pdf-docx: reads a PDF's text, lists, tables, pictures and links into a Word document;
 │  │                         png-reduce: PNG with a palette of at most 256 colours (Compress Images)
 │  └─ wasm/<engine>/         pdf, render, docx, pdf-docx, image: one wasm module each, built separately
@@ -43,9 +44,9 @@ doc-tools/
 │     │                      pages/<Page>/ (Home, ToolPage), styles/ (tokens, global)
 │     ├─ features/<tool-id>/ manifest.ts, Tool.tsx; when needed Tool.module.css,
 │     │                      components/, hooks/ and lib/ (pure logic, with tests)
-│     ├─ engines/<engine>/   client.ts (public API) · worker.ts · pkg/ (WASM engines; generated, git-ignored);
-│     │                      docx also holds fonts/ (cut by scripts/cut-fonts.py)
-│     ├─ platform/           worker RPC (with progress), files, errors, input size and pixel limits, image headers, output names, hash
+│     ├─ engines/<engine>/   client.ts (public API) · worker.ts · pkg/ (WASM engines; generated, git-ignored)
+│     ├─ platform/           fonts/ embedded in PDFs (cut by scripts/cut-fonts.py) and their loader, worker RPC
+│     │                      (with progress), files, errors, input size and pixel limits, image headers, output names, hash
 │     │                      routes, the browser feature check, the home-to-tool file
 │     │                      handoff, view transitions, service worker registration, engine
 │     │                      loading (load-once); small
