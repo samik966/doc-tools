@@ -45,12 +45,12 @@ impl Document {
 
     /// What the conversion couldn't carry over, as tab-separated lines
     /// (read by `web/src/engines/pdf-docx/worker.ts`): `pages`, `scanned`,
-    /// `unknown`, `turned` and `pictures`, each with a count.
+    /// `unknown`, `turned`, `skewed`, `unreadable` and `over_budget`, each with a count.
     pub fn report(&self) -> String {
         let r = &self.report;
         format!(
-            "pages\t{}\nscanned\t{}\nunknown\t{}\nturned\t{}\npictures\t{}\n",
-            r.pages, r.scanned, r.unknown, r.turned, r.pictures
+            "pages\t{}\nscanned\t{}\nunknown\t{}\nturned\t{}\nskewed\t{}\nunreadable\t{}\nover_budget\t{}\n",
+            r.pages, r.scanned, r.unknown, r.turned, r.skewed, r.unreadable, r.over_budget
         )
     }
 }

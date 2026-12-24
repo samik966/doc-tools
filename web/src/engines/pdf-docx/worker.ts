@@ -20,9 +20,24 @@ export interface ConvertReport {
   unknown: number;
   /** Characters not upright on the page, left out. */
   turned: number;
-  /** Pictures left out: turned, past the memory budget, or in a format the engine doesn't read. */
-  pictures: number;
+  /** Pictures drawn turned or skewed, left out. */
+  skewed: number;
+  /** Pictures in a form Word can't show or the engine doesn't read, left out. */
+  unreadable: number;
+  /** Pictures left out once the pictures kept reached the memory they may take. */
+  overBudget: number;
 }
+
+/** The engine's report keys, as `Document.report()` writes them. */
+const KEYS: Record<string, keyof ConvertReport> = {
+  pages: 'pages',
+  scanned: 'scanned',
+  unknown: 'unknown',
+  turned: 'turned',
+  skewed: 'skewed',
+  unreadable: 'unreadable',
+  over_budget: 'overBudget',
+};
 
 export interface ConvertResult {
   data: Uint8Array;
@@ -31,10 +46,19 @@ export interface ConvertResult {
 
 /** Reads `Document.report()`'s tab-separated lines. */
 function parseReport(text: string): ConvertReport {
-  const report: ConvertReport = { pages: 0, scanned: 0, unknown: 0, turned: 0, pictures: 0 };
+  const report: ConvertReport = {
+    pages: 0,
+    scanned: 0,
+    unknown: 0,
+    turned: 0,
+    skewed: 0,
+    unreadable: 0,
+    overBudget: 0,
+  };
   for (const line of text.split('\n')) {
     const [key = '', value = ''] = line.split('\t');
-    if (key in report) report[key as keyof ConvertReport] = Number(value);
+    const field = KEYS[key];
+    if (field) report[field] = Number(value);
   }
   return report;
 }

@@ -69,9 +69,12 @@ pub struct Report {
     pub unknown: usize,
     /// Characters not upright on the page, left out.
     pub turned: usize,
-    /// Pictures left out: in a form Word can't show, turned, or past the
-    /// memory pictures may take.
-    pub pictures: usize,
+    /// Pictures drawn turned or skewed, left out.
+    pub skewed: usize,
+    /// Pictures in a form Word can't show or this reader doesn't read, left out.
+    pub unreadable: usize,
+    /// Pictures left out once the pictures kept reached the memory they may take.
+    pub over_budget: usize,
 }
 
 /// A Word document's parts: each name in the package and its contents.
@@ -100,7 +103,7 @@ pub fn convert(data: Vec<u8>) -> Result<Converted, Error> {
         report.pages += 1;
         report.unknown += read.unknown;
         report.turned += read.turned;
-        report.pictures += read.skewed;
+        report.skewed += read.skewed;
         if read.covered && read.glyphs.iter().all(|g| g.ch.is_whitespace()) {
             report.scanned += 1;
         }
@@ -116,7 +119,8 @@ pub fn convert(data: Vec<u8>) -> Result<Converted, Error> {
     if work == 0 {
         return Err(Error::TooLarge);
     }
-    report.pictures += assets.images.left_out;
+    report.unreadable += assets.images.left_out;
+    report.over_budget += assets.images.over_budget;
     let parts = write::package(&flow, &fonts.list, &mut assets.images.list, &assets.links);
     Ok(Converted { parts, report })
 }
