@@ -52,8 +52,10 @@ export function useJob<T>() {
     [stop],
   );
 
-  // Leaving the tool stops its job.
-  useEffect(() => stop, [stop]);
+  // Leaving the tool stops its job's engine calls. The run isn't forgotten:
+  // StrictMode unmounts and mounts again at once in development, and a
+  // check started on mount (a handed-over file's) must still finish.
+  useEffect(() => () => controller.current?.abort(), []);
 
   const reset = useCallback(() => {
     stop();
