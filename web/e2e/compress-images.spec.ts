@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import type { Page } from '@playwright/test';
 import { expect, fixture, opened, test } from './fixtures';
 
 /** Width and height from a JPEG's frame header. */
@@ -134,22 +135,119 @@ test('compresses the rest when one image cannot be opened', async ({ page }) => 
   await expect(page.getByRole('region', { name: 'Result' })).toContainText('camera.jpg');
 });
 
-test('keeps a 16-bit PNG lossless', async ({ page }) => {
+test('keeps a 16-bit PNG lossless at Light', async ({ page }) => {
   await page.goto('./#/compress-images');
   await opened(page, 'Compress Images');
   await page.locator('input[type=file]').setInputFiles(fixture('gray16.png'));
+  await page.getByRole('radio', { name: 'Light' }).check();
   await page.getByRole('button', { name: 'Compress' }).click();
   await expect(page.getByRole('list', { name: 'Compressed images' })).toContainText(
     'PNG kept lossless',
   );
-  const download = page.waitForEvent('download');
+  const out = await download(page);
+  expect(out[24]).toBe(16); // IHDR bit depth
+  expect(out.equals(await readFile(fixture('gray16.png')))).toBe(true);
+});
+
+/** The result's file. */
+async function download(page: Page): Promise<Buffer> {
+  const file = page.waitForEvent('download');
   await page
     .getByRole('region', { name: 'Result' })
     .getByRole('button', { name: 'Download' })
     .click();
-  const out = await readFile(await (await download).path());
-  expect(out[24]).toBe(16); // IHDR bit depth
-  expect(out.equals(await readFile(fixture('gray16.png')))).toBe(true);
+  return readFile(await (await file).path());
+}
+
+/** A PNG's pixels as the browser decodes them (premultiplied, so a transparent pixel is 0, 0, 0, 0). */
+function pixels(page: Page, png: Buffer): Promise<number[]> {
+  return page.evaluate(async (bytes) => {
+    const bitmap = await createImageBitmap(
+      new Blob([new Uint8Array(bytes)], { type: 'image/png' }),
+    );
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const context = canvas.getContext('2d') as OffscreenCanvasRenderingContext2D;
+    context.drawImage(bitmap, 0, 0);
+    return Array.from(context.getImageData(0, 0, bitmap.width, bitmap.height).data);
+  }, Array.from(png));
+}
+
+test('stores a PNG with few colours in a palette, every pixel kept', async ({ page }) => {
+  await page.goto('./#/compress-images');
+  await opened(page, 'Compress Images');
+  await page.locator('input[type=file]').setInputFiles(fixture('drawing.png'));
+  await page.getByRole('radio', { name: 'Light' }).check();
+  await page.getByRole('button', { name: 'Compress' }).click();
+  await expect(page.getByRole('list', { name: 'Compressed images' })).toContainText(
+    'every pixel kept in 6 colours',
+  );
+  const out = await download(page);
+  const original = await readFile(fixture('drawing.png'));
+  expect(out[25]).toBe(3); // IHDR colour type: palette
+  expect(out.length).toBeLessThan(original.length);
+  expect(out.includes('tEXt')).toBe(false);
+  expect(await pixels(page, out)).toEqual(await pixels(page, original));
+});
+
+test('reduces a screenshot to 256 colours at Recommended', async ({ page }) => {
+  await page.goto('./#/compress-images');
+  await opened(page, 'Compress Images');
+  await page.locator('input[type=file]').setInputFiles(fixture('screenshot.png'));
+  await page.getByRole('button', { name: 'Compress' }).click();
+  await expect(page.getByRole('list', { name: 'Compressed images' })).toContainText(
+    /smaller, reduced to 2\d\d colours/,
+  );
+  const out = await download(page);
+  const original = await readFile(fixture('screenshot.png'));
+  expect(out[25]).toBe(3);
+  expect(out.length).toBeLessThan(original.length * 0.7);
+  // Close to the original on average: dithering moves pixels a little.
+  const [a, b] = [await pixels(page, out), await pixels(page, original)];
+  const mean = a.reduce((sum, v, i) => sum + Math.abs(v - (b[i] ?? 0)), 0) / a.length;
+  expect(mean).toBeLessThan(3);
+});
+
+test('keeps a PNG lossless when fewer colours would show', async ({ page }) => {
+  await page.goto('./#/compress-images');
+  await opened(page, 'Compress Images');
+  await page.locator('input[type=file]').setInputFiles(fixture('gradient.png'));
+  await page.getByRole('button', { name: 'Compress' }).click();
+  await expect(page.getByRole('list', { name: 'Compressed images' })).toContainText(
+    /too many fine shades to reduce its colours unnoticed/i,
+  );
+});
+
+test('reduces a scaled PNG from its drawn pixels', async ({ page }) => {
+  await page.goto('./#/compress-images');
+  await opened(page, 'Compress Images');
+  // A 2400 × 1500 drawing with soft edges: scaled to 1600 at Strong.
+  const big = Buffer.from(
+    await page.evaluate(async () => {
+      const canvas = new OffscreenCanvas(2400, 1500);
+      const c = canvas.getContext('2d') as OffscreenCanvasRenderingContext2D;
+      c.fillStyle = '#eceeea';
+      c.fillRect(0, 0, 2400, 1500);
+      for (let i = 0; i < 40; i++) {
+        c.fillStyle = `hsl(${i * 9} 60% 50%)`;
+        c.beginPath();
+        c.arc(60 * i, 750 + 400 * Math.sin(i), 120, 0, 7);
+        c.fill();
+      }
+      const blob = await canvas.convertToBlob({ type: 'image/png' });
+      return Array.from(new Uint8Array(await blob.arrayBuffer()));
+    }),
+  );
+  await page
+    .locator('input[type=file]')
+    .setInputFiles({ name: 'big.png', mimeType: 'image/png', buffer: big });
+  await page.getByRole('radio', { name: 'Strong' }).check();
+  await page.getByRole('button', { name: 'Compress' }).click();
+  await expect(page.getByRole('list', { name: 'Compressed images' })).toContainText(
+    /reduced to \d+ colours/,
+  );
+  const out = await download(page);
+  expect(out[25]).toBe(3);
+  expect(out.readUInt32BE(16)).toBe(1600); // IHDR width
 });
 
 test('names the reason for each image that fails', async ({ page }) => {

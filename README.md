@@ -17,7 +17,7 @@ Private PDF, Word and image tools that run **entirely in your browser**. Files a
 | Compress (Light, Recommended or Strong, or a resolution and quality of your own; pictures in black and white or kept exactly on request) | ✅ |
 | PDF → images (PNG, JPEG, WebP) | ✅ |
 | Image convert (to PNG, JPEG, WebP; metadata removed) | ✅ |
-| Compress images (Light, Recommended or Strong, or a quality, size and format of your own; a batch as a ZIP; location and camera data removed) | ✅ |
+| Compress images (Light, Recommended or Strong, or a quality, size and format of your own; PNG reduced to 256 colours where that doesn't show; a batch as a ZIP; location and camera data removed) | ✅ |
 | Unlock (remove a password or permission limits) | ✅ |
 | Protect (AES-256 password, permission limits) | ✅ |
 | Word → PDF (real text, styles, lists, tables, headers and footers, pictures, footnotes) | ✅ |

@@ -21,6 +21,9 @@ Regenerate them all with `./generate.sh` (needs python3, qpdf, LibreOffice).
 | `gray-photos.pdf` | Pictures without colour, stored at their shown size or smaller (600 × 400, shown 6.25 × 4.17 inches): a DeviceGray JPEG and an RGB JPEG of gray pixels, which black and white at Light leaves as they are; US Letter, 1 page |
 | `camera.jpg` | Photo as a phone writes it: 3200 × 2000 at JPEG quality 95, with camera make and model, GPS location and orientation 6 in its Exif |
 | `animated.webp` | Animated WebP: two 64 × 48 lossless frames, with a camera make in its Exif |
+| `drawing.png` | RGBA PNG, 320 × 200: six flat colours and transparency, with a text chunk; fits a palette exactly |
+| `screenshot.png` | RGB PNG, 480 × 320: panels, anti-aliased text and a gradient, over 256 colours |
+| `gradient.png` | RGBA PNG, 320 × 200: smooth colours over varying transparency, too fine to reduce at Recommended |
 | `report.docx` | Word document written by LibreOffice: headings, Calibri/Cambria, justified text, a page break, A4; 4 pages |
 | `lists.docx` | Word document written by LibreOffice: a contents page with dot leaders on right tabs, nested numbered and bulleted lists, headings kept with the next paragraph, soft hyphens; 5 pages |
 | `headers.docx` | Word document written by LibreOffice: title-page, even and odd headers, `PAGE of NUMPAGES` footers, contents entries linking to bookmarks, web and mail links, an odd-page appendix numbered in roman; 5 pages |

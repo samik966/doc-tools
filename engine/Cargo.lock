@@ -401,6 +401,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "image-wasm"
+version = "0.1.0"
+dependencies = [
+ "png-reduce",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "inout"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -634,6 +642,13 @@ dependencies = [
  "crc32fast",
  "fdeflate",
  "flate2",
+ "miniz_oxide 0.8.9",
+]
+
+[[package]]
+name = "png-reduce"
+version = "0.1.0"
+dependencies = [
  "miniz_oxide 0.8.9",
 ]
 
