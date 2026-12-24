@@ -28,8 +28,18 @@
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
-.name {
+.main {
   flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.problem {
+  color: var(--danger);
+  font-size: var(--text-sm);
+  font-weight: 650;
+}
+.name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;

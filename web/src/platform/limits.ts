@@ -1,4 +1,5 @@
 import { formatBytes } from './files';
+import { imageSize } from './image-size';
 
 const MB = 1024 * 1024;
 
@@ -19,6 +20,31 @@ function smallDevice(): boolean {
   const memory = (navigator as { deviceMemory?: number }).deviceMemory;
   if (memory !== undefined) return memory <= 4;
   return navigator.maxTouchPoints > 0 && matchMedia('(pointer: coarse)').matches;
+}
+
+/**
+ * Largest picture a tool decodes, in pixels: decoded, each takes 4 bytes,
+ * so a small, well-compressed file can still need hundreds of MB.
+ */
+export function pixelLimit(): number {
+  return smallDevice() ? 64_000_000 : 150_000_000;
+}
+
+/** Why an image of `width` × `height` is too large to decode here, or `undefined`. */
+export function tooManyPixels(
+  name: string,
+  [width, height]: [number, number],
+  limit = pixelLimit(),
+): string | undefined {
+  if (width * height <= limit) return undefined;
+  const mp = (n: number) => `${Math.round(n / 1_000_000)} megapixels`;
+  return `${name} is ${width} × ${height} pixels (${mp(width * height)}). Pictures up to ${mp(limit)} work on this device.`;
+}
+
+/** Why a picture is too large to decode here, from its header; `undefined` if it fits or its size can't be read. */
+export async function pictureProblem(file: File): Promise<string | undefined> {
+  const size = await imageSize(file);
+  return size && tooManyPixels(file.name, size);
 }
 
 /** "250 MB". */

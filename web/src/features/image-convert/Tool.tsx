@@ -9,11 +9,12 @@ import { ResultCard } from '@/components/ResultCard';
 import { Status } from '@/components/Status';
 import { ToolLayout } from '@/components/ToolLayout';
 import { convertImages, type ImageFormat } from '@/engines/image/client';
+import { useFileChecks } from '@/hooks/useFileChecks';
 import { useHandoff } from '@/hooks/useHandoff';
 import { useJob } from '@/hooks/useJob';
 import { useWindowDrop } from '@/hooks/useWindowDrop';
 import { type FileItem, isImage, toFileItems } from '@/platform/files';
-import { fitting } from '@/platform/limits';
+import { fitting, pictureProblem } from '@/platform/limits';
 import { outputNames } from './lib/names';
 
 const FORMATS = [
@@ -43,6 +44,7 @@ export default function ImageConvert() {
   const [format, setFormat] = useState<ImageFormat>('jpeg');
   const [quality, setQuality] = useState<keyof typeof QUALITIES>('high');
   const job = useJob<Output>();
+  const { problems, checking } = useFileChecks(items, pictureProblem);
   /** Any change to the input or options makes an earlier result stale. */
   const edit =
     <T,>(set: (value: T) => void) =>
@@ -117,7 +119,9 @@ export default function ImageConvert() {
             ) : (
               <Button
                 variant="primary"
-                disabled={items.length === 0 || state.status === 'running'}
+                disabled={
+                  items.length === 0 || checking || problems.size > 0 || state.status === 'running'
+                }
                 onClick={run}
               >
                 Convert
@@ -142,7 +146,7 @@ export default function ImageConvert() {
           {skipped > 1 ? "aren't images" : "isn't an image"}.
         </Status>
       )}
-      <FileList items={items} onChange={edit(setItems)} />
+      <FileList items={items} onChange={edit(setItems)} problems={problems} />
     </ToolLayout>
   );
 }

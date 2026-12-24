@@ -9,11 +9,12 @@ import { ResultCard } from '@/components/ResultCard';
 import { Status } from '@/components/Status';
 import { ToolLayout } from '@/components/ToolLayout';
 import { imagesToPdf, type PageLayout } from '@/engines/pdf/client';
+import { useFileChecks } from '@/hooks/useFileChecks';
 import { useHandoff } from '@/hooks/useHandoff';
 import { useJob } from '@/hooks/useJob';
 import { useWindowDrop } from '@/hooks/useWindowDrop';
 import { type FileItem, isImage, stripExtension, toFileItems } from '@/platform/files';
-import { fitting } from '@/platform/limits';
+import { fitting, pictureProblem } from '@/platform/limits';
 
 const PAPERS = {
   fit: undefined,
@@ -39,6 +40,7 @@ export default function ImagesToPdf() {
   const [paper, setPaper] = useState<keyof typeof PAPERS>('a4');
   const [margin, setMargin] = useState<keyof typeof MARGINS>('none');
   const job = useJob<Uint8Array>();
+  const { problems, checking } = useFileChecks(items, pictureProblem);
   /** Any change to the input or options makes an earlier result stale. */
   const edit =
     <T,>(set: (value: T) => void) =>
@@ -107,7 +109,9 @@ export default function ImagesToPdf() {
             ) : (
               <Button
                 variant="primary"
-                disabled={items.length === 0 || state.status === 'running'}
+                disabled={
+                  items.length === 0 || checking || problems.size > 0 || state.status === 'running'
+                }
                 onClick={run}
               >
                 Create PDF
@@ -131,7 +135,7 @@ export default function ImagesToPdf() {
           {skipped > 1 ? "aren't images" : "isn't an image"}.
         </Status>
       )}
-      <FileList items={items} onChange={edit(setItems)} reorderable />
+      <FileList items={items} onChange={edit(setItems)} problems={problems} reorderable />
     </ToolLayout>
   );
 }
