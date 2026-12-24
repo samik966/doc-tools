@@ -1,5 +1,6 @@
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
+import { ErrorNotice } from '@/components/ErrorNotice';
 import { FileList } from '@/components/FileList';
 import { FilePicker } from '@/components/FilePicker';
 import { ResultCard } from '@/components/ResultCard';
@@ -34,7 +35,9 @@ export default function PdfToWord() {
           </p>
           <ActionBar>
             {state.status === 'running' && <Status tone="working">Converting…</Status>}
-            {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
+            {state.status === 'error' && (
+              <ErrorNotice error={state.error} file={input.file} onRetry={run} />
+            )}
             {state.status === 'done' ? (
               <>
                 {describeDifferences(state.result.report).map((note) => (

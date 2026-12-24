@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
 import { Choice } from '@/components/Choice';
+import { ErrorNotice } from '@/components/ErrorNotice';
 import { Field } from '@/components/Field';
 import { FileList } from '@/components/FileList';
 import { FilePicker } from '@/components/FilePicker';
@@ -74,10 +75,12 @@ export default function WatermarkPdf() {
           </p>
           <ActionBar>
             {input.info.status === 'error' && (
-              <Status tone="error">{input.info.error.message}</Status>
+              <ErrorNotice error={input.info.error} file={input.file} onRetry={input.recheck} />
             )}
             {state.status === 'running' && <Status tone="working">Adding watermark…</Status>}
-            {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
+            {state.status === 'error' && (
+              <ErrorNotice error={state.error} file={input.file} onRetry={run} />
+            )}
             {state.status === 'done' ? (
               <ResultCard
                 name={`${file ? stripExtension(file.name) : 'document'}-watermarked.pdf`}

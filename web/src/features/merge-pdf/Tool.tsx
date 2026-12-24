@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
+import { ErrorNotice } from '@/components/ErrorNotice';
 import { FileList } from '@/components/FileList';
 import { FilePicker } from '@/components/FilePicker';
 import { ResultCard } from '@/components/ResultCard';
@@ -54,7 +55,7 @@ export default function MergePdf() {
           </p>
           <ActionBar>
             {state.status === 'running' && <Status tone="working">Merging…</Status>}
-            {state.status === 'error' && <Status tone="error">{state.error.message}</Status>}
+            {state.status === 'error' && <ErrorNotice error={state.error} onRetry={run} />}
             {state.status === 'done' ? (
               <ResultCard
                 name="merged.pdf"

@@ -47,7 +47,7 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::InvalidPdf => "This file isn't a valid PDF or is too damaged to read.",
+            Self::InvalidPdf => "This file isn't a valid PDF or is too damaged to read. If it opens elsewhere, save a new copy from there and try again.",
             Self::PasswordRequired => {
                 "This PDF is password-protected. Unlock it first, then try again."
             }

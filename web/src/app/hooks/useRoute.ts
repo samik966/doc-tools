@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { parseHash } from '@/app/routes';
+import { parseHash } from '@/platform/routes';
 import { withViewTransition } from '@/platform/view-transition';
 
 const subscribe = (onChange: () => void) => {

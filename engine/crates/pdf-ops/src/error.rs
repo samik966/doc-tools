@@ -53,7 +53,7 @@ impl fmt::Display for Error {
             Self::NoInput => write!(f, "Add at least one PDF file."),
             Self::InvalidPdf { index } => write!(
                 f,
-                "File {} isn't a valid PDF or is too damaged to read.",
+                "File {} isn't a valid PDF or is too damaged to read. If it opens elsewhere, save a new copy from there and try again.",
                 index + 1
             ),
             Self::PasswordRequired { index } => write!(
@@ -63,7 +63,7 @@ impl fmt::Display for Error {
             ),
             Self::UnsupportedEncryption { index } => write!(
                 f,
-                "File {} uses an encryption method that isn't supported.",
+                "File {} uses an encryption method that isn't supported. Open it in the app that made it and save a copy without a password.",
                 index + 1
             ),
             Self::WrongPassword => write!(f, "That password is incorrect."),
