@@ -1,6 +1,6 @@
 # 0012. Lossy picture compression with the browser's JPEG encoder
 
-- Status: accepted
+- Status: accepted; levels superseded by ADR 0014
 - Date: 2026-12-22
 
 ## Context

@@ -1,0 +1,6 @@
+.more summary {
+  padding-block: var(--space-3);
+  color: var(--pen);
+  font-weight: 650;
+  cursor: pointer;
+}

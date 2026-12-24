@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ActionBar } from '@/components/ActionBar';
 import { Button } from '@/components/Button';
+import { Checkbox } from '@/components/Checkbox';
 import { Choice } from '@/components/Choice';
 import { ErrorNotice } from '@/components/ErrorNotice';
 import { FileList } from '@/components/FileList';
@@ -17,58 +18,83 @@ import {
 import { useJob } from '@/hooks/useJob';
 import { useSingleFile } from '@/hooks/useSingleFile';
 import { isPdf, readWith, stripExtension } from '@/platform/files';
-import { describeSaving } from './lib/saving';
+import { describePictures, describeSaving } from './lib/saving';
+import styles from './Tool.module.css';
 
-type Pictures = 'keep' | 'good' | 'smallest';
+type Level = 'light' | 'recommended' | 'strong';
 
-const PICTURES = [
-  { value: 'keep', label: 'Keep exactly' },
-  { value: 'good', label: 'Good quality' },
-  { value: 'smallest', label: 'Smallest file' },
-] as const satisfies readonly { value: Pictures; label: string }[];
+const LEVEL_OPTIONS = [
+  { value: 'light', label: 'Light' },
+  { value: 'recommended', label: 'Recommended' },
+  { value: 'strong', label: 'Strong' },
+] as const satisfies readonly { value: Level; label: string }[];
 
-/** Resolution kept and JPEG quality for each level (ADR 0012). */
-const LEVELS: Record<Exclude<Pictures, 'keep'>, PictureOptions> = {
-  good: { ppi: 150, quality: 0.8 },
-  smallest: { ppi: 96, quality: 0.6 },
+/** Resolution kept and JPEG quality for each level (ADR 0014). */
+const LEVELS: Record<Level, PictureOptions> = {
+  light: { ppi: 220, quality: 0.85 },
+  recommended: { ppi: 150, quality: 0.8 },
+  strong: { ppi: 96, quality: 0.6 },
 };
 
-const EXPLAINED: Record<Pictures, string> = {
-  keep: "Removes unused data and packs the file's structure more tightly. Images, fonts and text are kept exactly as they are.",
-  good: 'Also scales pictures down to the size they are shown at and saves them as JPEG: sharp on screen and printed at home. Text and drawings stay exactly as they are.',
-  smallest:
-    'Also scales pictures down further and saves them as lighter JPEGs: for email and upload limits. Text and drawings stay exactly as they are.',
+const EXPLAINED: Record<Level, string> = {
+  light:
+    'Pictures stay sharp in print: only those stored far larger than they are shown get smaller.',
+  recommended:
+    'Pictures are scaled to the size they are shown at: sharp on screen and printed at home.',
+  strong: 'The smallest file, for email and upload limits. Pictures may look soft when zoomed in.',
 };
 
 export default function CompressPdf() {
-  const [pictures, setPictures] = useState<Pictures>('keep');
+  const [level, setLevel] = useState<Level>('recommended');
+  const [keepPictures, setKeepPictures] = useState(false);
   const job = useJob<CompressResult>();
   const input = useSingleFile({ accept: isPdf, inspect: readWith(pageCount), onChange: job.reset });
   const { file } = input;
   const ready = input.info.status === 'done';
 
-  const run = () => {
+  const run = (chosen = level) => {
     if (!file || !ready) return;
-    const level = pictures === 'keep' ? undefined : LEVELS[pictures];
-    job.run(async (call) => compress(await file.arrayBuffer(), level, call));
+    const pictures = keepPictures ? undefined : LEVELS[chosen];
+    job.run(async (call) => compress(await file.arrayBuffer(), pictures, call));
   };
 
   const { state } = job;
+  const done = state.status === 'done' ? state : undefined;
+  const result = done?.result;
+  // Strong can only help where pictures were looked at and some can shrink.
+  const strongMayHelp =
+    result && level !== 'strong' && !keepPictures && (result.pictures?.found ?? 0) > 0;
   return (
     <ToolLayout
       dropping={input.dropping}
       panel={
         <>
           <Choice
-            label="Pictures"
-            value={pictures}
-            options={PICTURES}
+            label="Compression"
+            value={level}
+            options={LEVEL_OPTIONS}
             onChange={(value) => {
-              setPictures(value);
+              setLevel(value);
               job.reset();
             }}
           />
-          <p>{EXPLAINED[pictures]}</p>
+          <p>
+            {keepPictures
+              ? "Removes unused data and packs the file's structure more tightly. Pictures, fonts and text are kept exactly as they are."
+              : `${EXPLAINED[level]} Text, fonts and drawings stay exactly as they are.`}
+          </p>
+          <details className={styles.more}>
+            <summary>More options</summary>
+            <Checkbox
+              label="Keep pictures exactly"
+              checked={keepPictures}
+              onChange={(checked) => {
+                setKeepPictures(checked);
+                job.reset();
+              }}
+            />
+          </details>
+          {result && <p>{describePictures(result)}</p>}
           <ActionBar>
             {input.info.status === 'error' && (
               <ErrorNotice error={input.info.error} file={input.file} onRetry={input.recheck} />
@@ -79,25 +105,33 @@ export default function CompressPdf() {
               </Status>
             )}
             {state.status === 'error' && (
-              <ErrorNotice error={state.error} file={input.file} onRetry={run} />
+              <ErrorNotice error={state.error} file={input.file} onRetry={() => run()} />
             )}
-            {state.status === 'done' ? (
-              <ResultCard
-                name={`${file ? stripExtension(file.name) : 'document'}-compressed.pdf`}
-                data={state.result.data}
-                mime="application/pdf"
-                ms={state.ms}
-                details={describeSaving(
-                  state.result.before,
-                  state.result.data.byteLength,
-                  state.result.smaller,
+            {done && result ? (
+              <>
+                <ResultCard
+                  ms={done.ms}
+                  name={`${file ? stripExtension(file.name) : 'document'}-compressed.pdf`}
+                  data={result.data}
+                  mime="application/pdf"
+                  details={describeSaving(result.before, result.data.byteLength, result.smaller)}
+                />
+                {strongMayHelp && (
+                  <Button
+                    onClick={() => {
+                      setLevel('strong');
+                      run('strong');
+                    }}
+                  >
+                    Try Strong
+                  </Button>
                 )}
-              />
+              </>
             ) : (
               <Button
                 variant="primary"
                 disabled={!ready || state.status === 'running'}
-                onClick={run}
+                onClick={() => run()}
               >
                 Compress PDF
               </Button>
