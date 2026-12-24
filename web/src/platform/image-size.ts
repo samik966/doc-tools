@@ -18,6 +18,7 @@ export function sizeFromHeader(v: DataView): [number, number] | undefined {
     [...text].every((c, i) => u8(at + i) === c.charCodeAt(0));
   const u16 = (at: number, little = false) => (at + 2 <= n ? v.getUint16(at, little) : 0);
   const u32 = (at: number, little = false) => (at + 4 <= n ? v.getUint32(at, little) : 0);
+  const i32 = (at: number) => (at + 4 <= n ? v.getInt32(at, true) : 0);
   const ok = (w: number, h: number): [number, number] | undefined =>
     w > 0 && h > 0 ? [w, h] : undefined;
 
@@ -27,7 +28,7 @@ export function sizeFromHeader(v: DataView): [number, number] | undefined {
   if (ascii(0, 'GIF8')) return ok(u16(6, true), u16(8, true));
   // BMP: BITMAPINFOHEADER; a negative height means top-down rows.
   if (ascii(0, 'BM') && u32(14, true) >= 40) {
-    return ok(Math.abs(v.getInt32(18, true)), Math.abs(v.getInt32(22, true)));
+    return ok(Math.abs(i32(18)), Math.abs(i32(22)));
   }
   // WebP: lossy, lossless or extended.
   if (ascii(0, 'RIFF') && ascii(8, 'WEBP')) {

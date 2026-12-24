@@ -44,7 +44,7 @@ export default function ImageConvert() {
   const [format, setFormat] = useState<ImageFormat>('jpeg');
   const [quality, setQuality] = useState<keyof typeof QUALITIES>('high');
   const job = useJob<Output>();
-  const { problems, checking } = useFileChecks(items, pictureProblem);
+  const { problems, ready } = useFileChecks(items, pictureProblem);
   /** Any change to the input or options makes an earlier result stale. */
   const edit =
     <T,>(set: (value: T) => void) =>
@@ -119,9 +119,7 @@ export default function ImageConvert() {
             ) : (
               <Button
                 variant="primary"
-                disabled={
-                  items.length === 0 || checking || problems.size > 0 || state.status === 'running'
-                }
+                disabled={items.length === 0 || !ready || state.status === 'running'}
                 onClick={run}
               >
                 Convert

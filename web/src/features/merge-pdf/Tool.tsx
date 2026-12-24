@@ -14,7 +14,7 @@ import { useJob } from '@/hooks/useJob';
 import { useWindowDrop } from '@/hooks/useWindowDrop';
 import { type FileItem, isPdf, toFileItems } from '@/platform/files';
 import { fitting } from '@/platform/limits';
-import { checkPdf } from './lib/check';
+import { checkPdf } from './check';
 import styles from './Tool.module.css';
 
 export default function MergePdf() {
@@ -22,7 +22,7 @@ export default function MergePdf() {
   const [skipped, setSkipped] = useState(0);
   const [tooBig, setTooBig] = useState<string>();
   const job = useJob<Uint8Array>();
-  const { problems, checking } = useFileChecks(items, checkPdf);
+  const { problems, ready } = useFileChecks(items, checkPdf);
 
   const update = (next: FileItem[]) => {
     setItems(next);
@@ -69,9 +69,7 @@ export default function MergePdf() {
             ) : (
               <Button
                 variant="primary"
-                disabled={
-                  items.length < 2 || checking || problems.size > 0 || state.status === 'running'
-                }
+                disabled={items.length < 2 || !ready || state.status === 'running'}
                 onClick={run}
               >
                 Merge PDFs

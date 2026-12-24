@@ -11,6 +11,8 @@ export async function checkPdf(file: File): Promise<string | undefined> {
   } catch (error) {
     const e = EngineError.from(error);
     // The engine's message counts files from 1, which means nothing on a row.
-    return e.code === 'invalid_pdf' ? 'Not a valid PDF, or too damaged to read.' : e.message;
+    return e.code === 'invalid_pdf'
+      ? 'Not a valid PDF, or too damaged to read. If it opens elsewhere, save a new copy from there and add it again.'
+      : e.message;
   }
 }

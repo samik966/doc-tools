@@ -43,9 +43,9 @@ describe('fitting', () => {
 
 describe('tooManyPixels', () => {
   it('names a picture past the limit, in megapixels', () => {
-    expect(tooManyPixels('a.png', [10_000, 10_000], 150_000_000)).toBeUndefined();
-    expect(tooManyPixels('a.png', [20_000, 10_000], 150_000_000)).toBe(
-      'a.png is 20000 × 10000 pixels (200 megapixels). Pictures up to 150 megapixels work on this device.',
+    expect(tooManyPixels([10_000, 10_000], 150_000_000)).toBeUndefined();
+    expect(tooManyPixels([20_000, 10_000], 150_000_000)).toBe(
+      'This picture is 20000 × 10000 pixels (200 megapixels). Pictures up to 150 megapixels work on this device.',
     );
   });
 });

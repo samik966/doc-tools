@@ -63,6 +63,12 @@ describe('sizeFromHeader', () => {
     expect(sizeFromHeader(view(x))).toEqual([1920, 1080]);
   });
 
+  it('gives up on a header cut short', () => {
+    expect(
+      sizeFromHeader(view([...ascii('BM'), ...new Array(12).fill(0), ...le32(40), 1, 2])),
+    ).toBeUndefined();
+  });
+
   it('gives up on other formats', () => {
     expect(sizeFromHeader(view([0, 0, 0, 0x18, ...ascii('ftypheic')]))).toBeUndefined();
   });

@@ -8,7 +8,7 @@ import { tooLarge as sizeProblem } from '@/platform/limits';
 interface Options<T> {
   /** Whether a picked file is the right kind. */
   accept: (file: File) => boolean;
-  /** Read what the tool needs to know about the file, e.g. its page count. Reads only what it needs. */
+  /** Read what the tool needs to know about the file, e.g. its page count. Given the file, so a check can read just its start. */
   inspect?: (file: File) => Promise<T>;
   /** Called whenever the file changes, e.g. to clear a stale result. */
   onChange?: () => void;

@@ -72,7 +72,7 @@ test('flags a picture with too many pixels from its header alone', async ({ page
   await writeFile(huge, header);
   await page.locator('input[type=file]').setInputFiles([huge, fixture('rgb.png')]);
   await expect(page.getByRole('list', { name: 'Selected files' }).getByRole('alert')).toHaveText(
-    'huge.png is 20000 × 10000 pixels (200 megapixels). Pictures up to 150 megapixels work on this device.',
+    'This picture is 20000 × 10000 pixels (200 megapixels). Pictures up to 150 megapixels work on this device.',
   );
   await expect(page.getByRole('button', { name: /^Convert/ })).toBeDisabled();
 });

@@ -32,19 +32,18 @@ export function pixelLimit(): number {
 
 /** Why an image of `width` × `height` is too large to decode here, or `undefined`. */
 export function tooManyPixels(
-  name: string,
   [width, height]: [number, number],
   limit = pixelLimit(),
 ): string | undefined {
   if (width * height <= limit) return undefined;
   const mp = (n: number) => `${Math.round(n / 1_000_000)} megapixels`;
-  return `${name} is ${width} × ${height} pixels (${mp(width * height)}). Pictures up to ${mp(limit)} work on this device.`;
+  return `This picture is ${width} × ${height} pixels (${mp(width * height)}). Pictures up to ${mp(limit)} work on this device.`;
 }
 
 /** Why a picture is too large to decode here, from its header; `undefined` if it fits or its size can't be read. */
 export async function pictureProblem(file: File): Promise<string | undefined> {
   const size = await imageSize(file);
-  return size && tooManyPixels(file.name, size);
+  return size && tooManyPixels(size);
 }
 
 /** "250 MB". */

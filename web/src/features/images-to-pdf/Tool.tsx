@@ -14,7 +14,8 @@ import { useHandoff } from '@/hooks/useHandoff';
 import { useJob } from '@/hooks/useJob';
 import { useWindowDrop } from '@/hooks/useWindowDrop';
 import { type FileItem, isImage, stripExtension, toFileItems } from '@/platform/files';
-import { fitting, pictureProblem } from '@/platform/limits';
+import { fitting } from '@/platform/limits';
+import { checkPicture } from './check';
 
 const PAPERS = {
   fit: undefined,
@@ -40,7 +41,7 @@ export default function ImagesToPdf() {
   const [paper, setPaper] = useState<keyof typeof PAPERS>('a4');
   const [margin, setMargin] = useState<keyof typeof MARGINS>('none');
   const job = useJob<Uint8Array>();
-  const { problems, checking } = useFileChecks(items, pictureProblem);
+  const { problems, ready } = useFileChecks(items, checkPicture);
   /** Any change to the input or options makes an earlier result stale. */
   const edit =
     <T,>(set: (value: T) => void) =>
@@ -109,9 +110,7 @@ export default function ImagesToPdf() {
             ) : (
               <Button
                 variant="primary"
-                disabled={
-                  items.length === 0 || checking || problems.size > 0 || state.status === 'running'
-                }
+                disabled={items.length === 0 || !ready || state.status === 'running'}
                 onClick={run}
               >
                 Create PDF
