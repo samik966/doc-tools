@@ -39,11 +39,13 @@ export function Status({ tone, children, progress, onCancel }: Props) {
           className={styles.cancel}
           onClick={(event) => {
             // The status goes with the job, and Cancel with it: keep focus in
-            // the action bar, on its first button, the tool's main one, usable again.
+            // the action bar, on the tool's main button, usable again.
             const bar = event.currentTarget.closest('[data-action-bar]');
             onCancel();
             requestAnimationFrame(() =>
-              bar?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus(),
+              bar
+                ?.querySelector<HTMLButtonElement>('button[data-variant="primary"]:not(:disabled)')
+                ?.focus(),
             );
           }}
         >
