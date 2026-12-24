@@ -15,9 +15,9 @@ export type Reduction =
   | { status: 'skipped' };
 
 /**
- * Most pixels reduced: decoding, the palette indices and the zlib stream
- * hold about 9 bytes a pixel at once, in wasm memory that never shrinks
- * until the worker closes.
+ * Most pixels reduced. The engine allows 9 bytes a pixel for what decoding
+ * holds at once (fewer pixels for 16-bit images), in wasm memory that never
+ * shrinks until the worker closes.
  */
 const MAX_PIXELS =
   ((navigator as { deviceMemory?: number }).deviceMemory ?? 4) <= 4 ? 16_000_000 : 40_000_000;
@@ -39,7 +39,14 @@ type Result = ReturnType<Wasm['reduce_png']>;
 
 async function run(call: (wasm: Wasm) => Result): Promise<Reduction> {
   if (broken) return { status: 'skipped' };
-  const wasm = await load();
+  let wasm: Wasm;
+  try {
+    wasm = await load();
+  } catch {
+    // Not downloaded (offline before it was ever stored): the PNG is kept or
+    // drawn as without reduction, and the download is tried again next time.
+    return { status: 'skipped' };
+  }
   let result: Result;
   try {
     result = call(wasm);
@@ -66,9 +73,12 @@ export function reducePng(bytes: Uint8Array, quality: number): Promise<Reduction
   return run((wasm) => wasm.reduce_png(bytes, lossy(quality), MAX_PIXELS));
 }
 
+/** Whether an image of this size may be reduced: check before reading its pixels. */
+export const reducible = (width: number, height: number) => width * height <= MAX_PIXELS;
+
 /** Reduce pixels read from a canvas (sRGB, straight alpha). */
 export function reducePixels(image: ImageData, quality: number): Promise<Reduction> {
-  if (image.width * image.height > MAX_PIXELS) return Promise.resolve({ status: 'skipped' });
+  if (!reducible(image.width, image.height)) return Promise.resolve({ status: 'skipped' });
   return run((wasm) =>
     wasm.reduce_rgba(
       new Uint8Array(image.data.buffer, image.data.byteOffset, image.data.byteLength),

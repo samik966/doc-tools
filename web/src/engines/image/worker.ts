@@ -11,7 +11,7 @@ import { outputNames } from '@/platform/names';
 import { exposeWorker, type Progress } from '@/platform/worker-rpc';
 import { zipBlobs } from '@/platform/zip';
 import { isAnimated, sniffImage, stripMetadata } from './metadata';
-import { type Reduction, reducePixels, reducePng } from './png';
+import { type Reduction, reducePixels, reducePng, reducible } from './png';
 
 export type { ImageFormat };
 
@@ -204,7 +204,8 @@ async function pngAtSize(
     skipped: 'lossless',
   } as const;
   const kept = await stripped(file, 'png', size, reasons[reduction.status], bytes);
-  if (reduction.status === 'palette' && (!kept || reduction.data.byteLength < kept.after)) {
+  // Never larger than the original, even where its metadata can't be removed.
+  if (reduction.status === 'palette' && reduction.data.byteLength < (kept?.after ?? file.size)) {
     return paletted(reduction, file.size, size);
   }
   return kept;
@@ -315,6 +316,8 @@ async function reduceCanvas(
   canvas: OffscreenCanvas,
   quality: number,
 ): Promise<Extract<Reduction, { status: 'palette' }> | undefined> {
+  // Checked first: reading back a canvas too large to reduce is a full copy for nothing.
+  if (!reducible(canvas.width, canvas.height)) return undefined;
   let pixels: ImageData | undefined;
   try {
     pixels = canvas.getContext('2d')?.getImageData(0, 0, canvas.width, canvas.height);

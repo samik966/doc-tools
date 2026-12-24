@@ -117,7 +117,7 @@ pub fn decode(data: &[u8], max_pixels: u64) -> Result<Decoded, Error> {
     let mut header = None;
     let mut palette: &[u8] = &[];
     let mut trns: &[u8] = &[];
-    let mut idat = Vec::new();
+    let mut idat: Vec<&[u8]> = Vec::new();
     let mut colour = Vec::new();
     let mut phys = None;
     // A file cut short after its image data still decodes, as in browsers.
@@ -135,7 +135,7 @@ pub fn decode(data: &[u8], max_pixels: u64) -> Result<Decoded, Error> {
             b"IHDR" => header = Some(parse_header(body)?),
             b"PLTE" => palette = body,
             b"tRNS" => trns = body,
-            b"IDAT" => idat.extend_from_slice(body),
+            b"IDAT" => idat.push(body),
             b"IEND" => break,
             b"acTL" | b"eXIf" => return Err(Error::Unsupported),
             b"pHYs" => phys = Some(body.to_vec()),
@@ -171,14 +171,23 @@ pub fn decode(data: &[u8], max_pixels: u64) -> Result<Decoded, Error> {
             (w, ht) => ht as usize * (1 + h.row_bytes(w)),
         })
         .sum();
-    let mut raw = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&idat, expected)
-        .map_err(|_| Error::Unreadable)?;
-    drop(idat);
-    if raw.len() != expected {
-        return Err(Error::Unreadable);
-    }
     let pixels = h.width as usize * h.height as usize;
     let rgba8 = h.color == 6 && h.depth == 8 && !h.interlaced;
+    // Memory held at once: the inflated rows, the RGBA copy (unless the rows
+    // are RGBA already) and the palette indices. Within the caller's budget
+    // of 9 bytes a pixel, so 16-bit images get fewer pixels.
+    let held = expected as u64 + if rgba8 { 0 } else { 4 * pixels as u64 } + pixels as u64;
+    if held > max_pixels.saturating_mul(9) {
+        return Err(Error::TooLarge);
+    }
+    // Inflated straight into its final buffer, across the IDAT chunks: no
+    // joined copy of the compressed data, no buffer regrown.
+    let mut raw = vec![0u8; expected];
+    let written = inflate_chunks(&idat, &mut raw);
+    drop(idat);
+    if written != Some(expected) {
+        return Err(Error::Unreadable);
+    }
     let mut converted = if rgba8 {
         Vec::new()
     } else {
@@ -225,6 +234,33 @@ pub fn decode(data: &[u8], max_pixels: u64) -> Result<Decoded, Error> {
         colour,
         phys,
     })
+}
+
+/// Inflate a zlib stream split across `chunks` into `out`, returning the
+/// bytes written. Data past what `out` holds is ignored, as browsers do.
+fn inflate_chunks(chunks: &[&[u8]], out: &mut [u8]) -> Option<usize> {
+    use miniz_oxide::inflate::core::{decompress, inflate_flags, DecompressorOxide};
+    use miniz_oxide::inflate::TINFLStatus;
+    let mut state = DecompressorOxide::new();
+    let mut written = 0;
+    for (i, chunk) in chunks.iter().enumerate() {
+        let more = if i + 1 < chunks.len() {
+            inflate_flags::TINFL_FLAG_HAS_MORE_INPUT
+        } else {
+            0
+        };
+        let flags = inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER
+            | inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF
+            | more;
+        let (status, _, n) = decompress(&mut state, chunk, out, written, flags);
+        written += n;
+        match status {
+            TINFLStatus::NeedsMoreInput if more != 0 => {}
+            TINFLStatus::Done | TINFLStatus::HasMoreOutput => return Some(written),
+            _ => return None,
+        }
+    }
+    Some(written)
 }
 
 /// Undo the PNG row filters in place. `stride` counts the filter byte.

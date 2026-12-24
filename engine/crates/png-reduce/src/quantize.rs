@@ -29,13 +29,18 @@ pub fn pixel(p: &[u8]) -> [u8; 4] {
 
 /// Straight RGBA to the weighted, premultiplied space.
 pub fn to_space([r, g, b, a]: [u8; 4]) -> Colour {
+    to_space_mean([r, g, b].map(f32::from), a)
+}
+
+/// `to_space` for red, green and blue that may fall between whole values.
+fn to_space_mean([r, g, b]: [f32; 3], a: u8) -> Colour {
     let a = f32::from(a) / 255.0;
     let [wa, wr, wg, wb] = WEIGHT;
     [
         a * wa,
-        f32::from(r) / 255.0 * a * wr,
-        f32::from(g) / 255.0 * a * wg,
-        f32::from(b) / 255.0 * a * wb,
+        r / 255.0 * a * wr,
+        g / 255.0 * a * wg,
+        b / 255.0 * a * wb,
     ]
 }
 
@@ -180,33 +185,82 @@ struct Entry {
     w: f32,
 }
 
-/// Histogram entries, with samples rounded to fewer bits until they fit.
-fn histogram(rgba: &[u8]) -> Vec<Entry> {
+/// Histogram entries, with red, green and blue rounded to fewer bits until
+/// they fit; alpha is never rounded, so opaque stays opaque. A rounded
+/// entry's colour is the mean of its pixels. Also returns the squared error
+/// of the pixels around their entry's colour, which no palette removes.
+fn histogram(rgba: &[u8]) -> (Vec<Entry>, f64) {
     for shift in 0..8u32 {
-        let mask = u32::from_le_bytes([0xff << shift; 4]);
-        let half = if shift == 0 { 0 } else { 1u8 << (shift - 1) };
+        let m = 0xffu8 << shift;
+        let mask = u32::from_le_bytes([m, m, m, 0xff]);
         let mut h = Histogram::new(HISTOGRAM_CAP);
-        if rgba
+        if !rgba
             .chunks_exact(4)
             .all(|p| h.add(key(pixel(p)) & mask, HISTOGRAM_CAP))
         {
-            return h
+            continue;
+        }
+        if shift == 0 {
+            let entries = h
                 .entries()
-                .map(|(k, n)| {
-                    let mut p = k.to_le_bytes();
-                    if p[3] != 0 {
-                        // The middle of the rounded range, not its floor.
-                        p = p.map(|v| v.saturating_add(half));
-                    }
-                    Entry {
-                        c: to_space(p),
-                        w: n as f32,
-                    }
+                .map(|(k, n)| Entry {
+                    c: to_space(k.to_le_bytes()),
+                    w: n as f32,
                 })
                 .collect();
+            return (entries, 0.0);
         }
+        // Each entry's channel sums and sums of squares, from its pixels.
+        let mut sums = vec![[0u64; 6]; h.slots.len()];
+        for p in rgba.chunks_exact(4) {
+            let px = pixel(p);
+            if px[3] == 0 {
+                continue;
+            }
+            if let Some(s) = sums.get_mut(h.find(key(px) & mask)) {
+                let [r, g, b, _] = px.map(u64::from);
+                *s = [
+                    s[0] + r,
+                    s[1] + g,
+                    s[2] + b,
+                    s[3] + r * r,
+                    s[4] + g * g,
+                    s[5] + b * b,
+                ];
+            }
+        }
+        let mut spread = 0.0f64;
+        let entries = h
+            .slots
+            .iter()
+            .zip(&sums)
+            .filter(|((_, n), _)| *n > 0)
+            .map(|(&(k, n), s)| {
+                let a = k.to_le_bytes()[3];
+                if a == 0 {
+                    return Entry {
+                        c: [0.0; 4],
+                        w: n as f32,
+                    };
+                }
+                let n64 = n as f64;
+                let mean = [s[0], s[1], s[2]].map(|v| v as f64 / n64);
+                let alpha = f64::from(a) / 255.0;
+                for (k, (sum_sq, m)) in [s[3], s[4], s[5]].iter().zip(mean).enumerate() {
+                    let variance = (*sum_sq as f64 / n64 - m * m).max(0.0);
+                    let scale =
+                        alpha * f64::from(WEIGHT.get(k + 1).copied().unwrap_or(1.0)) / 255.0;
+                    spread += n64 * variance * scale * scale;
+                }
+                Entry {
+                    c: to_space_mean(mean.map(|v| v as f32), a),
+                    w: n as f32,
+                }
+            })
+            .collect();
+        return (entries, spread);
     }
-    Vec::new()
+    (Vec::new(), 0.0)
 }
 
 /// Weighted mean, squared error and weight of a run of entries.
@@ -279,7 +333,7 @@ fn split(entries: &mut [Entry], boxes: &mut Vec<Box>) -> bool {
 /// Up to `n` colours for the image, and the mean squared error of mapping
 /// each pixel to its nearest one (before dithering).
 pub fn palette(rgba: &[u8], n: usize) -> (Vec<Colour>, f32) {
-    let mut entries = histogram(rgba);
+    let (mut entries, spread) = histogram(rgba);
     // Fully transparent pixels keep a colour of their own: merged into
     // another, they would show.
     let clear = entries
@@ -317,7 +371,7 @@ pub fn palette(rgba: &[u8], n: usize) -> (Vec<Colour>, f32) {
                 *w += f64::from(e.w);
             }
         }
-        let mse = (sse / f64::from(total.max(1.0))) as f32;
+        let mse = ((sse + spread) / f64::from(total.max(1.0))) as f32;
         let settled = mse >= error * 0.995;
         error = error.min(mse);
         if settled {

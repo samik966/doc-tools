@@ -119,11 +119,10 @@ fn build(s: &Spec<'_>) -> Vec<u8> {
     for (k, b) in s.extra {
         chunk(&mut out, k, b);
     }
-    chunk(
-        &mut out,
-        b"IDAT",
-        &miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6),
-    );
+    // Split across small IDAT chunks, as encoders that stream do.
+    for part in miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6).chunks(37) {
+        chunk(&mut out, b"IDAT", part);
+    }
     chunk(&mut out, b"IEND", &[]);
     out
 }
@@ -406,4 +405,24 @@ fn rejects_rgba_of_the_wrong_length() {
         reduce_rgba(&[0; 15], 2, 2, None).err(),
         Some(Error::Unreadable)
     );
+}
+
+#[test]
+fn keeps_an_opaque_image_with_very_many_colours_opaque() {
+    // Noise: more than 2^18 distinct colours, so the histogram rounds.
+    let (w, h) = (600u32, 450u32);
+    let mut v = 1u32;
+    let rgba: Vec<u8> = (0..w * h)
+        .flat_map(|_| {
+            v ^= v << 13;
+            v ^= v >> 17;
+            v ^= v << 5;
+            let [r, g, b, _] = v.to_le_bytes();
+            [r, g, b, 255]
+        })
+        .collect();
+    let (png, _, _) =
+        palette_png(reduce_rgba(&rgba, w, h, Some(0.0)).unwrap_or_else(|e| panic!("{e:?}")));
+    assert!(!png.windows(4).any(|c| c == b"tRNS"));
+    assert!(decode(&png).rgba.chunks(4).all(|p| p[3] == 255));
 }
