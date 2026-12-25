@@ -285,8 +285,8 @@ fn place(
 /// vowels count as their parts, as shaping splits them: Bengali ো, drawn as
 /// ে and া, reads as those two, its canonical decomposition. The cluster's
 /// characters no such glyph stands for (conjuncts, ligatures, positional
-/// forms) go, in order, to its first glyph neither owned nor named; with
-/// none, `ActualText` alone carries them.
+/// forms) go, in order, to the one glyph neither owned nor named; with none
+/// or several, `ActualText` alone carries them.
 fn cluster_text<'a>(
     owners: &BTreeMap<u16, char>,
     known: impl Fn(u16) -> Option<&'a str>,
@@ -301,6 +301,7 @@ fn cluster_text<'a>(
         }
     };
     let mut out = vec![String::new(); glyphs.len()];
+    let mut sure = true;
     for (slot, &g) in out.iter_mut().zip(glyphs) {
         if let Some(&c) = owners.get(&g) {
             // In right-to-left runs a bracket is drawn as its mirror: the
@@ -318,14 +319,23 @@ fn cluster_text<'a>(
             // A ligature already named elsewhere keeps that text.
             if t.chars().all(|c| pool.contains(&c)) {
                 t.chars().for_each(|c| take(&mut pool, c));
+            } else {
+                // It draws something else here: what's left is unclear.
+                sure = false;
             }
         }
     }
-    let free = glyphs
+    // The rest goes to the one glyph left to draw it. With several, which
+    // draws what is unknown, and a guess would stick for every later use
+    // of the glyph: they stay unnamed, and `ActualText` carries the text.
+    let mut free = glyphs
         .iter()
-        .position(|&g| !owners.contains_key(&g) && known(g).is_none());
-    if let Some(slot) = free.and_then(|k| out.get_mut(k)) {
-        *slot = pool.into_iter().collect();
+        .enumerate()
+        .filter(|&(_, &g)| !owners.contains_key(&g) && known(g).is_none());
+    if let (true, Some((k, _)), None) = (sure, free.next(), free.next()) {
+        if let Some(slot) = out.get_mut(k) {
+            *slot = pool.into_iter().collect();
+        }
     }
     out
 }

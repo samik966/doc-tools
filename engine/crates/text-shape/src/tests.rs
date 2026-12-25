@@ -88,16 +88,20 @@ fn embeds_right_to_left_words_in_latin_text() {
 
 #[test]
 fn shapes_thai_marks_and_bengali_and_tamil() {
-    for (name, text) in [
-        ("thai-regular", "น้ำ"),
-        ("thai-bold", "ฉบับร่าง"),
-        ("thai-bold", "สำเนา"),
-        ("bengali-regular", "গোপনীয়।"),
-        ("devanagari-regular", "पक्कि"),
-        ("devanagari-regular", "मम्मि"),
-        ("devanagari-regular", "क्ष क्षि"),
-        ("bengali-bold", "পৃষ্ঠা"),
-        ("tamil-regular", "பக்கம்"),
+    // Whether each character is named: in conjuncts drawn with several
+    // unnamed glyphs, `ActualText` alone carries the text.
+    for (name, text, exact) in [
+        ("thai-regular", "น้ำ", true),
+        ("thai-bold", "ฉบับร่าง", true),
+        ("thai-bold", "สำเนา", true),
+        ("bengali-regular", "গোপনীয়।", true),
+        ("devanagari-regular", "पक्कि", false),
+        ("devanagari-regular", "मम्मि", false),
+        ("devanagari-regular", "क्ष क्षि", true),
+        ("devanagari-regular", "शक्ति स्थिति", false),
+        ("bengali-regular", "ক্ষ ক্তি", false),
+        ("bengali-bold", "পৃষ্ঠা", true),
+        ("tamil-regular", "பக்கம்", true),
     ] {
         let lines = run(&[name], &[text]).unwrap();
         let line = &lines.lines[0];
@@ -106,13 +110,18 @@ fn shapes_thai_marks_and_bengali_and_tamil() {
             line.glyphs.iter().all(|g| g.id != 0),
             "{name}: no missing glyphs"
         );
-        // Each character, two-part vowels split, is in the per-glyph text
-        // once (in visual order: a pre-base vowel comes first).
-        let mut got: Vec<char> = texts(&lines, line).concat().chars().collect();
-        let mut want: Vec<char> = split_vowels(text).chars().collect();
-        got.sort_unstable();
-        want.sort_unstable();
-        assert_eq!(got, want, "{name}");
+        // The per-glyph text holds only the text's characters, two-part
+        // vowels split, each at most as often as the text does.
+        let shown = texts(&lines, line).concat();
+        let mut pool: Vec<char> = split_vowels(text).chars().collect();
+        for c in shown.chars() {
+            let at = pool.iter().position(|&p| p == c);
+            assert!(at.is_some(), "{name} {text}: extra {c:?} in {shown}");
+            if let Some(at) = at {
+                pool.remove(at);
+            }
+        }
+        assert_eq!(pool.is_empty(), exact, "{name} {text}: unnamed {pool:?}");
     }
 }
 
