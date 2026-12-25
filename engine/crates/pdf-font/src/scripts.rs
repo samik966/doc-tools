@@ -67,7 +67,7 @@ pub fn needs_shaping(text: &str) -> bool {
 
 /// The font files for shaping `text`, by file name without `.woff`: the
 /// scripts' fonts in order of first use, then Liberation Sans when any other
-/// character (not a space or a danda) is present. The shape engine takes
+/// character (not a space) is present. The shape engine takes
 /// each character from the first file that has it, keeping digits and
 /// punctuation in the font of the text beside them.
 pub fn fonts_for(text: &str, bold: bool) -> Vec<String> {
@@ -82,10 +82,10 @@ pub fn fonts_for(text: &str, bold: bool) -> Vec<String> {
                     names.push(file);
                 }
             }
-            None => {
-                let shared = c.is_whitespace() || (DANDA.0..=DANDA.1).contains(&u32::from(c));
-                latin |= !shared && !c.is_control();
-            }
+            // Every script font has the space and the no-break space; for
+            // anything else, Liberation Sans is listed in case the script
+            // font lacks it (the shape engine reports which it drew from).
+            None => latin |= !matches!(c, ' ' | '\u{a0}') && !c.is_control(),
         }
     }
     if latin || names.is_empty() {
@@ -116,7 +116,11 @@ mod tests {
             ]
         );
         assert!(needs_shaping("ร่าง"));
-        assert_eq!(fonts_for("গোপনীয়।", true), ["bengali-bold"]);
+        assert_eq!(
+            fonts_for("গোপনীয়।", true),
+            ["bengali-bold", "liberation-sans-bold-ext"]
+        );
+        assert_eq!(fonts_for("गोपनीय मसौदा", true), ["devanagari-bold"]);
         assert!(!needs_shaping("Страница 3"));
     }
 

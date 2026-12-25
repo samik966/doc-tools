@@ -11,8 +11,8 @@
 
 use harfrust::{Buffer, Direction, ShapeOptions, ShaperFont};
 use pdf_font::lines::{Glyph, Line, Lines};
-use pdf_font::scripts::script;
-use std::collections::BTreeSet;
+use pdf_font::scripts::{script, SCRIPTS};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use unicode_bidi::BidiInfo;
 
@@ -27,6 +27,71 @@ pub enum Error {
 struct Face {
     outline: pdf_font::Font,
     shaping: harfrust::Font,
+    /// Glyph → the character the font's cmap maps to it, for the characters
+    /// stamps can hold: the scripts' blocks, Latin and punctuation.
+    owners: BTreeMap<u16, char>,
+}
+
+/// The characters whose glyphs [`Face::owners`] records. Not the Arabic and
+/// Hebrew presentation forms (a joined form's glyph stands for its letter),
+/// nor the Indic letters with nukta that shaping composes from their parts.
+fn owned_ranges() -> impl Iterator<Item = (u32, u32)> {
+    let latin = [(0x20, 0x24F), (0x2000, 0x206F), (0x25CC, 0x25CC)];
+    SCRIPTS
+        .iter()
+        .flat_map(|(_, blocks)| blocks.iter().copied())
+        .filter(|&(start, _)| start < 0xFB00)
+        .chain(latin)
+}
+
+/// Letters with nukta that Unicode keeps decomposed (composition
+/// exclusions): text holds them as letter + nukta.
+fn nukta_letter(c: char) -> bool {
+    matches!(u32::from(c), 0x958..=0x95F | 0x9DC..=0x9DD | 0x9DF | 0xA33 | 0xA36 | 0xA59..=0xA5B | 0xA5E | 0xB5C..=0xB5D)
+}
+
+/// The two-part vowels shaping splits, as their parts: the canonical
+/// decompositions in these scripts, and Thai and Lao am.
+fn split_vowel(c: char) -> Option<[char; 2]> {
+    Some(match c {
+        '\u{9CB}' => ['\u{9C7}', '\u{9BE}'],
+        '\u{9CC}' => ['\u{9C7}', '\u{9D7}'],
+        '\u{B48}' => ['\u{B47}', '\u{B56}'],
+        '\u{B4B}' => ['\u{B47}', '\u{B3E}'],
+        '\u{B4C}' => ['\u{B47}', '\u{B57}'],
+        '\u{BCA}' => ['\u{BC6}', '\u{BBE}'],
+        '\u{BCB}' => ['\u{BC7}', '\u{BBE}'],
+        '\u{BCC}' => ['\u{BC6}', '\u{BD7}'],
+        '\u{C48}' => ['\u{C46}', '\u{C56}'],
+        '\u{CC0}' => ['\u{CBF}', '\u{CD5}'],
+        '\u{CC7}' => ['\u{CC6}', '\u{CD5}'],
+        '\u{CC8}' => ['\u{CC6}', '\u{CD6}'],
+        '\u{CCA}' => ['\u{CC6}', '\u{CC2}'],
+        '\u{CCB}' => ['\u{CCA}', '\u{CD5}'],
+        '\u{D4A}' => ['\u{D46}', '\u{D3E}'],
+        '\u{D4B}' => ['\u{D47}', '\u{D3E}'],
+        '\u{D4C}' => ['\u{D46}', '\u{D57}'],
+        '\u{DDA}' => ['\u{DD9}', '\u{DCA}'],
+        '\u{DDC}' => ['\u{DD9}', '\u{DCF}'],
+        '\u{DDD}' => ['\u{DDC}', '\u{DCA}'],
+        '\u{DDE}' => ['\u{DD9}', '\u{DDF}'],
+        '\u{E33}' => ['\u{E4D}', '\u{E32}'],
+        '\u{EB3}' => ['\u{ECD}', '\u{EB2}'],
+        _ => return None,
+    })
+}
+
+/// `text` with its two-part vowels split, fully.
+fn split_vowels(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut stack: Vec<char> = text.chars().rev().collect();
+    while let Some(c) = stack.pop() {
+        match split_vowel(c) {
+            Some([a, b]) => stack.extend([b, a]),
+            None => out.push(c),
+        }
+    }
+    out
 }
 
 /// Shape each of `texts` as one line with `fonts` (WOFF 1.0 or TrueType
@@ -41,7 +106,21 @@ pub fn shape(fonts: &[&[u8]], texts: &[&str]) -> Result<(Lines, Vec<usize>), Err
         .map(|data| {
             let outline = pdf_font::Font::parse(data).ok_or(Error::BadFont)?;
             let shaping = harfrust::Font::new(outline.sfnt(), 0).ok_or(Error::BadFont)?;
-            Ok(Face { outline, shaping })
+            let mut owners = BTreeMap::new();
+            for c in owned_ranges()
+                .flat_map(|(start, end)| start..=end)
+                .filter_map(char::from_u32)
+                .filter(|&c| !nukta_letter(c))
+            {
+                if let Some(glyph) = outline.glyph(c) {
+                    owners.entry(glyph).or_insert(c);
+                }
+            }
+            Ok(Face {
+                outline,
+                shaping,
+                owners,
+            })
         })
         .collect::<Result<Vec<_>, Error>>()?;
     let shapers: Vec<ShaperFont<'_, '_>> =
@@ -158,10 +237,7 @@ fn place(
             .iter()
             .map(|g| u16::try_from(g.glyph_id).unwrap_or(0))
             .collect();
-        for (id, text) in glyphs
-            .iter()
-            .zip(cluster_text(&face.outline, &glyphs, text))
-        {
+        for (id, text) in glyphs.iter().zip(cluster_text(&face.owners, &glyphs, text)) {
             // The first text a glyph stands for is kept; a glyph standing
             // for none here may stand for its character elsewhere.
             if !text.is_empty() && seen.insert((font, *id)) {
@@ -185,30 +261,25 @@ fn place(
     Ok(())
 }
 
-/// The text each of a cluster's glyphs stands for: a glyph that is a
-/// character's own (the font's cmap maps the character to it) stands for
-/// that character, so a glyph shared by several clusters maps the same way
-/// in each; the characters left (conjuncts, ligatures, reordered marks)
-/// go, in order, to the first glyph that has none, or else the first glyph.
-fn cluster_text(font: &pdf_font::Font, glyphs: &[u16], text: &str) -> Vec<String> {
-    let mut out = vec![String::new(); glyphs.len()];
-    let mut left = String::new();
-    for c in text.chars() {
-        let own = glyphs.iter().position(|&g| font.glyph(c) == Some(g));
-        match own {
-            Some(k) if out.get(k).is_some_and(String::is_empty) => {
-                if let Some(slot) = out.get_mut(k) {
-                    slot.push(c);
-                }
-            }
-            _ => left.push(c),
-        }
-    }
-    if !left.is_empty() {
-        let k = out.iter().position(String::is_empty).unwrap_or(0);
-        if let Some(slot) = out.get_mut(k) {
-            slot.insert_str(0, &left);
-        }
+/// The text each of a cluster's glyphs stands for. A glyph that the font's
+/// cmap gives to a character stands for that character, wherever it is
+/// drawn. Two-part vowels count as their parts, as shaping splits them:
+/// Bengali ো, drawn as ে and া, reads as those two, its canonical
+/// decomposition. The cluster's characters no such glyph stands for
+/// (conjuncts, ligatures, positional forms) go, in order, to its first
+/// glyph no character owns; with none, `ActualText` alone carries them.
+fn cluster_text(owners: &BTreeMap<u16, char>, glyphs: &[u16], text: &str) -> Vec<String> {
+    let mut out: Vec<String> = glyphs
+        .iter()
+        .map(|g| owners.get(g).map(|c| c.to_string()).unwrap_or_default())
+        .collect();
+    let left: String = split_vowels(text)
+        .chars()
+        .filter(|c| !glyphs.iter().any(|g| owners.get(g) == Some(c)))
+        .collect();
+    let free = glyphs.iter().position(|g| !owners.contains_key(g));
+    if let Some(slot) = free.and_then(|k| out.get_mut(k)) {
+        *slot = left;
     }
     out
 }

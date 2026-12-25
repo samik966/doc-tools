@@ -103,15 +103,37 @@ fn shapes_thai_marks_and_bengali_and_tamil() {
             line.glyphs.iter().all(|g| g.id != 0),
             "{name}: no missing glyphs"
         );
-        // No character is lost from the per-glyph text. (A glyph shared by
-        // two clusters, as า in the decomposed ำ of สำเนา, can stand for a
-        // character in both: the line's ActualText is exact.)
-        let got = texts(&lines, line).concat();
-        assert!(text.chars().all(|c| got.contains(c)), "{name}: {got}");
-        if text == "ฉบับร่าง" {
-            assert_eq!(got, text);
-        }
+        // Each character, two-part vowels split, is in the per-glyph text
+        // once (in visual order: a pre-base vowel comes first).
+        let mut got: Vec<char> = texts(&lines, line).concat().chars().collect();
+        let mut want: Vec<char> = split_vowels(text).chars().collect();
+        got.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(got, want, "{name}");
     }
+}
+
+#[test]
+fn maps_a_glyph_to_its_own_character_in_every_cluster() {
+    // গো is shaped as the glyphs of ে, গ and া: the ে glyph must still read
+    // as ে in কে.
+    let lines = run(&["bengali-bold"], &["গোপনীয় কে"]).unwrap();
+    let line = &lines.lines[0];
+    let shown = texts(&lines, line);
+    // The vowel sign's glyph is the same in both words, and reads as ে.
+    let e = shown.iter().position(|t| *t == "ে").unwrap();
+    let id = line.glyphs[e].id;
+    assert_eq!(line.glyphs.iter().filter(|g| g.id == id).count(), 2);
+    assert_eq!(shown.iter().filter(|t| **t == "ো").count(), 0);
+}
+
+#[test]
+fn draws_spaces_the_script_font_lacks_from_the_fallback() {
+    // Noto Sans Devanagari has no thin space; Liberation Sans has.
+    let names = pdf_font::scripts::fonts_for("गोपनीय\u{2009}मसौदा", true);
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let lines = run(&names, &["गोपनीय\u{2009}मसौदा"]).unwrap();
+    assert!(lines.lines[0].glyphs.iter().any(|g| g.font == 1));
 }
 
 #[test]
