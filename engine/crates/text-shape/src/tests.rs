@@ -1,0 +1,132 @@
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+use super::*;
+
+fn font(name: &str) -> Vec<u8> {
+    let path = format!(
+        "{}/../../../web/src/platform/fonts/{name}.woff",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::read(&path).unwrap()
+}
+
+fn run(names: &[&str], texts: &[&str]) -> Result<Lines, Error> {
+    let files: Vec<Vec<u8>> = names.iter().map(|n| font(n)).collect();
+    let refs: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    shape(&refs, texts)
+}
+
+/// The text each glyph of `line` stands for, left to right.
+fn texts<'a>(lines: &'a Lines, line: &Line) -> Vec<&'a str> {
+    line.glyphs
+        .iter()
+        .map(|g| {
+            lines
+                .text
+                .iter()
+                .find(|(f, id, _)| *f == g.font && *id == g.id)
+                .map_or("", |(_, _, t)| t.as_str())
+        })
+        .collect()
+}
+
+#[test]
+fn forms_conjuncts_and_keeps_digits_in_the_script_font() {
+    let lines = run(
+        &["devanagari-regular", "liberation-sans-regular-ext"],
+        &["पृष्ठ 3"],
+    )
+    .unwrap();
+    let line = &lines.lines[0];
+    // ष्ठ is one conjunct glyph: fewer glyphs than characters.
+    assert!(line.glyphs.len() < "पृष्ठ 3".chars().count());
+    assert!(
+        line.glyphs.iter().all(|g| g.font == 0),
+        "the digit stays in the Devanagari font"
+    );
+    assert!(line.width > 1.0);
+    assert!(line.glyphs.windows(2).all(|w| w[0].x <= w[1].x + 0.5));
+    assert_eq!(texts(&lines, line).concat(), "पृष्ठ 3");
+}
+
+#[test]
+fn lays_out_right_to_left_text_with_numbers_left_to_right() {
+    let lines = run(&["arabic-regular"], &["صفحة 12 من 30"]).unwrap();
+    let line = &lines.lines[0];
+    let shown = texts(&lines, line);
+    // Displayed as "30 من 12 صفحة": the digits keep their order.
+    assert_eq!(&shown[..2], ["3", "0"]);
+    assert_eq!(shown.last(), Some(&"ص"));
+    let twelve = shown.iter().position(|t| *t == "1").unwrap();
+    assert_eq!(shown[twelve + 1], "2");
+}
+
+#[test]
+fn embeds_right_to_left_words_in_latin_text() {
+    let lines = run(
+        &["hebrew-regular", "liberation-sans-regular-ext"],
+        &["Page 3 עמוד"],
+    )
+    .unwrap();
+    let line = &lines.lines[0];
+    let shown = texts(&lines, line);
+    assert_eq!(&shown[..4], ["P", "a", "g", "e"]);
+    // The Hebrew word reads right to left: its last letter comes first.
+    assert_eq!(shown.last(), Some(&"ע"));
+    assert_eq!(line.glyphs[0].font, 1);
+    assert_eq!(line.glyphs.last().unwrap().font, 0);
+}
+
+#[test]
+fn shapes_thai_marks_and_bengali_and_tamil() {
+    for (name, text) in [
+        ("thai-regular", "น้ำ"),
+        ("thai-bold", "ฉบับร่าง"),
+        ("bengali-bold", "পৃষ্ঠা"),
+        ("tamil-regular", "பக்கம்"),
+    ] {
+        let lines = run(&[name], &[text]).unwrap();
+        let line = &lines.lines[0];
+        assert!(!line.glyphs.is_empty() && line.width > 0.0, "{name}");
+        assert!(
+            line.glyphs.iter().all(|g| g.id != 0),
+            "{name}: no missing glyphs"
+        );
+        assert_eq!(
+            texts(&lines, line).concat().chars().count(),
+            text.chars().count(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn reports_a_character_no_font_has() {
+    assert_eq!(
+        run(
+            &["devanagari-regular", "liberation-sans-regular-ext"],
+            &["पृष्ठ 中"]
+        )
+        .unwrap_err(),
+        Error::MissingGlyph('中')
+    );
+    assert_eq!(shape(&[b"not a font"], &["a"]).unwrap_err(), Error::BadFont);
+}
+
+#[test]
+fn shapes_many_lines_with_shared_glyph_text() {
+    let texts_in: Vec<String> = (1..=12).map(|n| format!("पृष्ठ {n}")).collect();
+    let refs: Vec<&str> = texts_in.iter().map(String::as_str).collect();
+    let lines = run(
+        &["devanagari-regular", "liberation-sans-regular-ext"],
+        &refs,
+    )
+    .unwrap();
+    assert_eq!(lines.lines.len(), 12);
+    // Each glyph is named once.
+    let mut keys: Vec<(u8, u16)> = lines.text.iter().map(|(f, g, _)| (*f, *g)).collect();
+    let all = keys.len();
+    keys.sort_unstable();
+    keys.dedup();
+    assert_eq!(keys.len(), all);
+    assert_eq!(Lines::decode(&lines.encode()), Some(lines));
+}

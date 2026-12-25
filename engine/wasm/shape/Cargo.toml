@@ -1,0 +1,19 @@
+[package]
+name = "shape-wasm"
+version = "0.1.0"
+description = "wasm-bindgen surface for text-shape. Argument and error conversion only, no logic."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pdf-font.workspace = true
+text-shape.workspace = true
+wasm-bindgen.workspace = true
+
+[lints]
+workspace = true

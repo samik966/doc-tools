@@ -5,14 +5,28 @@
 //! rotated pages get upright stamps. Text the standard Helvetica can show
 //! uses it, with nothing embedded; other text is drawn in an embedded subset
 //! of Liberation Sans, which has Helvetica's widths (see [`stamp_font`]).
+//! Text in scripts that need shaping ([`needs_shaping`]) arrives shaped by
+//! the shape engine ([`Shaped`]) and is drawn glyph by glyph from several
+//! embedded fonts, marked with its text for copying (ADR 0021).
 
 mod font;
 
 use crate::{Error, Files, Geometry, Output, PageSpec};
 use font::{encode, Font};
+use pdf_font::lines::Lines;
 use pdf_writer::types::FontFlags;
-use pdf_writer::{Content, Name, Rect, Str};
+use pdf_writer::{Content, Name, Rect, Str, TextStr};
 use std::collections::BTreeMap;
+
+pub use pdf_font::scripts::needs_shaping;
+
+/// Stamp text shaped by the shape engine: the font files it was shaped
+/// with, in its order, and its lines encoded as in [`pdf_font::lines`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shaped<'a> {
+    pub fonts: &'a [&'a [u8]],
+    pub lines: &'a [u8],
+}
 
 /// Where page numbers go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +67,8 @@ pub struct PageNumbers<'a> {
     pub margin: f32,
     /// The file [`stamp_font`] names for the template, if it names one.
     pub font: Option<&'a [u8]>,
+    /// For a template that [`needs_shaping`]: the [`page_texts`], shaped.
+    pub shaped: Option<Shaped<'a>>,
 }
 
 /// Text watermark options.
@@ -68,6 +84,17 @@ pub struct Watermark<'a> {
     pub diagonal: bool,
     /// The file [`stamp_font`] names for the text, if it names one.
     pub font: Option<&'a [u8]>,
+    /// For text that [`needs_shaping`]: the text as one line, shaped.
+    pub shaped: Option<Shaped<'a>>,
+}
+
+/// The text of each numbered page, from `first_page` to the last of
+/// `count`: what the shape engine shapes for [`PageNumbers::shaped`].
+pub fn page_texts(template: &str, start: u32, first_page: usize, count: usize) -> Vec<String> {
+    let number = |i: usize| u64::from(start) + (i - first_page) as u64;
+    (first_page..count)
+        .map(|i| expand(template, number(i), number(count - 1)))
+        .collect()
 }
 
 /// The bundled font file (`web/src/platform/fonts/<name>.woff`) a stamp's
@@ -94,6 +121,20 @@ enum Face {
         /// Glyph (in `font`) → the character it draws, for `ToUnicode`.
         text: BTreeMap<u16, char>,
     },
+    /// Shaped lines over several embedded fonts, each subset to the glyphs
+    /// the lines use.
+    Shaped {
+        fonts: Vec<ShapedFont>,
+        lines: Lines,
+        bold: bool,
+    },
+}
+
+struct ShapedFont {
+    font: pdf_font::Font,
+    subset: pdf_font::Subset,
+    /// Glyph (in `font`) → the text it was shaped from, for `ToUnicode`.
+    text: BTreeMap<u16, String>,
 }
 
 impl Face {
@@ -127,9 +168,63 @@ impl Face {
         })
     }
 
+    /// The fonts and lines of shaped text. [`Error::BadRequest`] for
+    /// fonts or lines that don't read, or glyphs the fonts don't have.
+    fn shaped(shaped: &Shaped<'_>, bold: bool) -> Result<Face, Error> {
+        let lines = Lines::decode(shaped.lines).ok_or(Error::BadRequest)?;
+        let mut used: Vec<BTreeMap<u16, String>> = vec![BTreeMap::new(); shaped.fonts.len()];
+        for g in lines.lines.iter().flat_map(|l| &l.glyphs) {
+            let glyphs = used.get_mut(usize::from(g.font)).ok_or(Error::BadRequest)?;
+            glyphs.entry(g.id).or_default();
+        }
+        for (font, glyph, text) in &lines.text {
+            if let Some(entry) = used
+                .get_mut(usize::from(*font))
+                .and_then(|u| u.get_mut(glyph))
+            {
+                if entry.is_empty() {
+                    entry.clone_from(text);
+                }
+            }
+        }
+        let fonts = shaped
+            .fonts
+            .iter()
+            .zip(used)
+            .map(|(data, text)| {
+                let font = pdf_font::Font::parse(data).ok_or(Error::BadRequest)?;
+                let subset = font
+                    .subset_renumbered(text.keys().copied())
+                    .ok_or(Error::BadRequest)?;
+                Ok(ShapedFont { font, subset, text })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        Ok(Face::Shaped { fonts, lines, bold })
+    }
+
+    /// Shaped line `index` as subset glyph ids, with its text to copy, and
+    /// its width at size 1.
+    fn shaped_line(&self, index: usize, text: String) -> Result<(Show, f32), Error> {
+        let Face::Shaped { fonts, lines, .. } = self else {
+            return Err(Error::BadRequest);
+        };
+        let line = lines.lines.get(index).ok_or(Error::BadRequest)?;
+        let glyphs = line
+            .glyphs
+            .iter()
+            .map(|g| {
+                let font = fonts.get(usize::from(g.font)).ok_or(Error::BadRequest)?;
+                let id = font.subset.id(g.id).ok_or(Error::BadRequest)?;
+                Ok((g.font, id, g.x, g.y))
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        Ok((Show::Glyphs { glyphs, text }, line.width))
+    }
+
     /// Width of `text` at size 1, in text space units.
     fn width(&self, text: &str) -> f32 {
         match self {
+            Face::Shaped { .. } => 0.0,
             Face::Standard(font) => encode(text).map_or(0.0, |t| font.width(&t)),
             Face::Embedded { font, .. } => {
                 let units: u32 = text
@@ -149,6 +244,20 @@ impl Face {
             Face::Embedded { font, .. } => {
                 f32::from(font.cap_height) / f32::from(font.units_per_em)
             }
+            // The first font draws the script the text is in.
+            Face::Shaped { fonts, .. } => fonts
+                .first()
+                .map(|f| f32::from(f.font.cap_height) / f32::from(f.font.units_per_em.max(1)))
+                .filter(|&cap| cap > 0.0)
+                .unwrap_or(CAP_HEIGHT),
+        }
+    }
+
+    /// How many fonts the stamp's resources name.
+    fn font_count(&self) -> usize {
+        match self {
+            Face::Shaped { fonts, .. } => fonts.len(),
+            _ => 1,
         }
     }
 
@@ -156,6 +265,7 @@ impl Face {
     fn encode(&self, text: &str) -> Vec<u8> {
         match self {
             Face::Standard(_) => encode(text).unwrap_or_default(),
+            Face::Shaped { .. } => Vec::new(),
             Face::Embedded { font, subset, .. } => text
                 .chars()
                 .filter_map(|c| subset.id(font.glyph(c)?))
@@ -186,8 +296,16 @@ pub fn page_numbers(file: &Files, options: &PageNumbers<'_>) -> Result<Vec<u8>, 
     if !valid_size(o.size) || !(o.margin.is_finite() && o.margin >= 0.0) {
         return Err(Error::BadRequest);
     }
-    // Digits are what the template gains: checked with them.
-    let face = Face::for_text(&format!("{}0123456789", o.template), false, o.font)?;
+    let face = match &o.shaped {
+        Some(shaped) => Face::shaped(shaped, false)?,
+        // Digits are what the template gains: checked with them.
+        None => Face::for_text(&format!("{}0123456789", o.template), false, o.font)?,
+    };
+    // Shaped: one line per numbered page, all sized as the widest.
+    let shaped_widest = match &face {
+        Face::Shaped { lines, .. } => Some(lines.lines.iter().map(|l| l.width).fold(0.0, f32::max)),
+        _ => None,
+    };
     stamp(file, &face, 1.0, |index, count, (w, h)| {
         if o.first_page >= count {
             return Err(Error::PageOutOfRange {
@@ -200,18 +318,22 @@ pub fn page_numbers(file: &Files, options: &PageNumbers<'_>) -> Result<Vec<u8>, 
         }
         let number = |i: usize| u64::from(o.start) + (i - o.first_page) as u64;
         let text = expand(o.template, number(index), number(count - 1));
+        let (show, unit_width) = match shaped_widest {
+            Some(_) => face.shaped_line(index - o.first_page, text)?,
+            None => (Show::Codes(face.encode(&text)), face.width(&text)),
+        };
         // Shrunk to fit between the margins (custom formats can be long),
         // measured on the widest number so pages of one width match: digits
         // share one width in both fonts.
         let last = number(count - 1);
-        let widest = face.width(&expand(o.template, last, last));
+        let widest = shaped_widest.unwrap_or_else(|| face.width(&expand(o.template, last, last)));
         let room = w - 2.0 * o.margin;
         let size = if widest * o.size > room && widest > 0.0 {
             (room / widest).max(MIN_FIT_SIZE).min(o.size)
         } else {
             o.size
         };
-        let width = face.width(&text) * size;
+        let width = unit_width * size;
         let x = match o.position {
             Position::TopLeft | Position::BottomLeft => o.margin,
             Position::TopCenter | Position::BottomCenter => (w - width) / 2.0,
@@ -224,7 +346,7 @@ pub fn page_numbers(file: &Files, options: &PageNumbers<'_>) -> Result<Vec<u8>, 
             _ => o.margin,
         };
         Ok(Some(Text {
-            bytes: face.encode(&text),
+            show,
             size,
             gray: 0.0,
             matrix: [1.0, 0.0, 0.0, 1.0, x, y],
@@ -244,10 +366,15 @@ pub fn watermark(file: &Files, options: &Watermark<'_>) -> Result<Vec<u8>, Error
     if o.text.trim().is_empty() || !opacity_ok || !o.size.is_none_or(valid_size) {
         return Err(Error::BadRequest);
     }
-    let face = Face::for_text(o.text, true, o.font)?;
-    let unit_width = face.width(o.text);
+    let face = match &o.shaped {
+        Some(shaped) => Face::shaped(shaped, true)?,
+        None => Face::for_text(o.text, true, o.font)?,
+    };
+    let (show, unit_width) = match face {
+        Face::Shaped { .. } => face.shaped_line(0, o.text.to_owned())?,
+        _ => (Show::Codes(face.encode(o.text)), face.width(o.text)),
+    };
     let cap = face.cap_height();
-    let bytes = face.encode(o.text);
     stamp(file, &face, o.opacity, |_, _, (w, h)| {
         // Direction of the baseline: the diagonal's unit vector, or +x.
         // (Square roots only: trigonometry would add a libm to the wasm.)
@@ -266,7 +393,7 @@ pub fn watermark(file: &Files, options: &Watermark<'_>) -> Result<Vec<u8>, Error
         // Centre the text's box (width × cap height) on the page centre.
         let (dx, dy) = (-unit_width * size / 2.0, -cap * size / 2.0);
         Ok(Some(Text {
-            bytes: bytes.clone(),
+            show: show.clone(),
             size,
             gray: WATERMARK_GRAY,
             matrix: [
@@ -307,12 +434,29 @@ fn valid_size(size: f32) -> bool {
 /// One line of text in the page's displayed space (origin at the
 /// bottom-left of the visible area as shown, after `/Rotate`).
 struct Text {
-    /// In the face's encoding.
-    bytes: Vec<u8>,
+    show: Show,
     size: f32,
     gray: f32,
     /// Text matrix: where the baseline starts, and its direction.
     matrix: [f32; 6],
+}
+
+/// What a stamp draws.
+#[derive(Clone)]
+enum Show {
+    /// Character codes in the face's one font.
+    Codes(Vec<u8>),
+    /// A shaped line: font index, subset glyph id and offset from the line's
+    /// start (in ems) per glyph, and the line's text, for copying.
+    Glyphs {
+        glyphs: Vec<(u8, u16, f32, f32)>,
+        text: String,
+    },
+}
+
+/// The resource name of font `index`.
+fn font_name(index: usize) -> String {
+    format!("F{index}")
 }
 
 /// Copy the document with `draw`'s text over each page. `draw` gets the
@@ -329,10 +473,16 @@ where
     let src = file.open(0)?;
     let count = src.pages().len();
     let mut out = Output::sized_for(file.size(0));
-    let refs = matches!(face, Face::Embedded { .. }).then(|| pdf_font::Refs::new(|| out.alloc()));
-    let font_ref = match refs {
-        Some(refs) => refs.type0,
-        None => out.alloc(),
+    // A standard font is one object; an embedded one, five.
+    let refs: Vec<pdf_font::Refs> = match face {
+        Face::Standard(_) => Vec::new(),
+        _ => (0..face.font_count())
+            .map(|_| pdf_font::Refs::new(|| out.alloc()))
+            .collect(),
+    };
+    let font_refs: Vec<pdf_writer::Ref> = match face {
+        Face::Standard(_) => vec![out.alloc()],
+        _ => refs.iter().map(|r| r.type0).collect(),
     };
     let state = (opacity < 1.0).then(|| {
         let id = out.alloc();
@@ -361,18 +511,18 @@ where
                 content.set_parameters(Name(b"G0"));
             }
             content.set_fill_gray(text.gray);
-            content.begin_text();
-            content.set_font(Name(b"F0"), text.size);
-            content.set_text_matrix(text.matrix);
-            content.show(Str(&text.bytes));
-            content.end_text();
+            draw_text(&mut content, &text);
             let content = content.finish();
 
             let xobject = out.alloc();
             let mut form = out.writer().form_xobject(xobject, &content);
             form.bbox(Rect::new(g.x0, g.y0, g.x1, g.y1));
             let mut resources = form.resources();
-            resources.fonts().pair(Name(b"F0"), font_ref);
+            let mut fonts = resources.fonts();
+            for (i, &font) in font_refs.iter().enumerate() {
+                fonts.pair(Name(font_name(i).as_bytes()), font);
+            }
+            drop(fonts);
             if let Some(state) = state {
                 resources.ext_g_states().pair(Name(b"G0"), state);
             }
@@ -388,6 +538,7 @@ where
     }
     match face {
         Face::Standard(font) => {
+            let font_ref = *font_refs.first().ok_or(Error::BadRequest)?;
             out.writer()
                 .type1_font(font_ref)
                 .base_font(Name(font.base_name()))
@@ -409,8 +560,19 @@ where
                 flags: FontFlags::SYMBOLIC,
                 stem_v: if *bold { 140.0 } else { 80.0 },
             };
-            let refs = refs.ok_or(Error::BadRequest)?;
+            let refs = *refs.first().ok_or(Error::BadRequest)?;
             pdf_font::write(out.writer(), refs, font, &style, subset, text);
+        }
+        Face::Shaped { fonts, bold, .. } => {
+            for (i, (f, &refs)) in fonts.iter().zip(&refs).enumerate() {
+                let name = f.font.postscript_name().unwrap_or_else(|| font_name(i));
+                let style = pdf_font::Style {
+                    name: &name,
+                    flags: FontFlags::SYMBOLIC,
+                    stem_v: if *bold { 140.0 } else { 80.0 },
+                };
+                pdf_font::write(out.writer(), refs, &f.font, &style, &f.subset, &f.text);
+            }
         }
     }
     let mut importer = out.importer(&src);
@@ -423,6 +585,44 @@ where
     importer.pages(&specs);
     importer.finish();
     Ok(out.finish())
+}
+
+/// Draw `text`: codes in font 0 as one string; a shaped line glyph by glyph,
+/// each placed by its own text matrix, inside a span whose `ActualText` is
+/// the line's text, so it copies whole and in reading order.
+fn draw_text(content: &mut Content, text: &Text) {
+    match &text.show {
+        Show::Codes(bytes) => {
+            content.begin_text();
+            content.set_font(Name(b"F0"), text.size);
+            content.set_text_matrix(text.matrix);
+            content.show(Str(bytes));
+            content.end_text();
+        }
+        Show::Glyphs {
+            glyphs,
+            text: actual,
+        } => {
+            content
+                .begin_marked_content_with_properties(Name(b"Span"))
+                .properties()
+                .actual_text(TextStr(actual));
+            content.begin_text();
+            let [a, b, c, d, e, f] = text.matrix;
+            let mut current = None;
+            for &(font, id, x, y) in glyphs {
+                if current != Some(font) {
+                    content.set_font(Name(font_name(usize::from(font)).as_bytes()), text.size);
+                    current = Some(font);
+                }
+                let (x, y) = (x * text.size, y * text.size);
+                content.set_text_matrix([a, b, c, d, e + a * x + c * y, f + b * x + d * y]);
+                content.show(Str(&id.to_be_bytes()));
+            }
+            content.end_text();
+            content.end_marked_content();
+        }
+    }
 }
 
 /// Whether the document's XMP metadata identifies it as PDF/A.
@@ -459,6 +659,7 @@ mod tests {
         size: 10.0,
         margin: 24.0,
         font: None,
+        shaped: None,
     };
 
     const DRAFT: Watermark<'static> = Watermark {
@@ -467,6 +668,7 @@ mod tests {
         opacity: 0.3,
         diagonal: true,
         font: None,
+        shaped: None,
     };
 
     /// The decoded overlay streams of the output, one per stamped page.
@@ -750,6 +952,79 @@ mod tests {
         qpdf_check(&pdf);
         assert!(has(&pdf, b"+DTGrotesk-Bold"));
         assert_eq!(page_count(&pdf), 2);
+    }
+
+    /// `texts` shaped with the bundled fonts the shape engine picks.
+    fn shaped(texts: &[String], bold: bool) -> (Vec<Vec<u8>>, Vec<u8>) {
+        let names = pdf_font::scripts::fonts_for(&texts.join("\n"), bold);
+        let files: Vec<Vec<u8>> = names.iter().map(|n| bundled_font(n)).collect();
+        let refs: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+        let lines: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let lines = text_shape::shape(&refs, &lines).unwrap().encode();
+        (files, lines)
+    }
+
+    #[test]
+    fn stamps_shaped_text_glyph_by_glyph() {
+        let f = Files::from_vecs(vec![fixture("text-2p.pdf")]);
+        let has = |pdf: &[u8], s: &[u8]| pdf.windows(s.len()).any(|w| w == s);
+        let template = "पृष्ठ {n} / {total}";
+        let texts = page_texts(template, 1, 0, 2);
+        assert_eq!(texts, ["पृष्ठ 1 / 2", "पृष्ठ 2 / 2"]);
+        let (files, lines) = shaped(&texts, false);
+        let fonts: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+        let numbers = PageNumbers {
+            template,
+            shaped: Some(Shaped {
+                fonts: &fonts,
+                lines: &lines,
+            }),
+            ..NUMBERS
+        };
+        let pdf = page_numbers(&f, &numbers).unwrap();
+        qpdf_check(&pdf);
+        assert!(has(&pdf, b"+NotoSansDevanagari-Regular"));
+        let overlay = &overlays(&pdf)[1];
+        // The line's text, for copying, around one placed glyph after another.
+        assert!(
+            overlay.contains("/ActualText") && overlay.contains("BDC") && overlay.contains("EMC")
+        );
+        assert!(overlay.matches(" Tm").count() >= 4);
+
+        let texts = ["مسودة سرية".to_owned()];
+        let (files, lines) = shaped(&texts, true);
+        let fonts: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+        let mark = Watermark {
+            text: &texts[0],
+            shaped: Some(Shaped {
+                fonts: &fonts,
+                lines: &lines,
+            }),
+            ..DRAFT
+        };
+        let pdf = watermark(&f, &mark).unwrap();
+        qpdf_check(&pdf);
+        assert!(has(&pdf, b"+NotoSansArabic-Bold"));
+        assert_eq!(page_count(&pdf), 2);
+
+        // Lines that don't match the pages, or don't read, are refused.
+        let one = PageNumbers {
+            shaped: Some(Shaped {
+                fonts: &fonts,
+                lines: &lines,
+            }),
+            ..NUMBERS
+        };
+        assert_eq!(page_numbers(&f, &one), Err(Error::BadRequest));
+        let damaged = Watermark {
+            shaped: Some(Shaped {
+                fonts: &fonts,
+                lines: &lines[..lines.len() - 1],
+            }),
+            ..mark
+        };
+        assert_eq!(watermark(&f, &damaged), Err(Error::BadRequest));
+        assert!(needs_shaping("مسودة") && !needs_shaping("Стр. {n}"));
     }
 
     #[test]

@@ -14,6 +14,7 @@ import type {
   PdfWorkerApi,
   PictureOptions,
   ProtectOptions,
+  ShapedStamp,
   SplitResult,
   WatermarkOptions,
 } from './worker';
@@ -26,6 +27,7 @@ export type {
   PageNumberOptions,
   PictureOptions,
   ProtectOptions,
+  ShapedStamp,
   SplitResult,
   WatermarkOptions,
 };
@@ -111,6 +113,24 @@ export function pageNumbers(
   call?: CallOptions,
 ): Promise<Uint8Array> {
   return client.call('pageNumbers', [file, options], [file], call);
+}
+
+/**
+ * Whether stamp text is in a script that needs the shape engine (Indic,
+ * Thai, Arabic, Hebrew and others): then pass it, shaped, as `shaped`.
+ */
+export function needsShaping(text: string): Promise<boolean> {
+  return client.call('needsShaping', [text]);
+}
+
+/** The text of each numbered page, from `firstPage` (0-based) to the last of `count`. */
+export function pageTexts(
+  template: string,
+  start: number,
+  firstPage: number,
+  count: number,
+): Promise<string[]> {
+  return client.call('pageTexts', [template, start, firstPage, count]);
 }
 
 /** Add a semi-transparent text watermark to every page. The buffer is transferred. */

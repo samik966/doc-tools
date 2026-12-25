@@ -9,7 +9,14 @@ import { FilePicker } from '@/components/FilePicker';
 import { ResultCard } from '@/components/ResultCard';
 import { Status } from '@/components/Status';
 import { ToolLayout } from '@/components/ToolLayout';
-import { type PageNumberOptions, pageCount, pageNumbers } from '@/engines/pdf/client';
+import {
+  needsShaping,
+  type PageNumberOptions,
+  pageCount,
+  pageNumbers,
+  pageTexts,
+} from '@/engines/pdf/client';
+import { shape } from '@/engines/shape/client';
 import { useJob } from '@/hooks/useJob';
 import { useSingleFile } from '@/hooks/useSingleFile';
 import { isPdf, readWith, stripExtension } from '@/platform/files';
@@ -65,7 +72,7 @@ export default function PageNumbers() {
   const formatError = template.includes('{n}') ? undefined : 'Include {n} for the page number.';
 
   const run = () => {
-    if (!file || !plan?.ok || formatError) return;
+    if (!file || count === undefined || !plan?.ok || formatError) return;
     const options: PageNumberOptions = {
       template,
       position: `${edge}-${align}`,
@@ -74,7 +81,14 @@ export default function PageNumbers() {
       size: Number(size),
       margin: MARGIN,
     };
-    job.run(async (call) => pageNumbers(await file.arrayBuffer(), options, call));
+    job.run(async (call) => {
+      // Scripts that need shaping go through the shape engine first (ADR 0021).
+      if (await needsShaping(template)) {
+        const texts = await pageTexts(template, plan.start, plan.firstPage, count);
+        options.shaped = await shape(texts, false, call);
+      }
+      return pageNumbers(await file.arrayBuffer(), options, call);
+    });
   };
 
   const { state } = job;
@@ -93,7 +107,7 @@ export default function PageNumbers() {
               value={custom}
               maxLength={MAX_FORMAT}
               onChange={(e) => edit(setCustom)(e.currentTarget.value)}
-              hint="{n} is the page number, {total} the page count. Any Latin, Greek, Cyrillic or Vietnamese text."
+              hint="{n} is the page number, {total} the page count. Text in most scripts; not yet Chinese, Japanese or Korean."
               error={formatError}
             />
           )}

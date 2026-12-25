@@ -1,0 +1,44 @@
+//! WebAssembly surface of the shape engine. Argument and error conversion
+//! only: the logic lives in `text-shape`.
+//!
+//! Error contract (parsed by `EngineError.from` in `web/src/platform/errors.ts`): the JS `Error`
+//! message is `"<code>: <message>"`.
+
+use text_shape::Error;
+use wasm_bindgen::prelude::*;
+
+fn to_js(error: Error) -> JsError {
+    JsError::new(&match error {
+        Error::MissingGlyph(c) => format!(
+            "unsupported_text: The text has a character the bundled fonts can't show ({c}). Chinese, Japanese and Korean aren't supported yet."
+        ),
+        Error::BadFont => "bad_request: Something went wrong. Reload the page and try again.".into(),
+    })
+}
+
+/// The bundled font files (`web/src/platform/fonts/<name>.woff`) for
+/// shaping `text`, in the order `shape` takes them.
+#[wasm_bindgen]
+pub fn fonts_for(text: &str, bold: bool) -> Vec<String> {
+    pdf_font::scripts::fonts_for(text, bold)
+}
+
+/// Shape each line of `text` (split at `\n`) with the fonts, given as one
+/// concatenated buffer plus each file's byte length. Returns the lines in
+/// the format of `pdf_font::lines`.
+#[wasm_bindgen]
+pub fn shape(fonts: Vec<u8>, lengths: Vec<u32>, text: &str) -> Result<Vec<u8>, JsError> {
+    let mut files = Vec::with_capacity(lengths.len());
+    let mut rest = fonts.as_slice();
+    for &len in &lengths {
+        let (file, tail) = rest
+            .split_at_checked(len as usize) // usize is 32 bits on wasm32
+            .ok_or_else(|| to_js(Error::BadFont))?;
+        files.push(file);
+        rest = tail;
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    text_shape::shape(&files, &lines)
+        .map(|l| l.encode())
+        .map_err(to_js)
+}

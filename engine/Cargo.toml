@@ -23,6 +23,10 @@ sha2 = { version = "=0.11.3", default-features = false }
 # Word to PDF (ADR 0009): OOXML parts, and Unicode line break opportunities (UAX #14).
 quick-xml = { version = "=0.42.0", default-features = false }
 unicode-linebreak = { version = "=0.1.5", default-features = false }
+# Text stamps in scripts that need shaping (ADR 0021): OpenType shaping and the
+# Unicode Bidirectional Algorithm (UAX #9), in the shape engine only.
+harfrust = { version = "=0.16.2", default-features = false, features = ["std"] }
+unicode-bidi = { version = "=0.3.18", default-features = false, features = ["hardcoded-data"] }
 wasm-bindgen = { version = "=0.2.130", default-features = false, features = ["std"] }
 pdf-font = { path = "crates/pdf-font" }
 pdf-image = { path = "crates/pdf-image" }
@@ -32,6 +36,7 @@ typeset = { path = "crates/typeset" }
 docx = { path = "crates/docx" }
 pdf-docx = { path = "crates/pdf-docx" }
 png-reduce = { path = "crates/png-reduce" }
+text-shape = { path = "crates/text-shape" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

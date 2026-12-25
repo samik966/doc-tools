@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cut the Word to PDF fonts into the files the docx engine downloads.
+"""Cut the fonts the engines embed in PDFs into the files they download.
 
 Each face becomes two WOFF 1.0 files in web/src/platform/fonts/ (shared by the
 docx and pdf engines):
@@ -7,6 +7,12 @@ docx and pdf engines):
 Vietnamese (none for Caladea, which has no such glyphs: the engine falls back
 to Liberation Serif). Hinting and layout tables are dropped: the engine neither hints
 nor shapes. WOFF 1.0 is zlib per table, which the engine inflates itself.
+
+Text stamps in scripts that need shaping use Noto Sans (SCRIPTS): one file per
+script and weight, <script>-<style>.woff, with that script's blocks and the
+digits and punctuation the font draws in its own style. Their layout tables
+(GSUB, GPOS, GDEF) are kept for the shape engine; hinting is dropped. The
+blocks must match `pdf_ops::stamp::SCRIPTS`; a Rust test checks each file.
 
 Carlito and Liberation reserve their names under the OFL, so their cut
 files, being Modified Versions, are renamed (RENAMED). The engine names the
@@ -16,7 +22,8 @@ The Latin ranges must match `typeset::font::is_basic`; a Rust test checks
 that every face covers them.
 
 Needs fontTools (pip install fonttools) and the source fonts, e.g. Debian's
-fonts-crosextra-carlito, fonts-crosextra-caladea and fonts-liberation:
+fonts-crosextra-carlito, fonts-crosextra-caladea, fonts-liberation and
+fonts-noto-core:
 
     scripts/cut-fonts.py /usr/share/fonts/truetype
 """
@@ -53,6 +60,33 @@ RENAMED = {
 }
 STYLES = {'regular': 'Regular', 'bold': 'Bold', 'italic': 'Italic', 'bold-italic': 'BoldItalic'}
 
+# Digits, punctuation and the characters shaping needs (joiners, the dotted
+# circle drawn for a mark with no base), kept where the script font has them.
+COMMON = [
+    (0x0020, 0x0040), (0x005B, 0x0060), (0x007B, 0x007E), (0x00A0, 0x00A0),
+    (0x200B, 0x200F), (0x2010, 0x2027), (0x2030, 0x205E), (0x25CC, 0x25CC),
+]
+DANDA = [(0x0964, 0x0965)]  # shared by the Indic scripts
+# Script → (Noto Sans family, Unicode blocks).
+SCRIPTS = {
+    'devanagari': ('NotoSansDevanagari', [(0x0900, 0x097F), (0xA8E0, 0xA8FF), (0x1CD0, 0x1CFF)]),
+    'bengali': ('NotoSansBengali', [(0x0980, 0x09FF)] + DANDA),
+    'gurmukhi': ('NotoSansGurmukhi', [(0x0A00, 0x0A7F)] + DANDA),
+    'gujarati': ('NotoSansGujarati', [(0x0A80, 0x0AFF)] + DANDA),
+    'oriya': ('NotoSansOriya', [(0x0B00, 0x0B7F)] + DANDA),
+    'tamil': ('NotoSansTamil', [(0x0B80, 0x0BFF)] + DANDA),
+    'telugu': ('NotoSansTelugu', [(0x0C00, 0x0C7F)] + DANDA),
+    'kannada': ('NotoSansKannada', [(0x0C80, 0x0CFF)] + DANDA),
+    'malayalam': ('NotoSansMalayalam', [(0x0D00, 0x0D7F)] + DANDA),
+    'sinhala': ('NotoSansSinhala', [(0x0D80, 0x0DFF)]),
+    'thai': ('NotoSansThai', [(0x0E00, 0x0E7F)]),
+    'lao': ('NotoSansLao', [(0x0E80, 0x0EFF)]),
+    'myanmar': ('NotoSansMyanmar', [(0x1000, 0x109F), (0xA9E0, 0xA9FF), (0xAA60, 0xAA7F)]),
+    'khmer': ('NotoSansKhmer', [(0x1780, 0x17FF), (0x19E0, 0x19FF)]),
+    'hebrew': ('NotoSansHebrew', [(0x0590, 0x05FF), (0xFB1D, 0xFB4F)]),
+    'arabic': ('NotoSansArabic', [(0x0600, 0x06FF), (0x0750, 0x077F), (0x08A0, 0x08FF), (0xFB50, 0xFDFF), (0xFE70, 0xFEFF)]),
+}
+
 
 def cut(source: Path, ranges, target: Path) -> None:
     options = subset.Options()
@@ -67,6 +101,22 @@ def cut(source: Path, ranges, target: Path) -> None:
     subsetter.populate(unicodes=[c for start, end in ranges for c in range(start, end + 1)])
     subsetter.subset(font)
     rename(font)
+    font.flavor = 'woff'
+    font.save(target)
+
+
+def cut_script(source: Path, ranges, target: Path) -> None:
+    options = subset.Options()
+    options.flavor = 'woff'
+    options.hinting = False
+    options.layout_features = ['*']  # all of them: the shape engine applies what the script needs
+    options.drop_tables += ['DSIG', 'FFTM', 'gasp', 'hdmx', 'VDMX', 'LTSH']
+    options.name_IDs = [0, 1, 2, 4, 6, 13, 14]
+    options.notdef_outline = True
+    font = TTFont(source)
+    subsetter = subset.Subsetter(options)
+    subsetter.populate(unicodes=[c for start, end in ranges + COMMON for c in range(start, end + 1)])
+    subsetter.subset(font)
     font.flavor = 'woff'
     font.save(target)
 
@@ -96,6 +146,10 @@ def main() -> None:
             if family != 'caladea':
                 cut(source, EXTENDED, out / f'{family}-{style}-ext.woff')
             print(f'{family}-{style}')
+    for script, (family, ranges) in SCRIPTS.items():
+        for style in ('regular', 'bold'):
+            cut_script(root / f'noto/{family}-{STYLES[style]}.ttf', ranges, out / f'{script}-{style}.woff')
+        print(script)
 
 
 if __name__ == '__main__':

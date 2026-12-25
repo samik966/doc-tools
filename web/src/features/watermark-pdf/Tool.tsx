@@ -9,7 +9,8 @@ import { FilePicker } from '@/components/FilePicker';
 import { ResultCard } from '@/components/ResultCard';
 import { Status } from '@/components/Status';
 import { ToolLayout } from '@/components/ToolLayout';
-import { pageCount, watermark } from '@/engines/pdf/client';
+import { needsShaping, pageCount, type WatermarkOptions, watermark } from '@/engines/pdf/client';
+import { shape } from '@/engines/shape/client';
 import { useJob } from '@/hooks/useJob';
 import { useSingleFile } from '@/hooks/useSingleFile';
 import { isPdf, readWith, stripExtension } from '@/platform/files';
@@ -45,12 +46,17 @@ export default function WatermarkPdf() {
 
   const run = () => {
     if (!file || !ready) return;
-    const options = {
+    const options: WatermarkOptions = {
       text: text.trim(),
       opacity: Number(opacity),
       diagonal: layout === 'diagonal',
     };
-    job.run(async (call) => watermark(await file.arrayBuffer(), options, call));
+    job.run(async (call) => {
+      // Scripts that need shaping go through the shape engine first (ADR 0021).
+      if (await needsShaping(options.text))
+        options.shaped = await shape([options.text], true, call);
+      return watermark(await file.arrayBuffer(), options, call);
+    });
   };
 
   const { state } = job;
@@ -65,7 +71,7 @@ export default function WatermarkPdf() {
             value={text}
             maxLength={MAX_LENGTH}
             onChange={(e) => edit(setText)(e.currentTarget.value)}
-            hint="Latin, Greek, Cyrillic or Vietnamese letters, digits and symbols."
+            hint="Letters in most scripts, digits and symbols; not yet Chinese, Japanese or Korean."
           />
           <Choice label="Layout" value={layout} options={LAYOUTS} onChange={edit(setLayout)} />
           <Choice label="Opacity" value={opacity} options={OPACITIES} onChange={edit(setOpacity)} />

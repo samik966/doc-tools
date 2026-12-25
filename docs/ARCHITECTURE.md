@@ -36,8 +36,9 @@ doc-tools/
 │  │                         pdf-image: JPEG and PNG embedding (Images to PDF, Word to PDF);
 │  │                         pdf-font: TrueType reading, subsetting and embedding (Word to PDF, text stamps);
 │  │                         pdf-docx: reads a PDF's text, lists, tables, pictures and links into a Word document;
-│  │                         png-reduce: PNG with a palette of at most 256 colours (Compress Images)
-│  └─ wasm/<engine>/         pdf, render, docx, pdf-docx, image: one wasm module each, built separately
+│  │                         png-reduce: PNG with a palette of at most 256 colours (Compress Images);
+│  │                         text-shape: bidi, font choice and OpenType shaping for text stamps
+│  └─ wasm/<engine>/         pdf, render, docx, pdf-docx, image, shape: one wasm module each, built separately
 ├─ web/                      Vite + React app
 │  └─ src/
 │     ├─ app/                shell: App, ErrorBoundary, UpdateNotice, BrowserNotice, hooks/ (useRoute),
