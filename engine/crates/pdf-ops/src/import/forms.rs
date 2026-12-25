@@ -469,7 +469,8 @@ impl Importer<'_> {
             .iter()
             .filter_map(|&i| src.pages().get(i)?.raw().get::<Array<'_>>(b"Annots"))
             .any(|annots| {
-                annots.iter::<Dict<'_>>().any(|a| {
+                // Entries that aren't dictionaries are passed over, not an end.
+                annots.filter_iter::<Dict<'_>>().any(|a| {
                     a.contains_key(b"DA")
                         && a.get::<SrcName<'_>>(b"Subtype").as_deref() != Some(b"Widget")
                 })
@@ -968,6 +969,18 @@ mod tests {
         assert_eq!(text(&numbered(&[0xFE, 0xFF, 0x04, 0x18], 2)), "И_2");
         // PDFDocEncoding, where it isn't Latin-1.
         assert_eq!(text(b"\x80\x18a\xA0\xE9"), "\u{2022}\u{2D8}a\u{20AC}\u{E9}");
+    }
+
+    #[test]
+    fn finds_a_note_after_an_entry_that_does_not_resolve() {
+        let pdf = build(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] /DR << /Font << /Helv 4 0 R >> >> >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [99 0 R << /Type /Annot /Subtype /FreeText /Rect [0 0 50 20] /DA (/Helv 8 Tf 0 g) >>] >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        ]);
+        let parts = split(&Files::from_vecs(vec![pdf]), &[vec![0]]).unwrap();
+        assert_eq!(form(&parts[0]).1, ["Helv"]);
     }
 
     #[test]
