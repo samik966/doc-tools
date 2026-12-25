@@ -361,7 +361,8 @@ pub fn images_to_pdf(
 
 /// The form fields of a file as JSON, read by `formFields` in
 /// `web/src/engines/pdf/worker.ts`: an array of `{name, kind, value,
-/// options, readOnly, multiline, combo, maxLen, widgets: [{page, rect, on}]}`.
+/// options, readOnly, multiline, combo, multiSelect, maxLen, widgets:
+/// [{page, rect, on}]}`.
 #[wasm_bindgen]
 pub fn form_fields(data: Vec<u8>) -> Result<String, JsError> {
     use std::fmt::Write;
@@ -384,8 +385,8 @@ pub fn form_fields(data: Vec<u8>) -> Result<String, JsError> {
         }
         let _ = write!(
             out,
-            "],\"readOnly\":{},\"multiline\":{},\"combo\":{},\"maxLen\":{},\"widgets\":[",
-            f.read_only, f.multiline, f.combo, f.max_len
+            "],\"readOnly\":{},\"multiline\":{},\"combo\":{},\"multiSelect\":{},\"maxLen\":{},\"widgets\":[",
+            f.read_only, f.multiline, f.combo, f.multi_select, f.max_len
         );
         for (j, w) in f.widgets.iter().enumerate() {
             if j > 0 {

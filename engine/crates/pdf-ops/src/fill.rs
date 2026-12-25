@@ -74,6 +74,8 @@ pub struct Field {
     pub read_only: bool,
     pub multiline: bool,
     pub combo: bool,
+    /// A list box that takes several options: its value has one per line.
+    pub multi_select: bool,
     /// Most characters a text field takes; 0 for no limit.
     pub max_len: u32,
     pub widgets: Vec<Widget>,
@@ -87,8 +89,10 @@ struct Node<'a> {
     /// Export values of a choice field's options, by option.
     exports: Vec<String>,
     widgets: Vec<(ObjectIdentifier, Dict<'a>)>,
-    /// For buttons, each widget's on state as stored (names needn't be UTF-8).
+    /// For buttons, each widget's on state as stored (names needn't be UTF-8),
+    /// and the field's value.
     on: Vec<Option<Vec<u8>>>,
+    stored: Option<Vec<u8>>,
 }
 
 /// The form fields of a document, in the order of the form's field tree.
@@ -175,7 +179,8 @@ impl<'n, 'a> Plan<'n, 'a> {
                         .iter()
                         .any(|(_, w)| lockable_appearance(w, None).is_none());
                 let untouched = !changes.iter().any(|(n, _)| std::ptr::eq(*n, node));
-                if untouched && stale && !node.field.value.is_empty() && text_field(node) {
+                // An empty answer too: its old appearance may still show one.
+                if untouched && stale && text_field(node) {
                     redraw.push((node, node.field.value.as_str()));
                 }
             }
@@ -248,44 +253,32 @@ pub fn fill_form(
 
     for (k, &(node, value)) in redraw.iter().enumerate() {
         let f = &node.field;
-        let mut shown = value;
         if k < changed {
             if f.read_only {
                 return Err(Error::BadRequest);
             }
-            let stored = if f.kind == FieldKind::Choice {
-                let at = f
-                    .options
-                    .iter()
-                    .position(|o| o == value)
-                    .filter(|_| !value.is_empty());
-                match at {
-                    Some(i) => node.exports.get(i).map_or(value, String::as_str),
-                    // A drop-down that takes typed text (`Edit`) keeps it.
-                    None if f.combo && flags(&src, &node.dict) & EDIT != 0 => value,
-                    None if value.is_empty() => "",
-                    None => return Err(Error::BadRequest),
-                }
-            } else {
-                value
-            };
             if f.max_len > 0 && value.chars().count() > f.max_len as usize {
                 return Err(Error::BadRequest);
             }
             // A rich text value (`/RV`) would show instead of the new one.
-            let mut set: Vec<Entry> =
-                vec![(b"V", Some(Value::Str(encode_text(stored)))), (b"RV", None)];
+            let mut set: Vec<Entry> = vec![(b"RV", None)];
             if f.kind == FieldKind::Choice {
-                set.push((b"I", None));
+                set.extend(choice_entries(&src, node, value)?);
+            } else {
+                set.push((b"V", Some(Value::Str(encode_text(value)))));
             }
             push(&mut entries, node.id, set);
-        } else {
-            shown = &f.value;
         }
+        // A list box's selections show one after another.
+        let shown = if f.multi_select {
+            value.replace('\n', ", ")
+        } else {
+            value.to_owned()
+        };
         for (id, widget) in &node.widgets {
             let look = Look::of(&src, &node.dict, widget, &defaults);
             let xobject = importer.output().alloc();
-            let bbox = look.write(importer.output(), xobject, &face, &fonts, f, shown);
+            let bbox = look.write(importer.output(), xobject, &face, &fonts, f, &shown);
             push(
                 &mut entries,
                 *id,
@@ -346,11 +339,14 @@ pub fn fill_form(
                 continue;
             }
             for ((id, widget), raw) in node.widgets.iter().zip(&node.on) {
-                let state = shown_state(&states, *id, widget);
-                if state.is_some()
-                    && state == *raw
-                    && lockable_appearance(widget, state.as_deref()).is_none()
-                {
+                // Without `/AS`, the field's value says whether it's on.
+                let state = shown_state(&states, *id, widget)
+                    .or_else(|| node.stored.clone().filter(|v| Some(v) == raw.as_ref()));
+                if let Some(stream) = lockable_appearance(widget, state.as_deref()) {
+                    let (matrix, bbox) = frame(stream.dict());
+                    let xobject = importer.target(stream.obj_id());
+                    appearances.push((*id, xobject, matrix, bbox));
+                } else if state.is_some() && state == *raw {
                     let [x0, y0, x1, y1] = rect(widget);
                     let xobject = importer.output().alloc();
                     let radio = node.field.kind == FieldKind::Radio;
@@ -501,6 +497,44 @@ fn write_mark(out: &mut Output, id: Ref, w: f32, h: f32, radio: bool) -> [f32; 4
     [0.0, 0.0, w, h]
 }
 
+/// The entries a choice field is written with for `value`: an option as
+/// shown, typed text for an editable drop-down, or, for a list box taking
+/// several, the options one per line. `/V` holds export values; `/I`, the
+/// options' positions when there are several.
+fn choice_entries(src: &Source, node: &Node<'_>, value: &str) -> Result<Vec<Entry>, Error> {
+    let f = &node.field;
+    let picked: Vec<&str> = if f.multi_select {
+        value.split('\n').filter(|v| !v.is_empty()).collect()
+    } else {
+        Some(value).filter(|v| !v.is_empty()).into_iter().collect()
+    };
+    let mut at = Vec::with_capacity(picked.len());
+    let mut stored = Vec::with_capacity(picked.len());
+    for &item in &picked {
+        match f.options.iter().position(|o| o == item) {
+            Some(i) => {
+                at.push(i as i32);
+                stored.push(encode_text(
+                    node.exports.get(i).map_or(item, String::as_str),
+                ));
+            }
+            // A drop-down that takes typed text (`Edit`) keeps it.
+            None if f.combo && flags(src, &node.dict) & EDIT != 0 => {
+                stored.push(encode_text(item));
+            }
+            None => return Err(Error::BadRequest),
+        }
+    }
+    at.sort_unstable();
+    let positions = (at.len() > 1).then_some(Value::Ints(at));
+    let v = match stored.len() {
+        0 => None,
+        1 => stored.pop().map(Value::Str),
+        _ => Some(Value::Strs(stored)),
+    };
+    Ok(vec![(b"I", positions), (b"V", v)])
+}
+
 /// Add `set` to the entries `id` is written with: a field and its only
 /// widget can be one object.
 fn push(entries: &mut Vec<(ObjectIdentifier, Vec<Entry>)>, id: ObjectIdentifier, set: Vec<Entry>) {
@@ -518,6 +552,7 @@ const RADIO: u32 = 1 << 15;
 const PUSH_BUTTON: u32 = 1 << 16;
 const COMBO: u32 = 1 << 17;
 const EDIT: u32 = 1 << 18;
+const MULTI_SELECT: u32 = 1 << 21;
 const COMB: u32 = 1 << 24;
 
 /// The catalog's interactive form dictionary.
@@ -678,20 +713,23 @@ fn node<'a>(
                 exports.push(text_string(export.as_bytes()));
                 options.push(text_string(shown.as_bytes()));
             }
-            let current = v.and_then(|d| match d.get::<Object<'_>>(b"V")? {
-                Object::String(s) => Some(text_string(s.as_bytes())),
-                Object::Array(a) => a
+            let current: Vec<String> = match v.and_then(|d| d.get::<Object<'_>>(b"V")) {
+                Some(Object::String(s)) => vec![text_string(s.as_bytes())],
+                Some(Object::Array(a)) => a
                     .iter::<SrcString<'_>>()
-                    .next()
-                    .map(|s| text_string(s.as_bytes())),
-                _ => None,
-            });
-            current
+                    .map(|s| text_string(s.as_bytes()))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            // As shown, one per line: a list box can hold several.
+            let shown: Vec<String> = current
+                .into_iter()
                 .map(|c| match exports.iter().position(|e| *e == c) {
                     Some(i) => options.get(i).cloned().unwrap_or(c),
                     None => c,
                 })
-                .unwrap_or_default()
+                .collect();
+            shown.join("\n")
         }
         FieldKind::CheckBox | FieldKind::Radio => v
             .and_then(|d| d.get::<SrcName<'_>>(b"V"))
@@ -707,13 +745,40 @@ fn node<'a>(
     let mut kept = Vec::with_capacity(widgets.len());
     let mut raw_on = Vec::with_capacity(widgets.len());
 
-    let radio = kind == FieldKind::Radio;
-    for (i, (wid, widget)) in widgets.into_iter().enumerate() {
+    let button = matches!(kind, FieldKind::CheckBox | FieldKind::Radio);
+    let widgets: Vec<_> = widgets
+        .into_iter()
+        .filter(|(wid, _)| pages.iter().any(|p| p.0 == *wid))
+        .collect();
+    // On states the widgets name; the rest get one below.
+    let mut named: Vec<Option<Vec<u8>>> = widgets
+        .iter()
+        .map(|(_, w)| if button { named_state(w) } else { None })
+        .collect();
+    let taken: Vec<Vec<u8>> = named.iter().flatten().cloned().collect();
+    let mut next = 0usize;
+    for state in named.iter_mut().filter(|s| button && s.is_none()) {
+        *state = Some(if kind == FieldKind::Radio {
+            // Each radio button needs a state of its own, unlike the
+            // others': the field's value names one of them, not all.
+            loop {
+                let name = next.to_string().into_bytes();
+                next += 1;
+                if !taken.contains(&name) {
+                    break name;
+                }
+            }
+        } else {
+            stored
+                .clone()
+                .filter(|s| s != b"Off")
+                .unwrap_or_else(|| b"Yes".to_vec())
+        });
+    }
+    for ((wid, widget), raw) in widgets.into_iter().zip(named) {
         let Some(&(_, page)) = pages.iter().find(|p| p.0 == wid) else {
             continue;
         };
-        let raw = matches!(kind, FieldKind::CheckBox | FieldKind::Radio)
-            .then(|| on_state(&widget, stored.as_deref(), radio.then_some(i)));
         let on = raw.as_deref().map(name_text);
         if let Some(on) = &on {
             if !options.contains(on) {
@@ -737,6 +802,7 @@ fn node<'a>(
             read_only: ff & READ_ONLY != 0,
             multiline: kind == FieldKind::Text && ff & MULTILINE != 0,
             combo: kind == FieldKind::Choice && ff & COMBO != 0,
+            multi_select: kind == FieldKind::Choice && ff & (COMBO | MULTI_SELECT) == MULTI_SELECT,
             max_len,
             widgets: placed,
         },
@@ -745,15 +811,13 @@ fn node<'a>(
         exports,
         widgets: kept,
         on: raw_on,
+        stored,
     })
 }
 
-/// A button widget's on state, as stored: its normal appearance's state
-/// other than `Off`; without appearances, the state its `/AS` or its check
-/// box's value (`stored`) names, or else `Yes` for a check box and the
-/// widget's position for a radio button (`radio`): each radio button needs
-/// a state of its own, and the field's value names one of them, not all.
-fn on_state(widget: &Dict<'_>, stored: Option<&[u8]>, radio: Option<usize>) -> Vec<u8> {
+/// The on state a button widget names, as stored: its normal appearance's
+/// state other than `Off`, or else its `/AS` other than `Off`.
+fn named_state(widget: &Dict<'_>) -> Option<Vec<u8>> {
     let named = widget
         .get::<Dict<'_>>(b"AP")
         .and_then(|ap| ap.get::<Dict<'_>>(b"N"))
@@ -764,18 +828,12 @@ fn on_state(widget: &Dict<'_>, stored: Option<&[u8]>, radio: Option<usize>) -> V
                 .map(|k| k.as_ref().to_vec());
             on
         });
-    named
-        .or_else(|| {
-            widget
-                .get::<SrcName<'_>>(b"AS")
-                .map(|s| s.as_ref().to_vec())
-                .filter(|s| s != b"Off")
-        })
-        .or_else(|| match radio {
-            Some(i) => Some(i.to_string().into_bytes()),
-            None => stored.map(<[u8]>::to_vec).filter(|s| s != b"Off"),
-        })
-        .unwrap_or_else(|| b"Yes".to_vec())
+    named.or_else(|| {
+        widget
+            .get::<SrcName<'_>>(b"AS")
+            .map(|s| s.as_ref().to_vec())
+            .filter(|s| s != b"Off")
+    })
 }
 
 /// A name as text: UTF-8 when it is, else Latin-1, so every name shows.
@@ -816,10 +874,29 @@ fn normal_appearance<'a>(widget: &Dict<'a>, state: Option<&[u8]>) -> Option<Stre
 fn lockable_appearance<'a>(widget: &Dict<'a>, state: Option<&[u8]>) -> Option<Stream<'a>> {
     normal_appearance(widget, state).filter(|stream| {
         stream.dict().contains_key(b"Resources")
-            || stream
-                .decoded()
-                .is_ok_and(|data| !Tokens(&data).any(|t| t == b"Tf"))
+            || stream.decoded().is_ok_and(|data| !uses_resources(&data))
     })
+}
+
+/// Whether content names a resource (§7.8.3): a font, XObject, graphics
+/// state, shading, colour space other than a device one, pattern or
+/// property list.
+fn uses_resources(content: &[u8]) -> bool {
+    let mut last: &[u8] = b"";
+    for token in Tokens(content) {
+        let named = last.starts_with(b"/");
+        let uses = match token {
+            b"Tf" | b"Do" | b"gs" | b"sh" => true,
+            b"cs" | b"CS" => named && !last.starts_with(b"/Device") && last != b"/Pattern",
+            b"scn" | b"SCN" | b"BDC" | b"DP" => named,
+            _ => false,
+        };
+        if uses {
+            return true;
+        }
+        last = token;
+    }
+    false
 }
 
 /// A form XObject's `/Matrix` and `/BBox`.
@@ -1555,6 +1632,85 @@ mod tests {
             "drawn anew in its own font"
         );
         assert!(text.contains("(Old answer) Tj"));
+    }
+
+    #[test]
+    fn locking_draws_a_tick_stored_only_in_the_value() {
+        let pdf = custom(
+            "",
+            &["<< /FT /Btn /T (ok) /V /Yes /Subtype /Widget /Rect [0 0 12 12] >>"],
+        );
+        let out = fill_form(&files(pdf), &[], true, None).unwrap();
+        qpdf_check(&out);
+        assert!(
+            String::from_utf8_lossy(&out).contains(" l\n"),
+            "a drawn tick"
+        );
+    }
+
+    #[test]
+    fn locking_redraws_a_cleared_answer_when_appearances_are_stale() {
+        let pdf = custom_with(
+            "/NeedAppearances true",
+            &["<< /FT /Tx /T (n) /V () /Subtype /Widget /Rect [0 0 120 20] /AP << /N 5 0 R >> >>"],
+            "BT 2 5 Td (Old answer) Tj ET",
+        );
+        let out = fill_form(&files(pdf), &[], true, None).unwrap();
+        qpdf_check(&out);
+        assert!(!String::from_utf8_lossy(&out).contains("Old answer"));
+    }
+
+    #[test]
+    fn radio_fallback_states_avoid_named_ones() {
+        let pdf = custom(
+            "",
+            &[
+                "<< /FT /Btn /Ff 49152 /T (r) /Kids [5 0 R 6 0 R] >>",
+                "<< /Parent 4 0 R /Subtype /Widget /Rect [0 0 12 12] /AS /Off >>",
+                "<< /Parent 4 0 R /Subtype /Widget /Rect [20 0 32 12] /AS /Off /AP << /N << /0 7 0 R /Off 7 0 R >> >> >>",
+            ],
+        );
+        let fields = form_fields(&files(pdf.clone())).unwrap();
+        assert_eq!(fields[0].options, ["1", "0"]);
+        let out = fill_form(&files(pdf), &[("r", "0")], false, None).unwrap();
+        assert_eq!(String::from_utf8_lossy(&out).matches("/AS/0").count(), 1);
+    }
+
+    #[test]
+    fn finds_content_that_needs_resources() {
+        for content in [
+            "/F1 9 Tf",
+            "/Im0 Do",
+            "/GS0 gs",
+            "/Sh0 sh",
+            "/CS0 cs",
+            "/P0 scn",
+            "/OC /MC0 BDC",
+        ] {
+            assert!(uses_resources(content.as_bytes()), "{content}");
+        }
+        for content in ["0 g 0 0 5 5 re f", "/DeviceRGB cs 1 0 0 scn", "/Tx BMC EMC"] {
+            assert!(!uses_resources(content.as_bytes()), "{content}");
+        }
+    }
+
+    #[test]
+    fn fills_a_list_box_that_takes_several() {
+        let pdf = custom(
+            "",
+            &["<< /FT /Ch /Ff 2097152 /T (l) /Opt [(a) (b) (c)] /V [(a) (c)] /I [0 2] /Subtype /Widget /Rect [0 0 90 60] >>"],
+        );
+        let field = &form_fields(&files(pdf.clone())).unwrap()[0];
+        assert!(field.multi_select);
+        assert_eq!(field.value, "a\nc");
+        let out = fill_form(&files(pdf), &[("l", "b\nc")], false, None).unwrap();
+        qpdf_check(&out);
+        let text = String::from_utf8_lossy(&out);
+        assert!(
+            text.contains("/I[1 2]") || text.contains("/I [1 2]"),
+            "positions"
+        );
+        assert_eq!(form_fields(&files(out)).unwrap()[0].value, "b\nc");
     }
 
     #[test]

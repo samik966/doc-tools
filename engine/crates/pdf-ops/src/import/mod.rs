@@ -343,6 +343,8 @@ pub(crate) enum Value {
     Name(Vec<u8>),
     /// Text, encrypted with the output.
     Str(Vec<u8>),
+    Strs(Vec<Vec<u8>>),
+    Ints(Vec<i32>),
     Bool(bool),
     /// An appearance dictionary with this normal appearance.
     Appearance(Ref),
@@ -353,6 +355,15 @@ impl Value {
         match self {
             Value::Name(name) => obj.primitive(Name(name)),
             Value::Str(text) => obj.primitive(Str(&seal(ctx.crypt.as_deref_mut(), text))),
+            Value::Strs(texts) => {
+                let mut array = obj.array();
+                for text in texts {
+                    array.item(Str(&seal(ctx.crypt.as_deref_mut(), text)));
+                }
+            }
+            Value::Ints(ints) => {
+                obj.array().items(ints.iter().copied());
+            }
             Value::Bool(b) => obj.primitive(*b),
             Value::Appearance(r) => {
                 obj.dict().pair(Name(b"N"), *r);

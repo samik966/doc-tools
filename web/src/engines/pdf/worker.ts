@@ -98,7 +98,7 @@ export interface FormField {
   /** Fully qualified name: names from the top field down, joined by `.`. */
   name: string;
   kind: 'text' | 'checkbox' | 'radio' | 'choice' | 'button' | 'signature';
-  /** Text, the chosen option as shown, or a button's on state ('' when off). */
+  /** Text, the chosen option as shown (one per line in a `multiSelect` list), or a button's on state ('' when off). */
   value: string;
   /** A choice field's options as shown; a check box's or radio group's on states. */
   options: string[];
@@ -106,6 +106,8 @@ export interface FormField {
   multiline: boolean;
   /** A choice field shown as a drop-down rather than a list. */
   combo: boolean;
+  /** A list box that takes several options: `value` (and a new value) has one per line. */
+  multiSelect: boolean;
   /** Most characters a text field takes; 0 for no limit. */
   maxLen: number;
   /** Where the field shows: 0-based page, `[x0, y0, x1, y1]` in PDF points, and a button's on state. */
