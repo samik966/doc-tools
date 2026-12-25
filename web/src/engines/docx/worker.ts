@@ -70,6 +70,9 @@ async function decodeImages(conversion: wasm.Conversion): Promise<void> {
   }
 }
 
+/** The Latin files of the faces Word to PDF uses; not the stamps' script fonts. */
+const DOCX_FONT = /^(carlito|caladea|liberation-(sans|serif|mono))-[a-z-]+(?<!-ext)$/;
+
 const api = {
   async convert(file: ArrayBuffer): Promise<ConvertResult> {
     await load();
@@ -95,7 +98,7 @@ const api = {
    * such document (ADR 0011). Fonts for other scripts stay on demand.
    */
   async storeFonts(): Promise<void> {
-    const base = Object.entries(FONT_URLS).filter(([name]) => !name.endsWith('-ext'));
+    const base = Object.entries(FONT_URLS).filter(([name]) => DOCX_FONT.test(name));
     await Promise.allSettled(
       base
         .filter(([name]) => !fontRequested(name))

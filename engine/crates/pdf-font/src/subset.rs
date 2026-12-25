@@ -215,7 +215,7 @@ fn checksum(data: &[u8]) -> u32 {
 }
 
 /// An sfnt file from tables sorted by tag, with checksums.
-fn write_sfnt(tables: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {
+pub(crate) fn write_sfnt(tables: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {
     let count = tables.len() as u16;
     let power = 1u16 << (15 - count.max(1).leading_zeros());
     let mut out = Vec::new();

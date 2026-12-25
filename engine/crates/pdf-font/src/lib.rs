@@ -3,6 +3,8 @@
 //! `CIDFontType2` program, glyph ids as character codes (`Identity-H`) and a
 //! `ToUnicode` map, so text can be selected and searched.
 
+pub mod lines;
+pub mod scripts;
 mod sfnt;
 mod subset;
 
@@ -47,18 +49,70 @@ pub struct Style<'a> {
     pub stem_v: f32,
 }
 
+/// The text a glyph stands for in `ToUnicode`: a character, or the cluster
+/// of characters a shaped glyph was formed from.
+pub trait GlyphText {
+    fn map(&self, cmap: &mut UnicodeCmap, code: u16);
+}
+
+impl GlyphText for char {
+    fn map(&self, cmap: &mut UnicodeCmap, code: u16) {
+        cmap.pair(code, *self);
+    }
+}
+
+impl GlyphText for String {
+    fn map(&self, cmap: &mut UnicodeCmap, code: u16) {
+        let mut chars = self.chars();
+        match (chars.next(), chars.next()) {
+            (Some(ch), None) => cmap.pair(code, ch),
+            (Some(_), Some(_)) => cmap.pair_with_multiple(code, self.chars()),
+            _ => {}
+        }
+    }
+}
+
 /// Write `subset`, cut from `font`, with the widths of the glyphs in `text`
-/// and the character each stands for. `text` is keyed by `font`'s glyph ids;
+/// and the text each stands for. `text` is keyed by `font`'s glyph ids;
 /// content streams draw the subset's ([`Subset::id`]).
-pub fn write(
+pub fn write<T: GlyphText>(
     pdf: &mut Pdf,
     refs: Refs,
     font: &Font,
     style: &Style<'_>,
     subset: &Subset,
-    text: &BTreeMap<u16, char>,
+    text: &BTreeMap<u16, T>,
 ) {
-    let base = format!("{}+{}", subset_tag(style.name, text.keys()), style.name);
+    let mut unicode = UnicodeCmap::new(
+        Name(b"Custom"),
+        SystemInfo {
+            registry: Str(b"Adobe"),
+            ordering: Str(b"UCS"),
+            supplement: 0,
+        },
+    );
+    // .notdef stands for every missing character: it maps to none of them.
+    for (&glyph, text) in text.iter().filter(|(&glyph, _)| glyph != 0) {
+        if let Some(id) = subset.id(glyph) {
+            text.map(&mut unicode, id);
+        }
+    }
+    let glyphs: Vec<u16> = text.keys().copied().collect();
+    write_font(pdf, refs, font, style, subset, &glyphs, &unicode.finish());
+}
+
+/// [`write`] past the `ToUnicode` map, which varies by text type: one copy
+/// in the binary for both.
+fn write_font(
+    pdf: &mut Pdf,
+    refs: Refs,
+    font: &Font,
+    style: &Style<'_>,
+    subset: &Subset,
+    glyphs: &[u16],
+    cmap: &[u8],
+) {
+    let base = format!("{}+{}", subset_tag(style.name, glyphs.iter()), style.name);
     let units = |v: i16| f32::from(v) * 1000.0 / f32::from(font.units_per_em);
 
     pdf.type0_font(refs.type0)
@@ -80,7 +134,7 @@ pub fn write(
         .default_width(units(font.advance(0) as i16));
     let mut widths = cid_font.widths();
     for (glyph, id) in subset.ids() {
-        if glyph == 0 || text.contains_key(&glyph) {
+        if glyph == 0 || glyphs.binary_search(&glyph).is_ok() {
             widths.consecutive(id, [units(font.advance(glyph) as i16)]);
         }
     }
@@ -100,22 +154,7 @@ pub fn write(
         .font_file2(refs.file);
     pdf.stream(refs.file, &subset.program)
         .pair(Name(b"Length1"), subset.program.len() as i32);
-
-    let mut unicode = UnicodeCmap::new(
-        Name(b"Custom"),
-        SystemInfo {
-            registry: Str(b"Adobe"),
-            ordering: Str(b"UCS"),
-            supplement: 0,
-        },
-    );
-    // .notdef stands for every missing character: it maps to none of them.
-    for (&glyph, &ch) in text.iter().filter(|(&glyph, _)| glyph != 0) {
-        if let Some(id) = subset.id(glyph) {
-            unicode.pair(id, ch);
-        }
-    }
-    pdf.cmap(refs.cmap, &unicode.finish());
+    pdf.cmap(refs.cmap, cmap);
 }
 
 /// Six capital letters naming a subset, as PDF requires: derived from the

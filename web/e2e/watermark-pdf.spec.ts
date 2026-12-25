@@ -38,11 +38,27 @@ test('watermarks in Cyrillic with an embedded font', async ({ page }) => {
   expect(text).toMatch(/<[0-9A-F]{4}> ?<0427>/);
 });
 
+test('watermarks in Hindi, shaped, with the text kept for copying', async ({ page }) => {
+  await page.goto('./#/watermark-pdf');
+  await opened(page, 'Watermark PDF');
+  await page.locator('input[type=file]').setInputFiles(fixture('text-2p.pdf'));
+  await page.getByLabel('Watermark text').fill('गोपनीय मसौदा');
+  await page.getByRole('button', { name: 'Add watermark' }).click();
+
+  const result = page.getByRole('region', { name: 'Result' });
+  await expect(result).toContainText('text-2p-watermarked.pdf');
+  const download = page.waitForEvent('download');
+  await result.getByRole('button', { name: 'Download' }).click();
+  const text = (await readFile(await (await download).path())).toString('latin1');
+  expect(text).toMatch(/\/BaseFont ?\/[A-Z]{6}\+NotoSansDevanagari-Bold/);
+  expect(text.match(/\/ActualText/g)).toHaveLength(2);
+});
+
 test('explains scripts the bundled fonts cannot show', async ({ page }) => {
   await page.goto('./#/watermark-pdf');
   await opened(page, 'Watermark PDF');
   await page.locator('input[type=file]').setInputFiles(fixture('text-2p.pdf'));
-  await page.getByLabel('Watermark text').fill('मसौदा');
+  await page.getByLabel('Watermark text').fill('草稿');
   await page.getByRole('button', { name: 'Add watermark' }).click();
-  await expect(page.getByRole('alert')).toContainText("isn't supported yet");
+  await expect(page.getByRole('alert')).toContainText("aren't supported yet");
 });

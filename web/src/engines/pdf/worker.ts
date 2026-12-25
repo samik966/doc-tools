@@ -78,6 +78,8 @@ export interface PageNumberOptions {
   firstPage: number;
   size: number;
   margin: number;
+  /** For a template that `needsShaping`: its `pageTexts`, shaped by the shape engine. */
+  shaped?: ShapedStamp;
 }
 
 /** Text watermark. No size: fit the text to each page. */
@@ -87,6 +89,14 @@ export interface WatermarkOptions {
   /** Above 0, up to 1. */
   opacity: number;
   diagonal: boolean;
+  /** For text that `needsShaping`: the text as one line, shaped by the shape engine. */
+  shaped?: ShapedStamp;
+}
+
+/** The shape engine's output: lines encoded as in `pdf_font::lines`, and its fonts by name. */
+export interface ShapedStamp {
+  fonts: string[];
+  lines: Uint8Array;
 }
 
 /** One page of an organized document. */
@@ -396,7 +406,7 @@ const api = {
   async pageNumbers(file: ArrayBuffer, o: PageNumberOptions): Promise<Uint8Array> {
     await load();
     const position = POSITIONS.indexOf(o.position);
-    const font = await stampFont(o.template, false);
+    const fonts = await stampFonts(o.template, false, o.shaped);
     return wasm.page_numbers(
       new Uint8Array(file),
       o.template,
@@ -405,8 +415,21 @@ const api = {
       o.firstPage,
       o.size,
       o.margin,
-      font,
+      fonts.data,
+      fonts.lengths,
+      o.shaped?.lines,
     );
+  },
+
+  async needsShaping(text: string): Promise<boolean> {
+    await load();
+    return wasm.needs_shaping(text);
+  },
+
+  async pageTexts(template: string, start: number, firstPage: number, count: number) {
+    await load();
+    const texts = wasm.page_texts(template, start, firstPage, count);
+    return texts === '' ? [] : texts.split('\n');
   },
 
   async canEmbedImage(file: ArrayBuffer): Promise<boolean> {
@@ -449,20 +472,31 @@ const api = {
 
   async watermark(file: ArrayBuffer, o: WatermarkOptions): Promise<Uint8Array> {
     await load();
-    const font = await stampFont(o.text, true);
-    return wasm.watermark(new Uint8Array(file), o.text, o.size ?? 0, o.opacity, o.diagonal, font);
+    const fonts = await stampFonts(o.text, true, o.shaped);
+    return wasm.watermark(
+      new Uint8Array(file),
+      o.text,
+      o.size ?? 0,
+      o.opacity,
+      o.diagonal,
+      fonts.data,
+      fonts.lengths,
+      o.shaped?.lines,
+    );
   },
 };
 
 export type PdfWorkerApi = typeof api;
 
 /**
- * The font a stamp's text needs beyond the standard Helvetica, downloaded
- * (ADR 0020), or undefined when Helvetica can show it.
+ * The fonts a stamp is drawn with, downloaded and packed: those it was
+ * shaped with (ADR 0021), or else the one its text needs beyond the
+ * standard Helvetica (ADR 0020), if any.
  */
-async function stampFont(text: string, bold: boolean): Promise<Uint8Array | undefined> {
+async function stampFonts(text: string, bold: boolean, shaped: ShapedStamp | undefined) {
   const name = wasm.stamp_font(text, bold);
-  return name ? fetchFont(name) : undefined;
+  const names = shaped ? shaped.fonts : name ? [name] : [];
+  return concat(await Promise.all(names.map(fetchFont)));
 }
 
 exposeWorker(api, { memory: () => load.loaded()?.memory });

@@ -177,7 +177,9 @@ pub fn organize(data: Vec<u8>, pages: Vec<u32>, turns: Vec<u8>) -> Result<Vec<u8
 
 /// Add page numbers. `template` holds `{n}` and `{total}`; `position` indexes
 /// `pdf_ops::Position::ALL`; `first_page` is 0-based. Sizes are in points.
-/// `font`: the file `stamp_font` names for the template, if any.
+/// `fonts` (concatenated, with each file's length): the file `stamp_font`
+/// names for the template, if any; or, for a template that `needs_shaping`,
+/// the fonts `shaped` (its `page_texts`, shaped) was shaped with.
 #[wasm_bindgen]
 #[allow(clippy::too_many_arguments)] // wasm-bindgen exports take flat arguments
 pub fn page_numbers(
@@ -188,8 +190,11 @@ pub fn page_numbers(
     first_page: u32,
     size: f32,
     margin: f32,
-    font: Option<Vec<u8>>,
+    fonts: Vec<u8>,
+    font_lengths: Vec<u32>,
+    shaped: Option<Vec<u8>>,
 ) -> Result<Vec<u8>, JsError> {
+    let fonts = split_files(&fonts, &font_lengths)?;
     let position = *pdf_ops::Position::ALL
         .get(usize::from(position))
         .ok_or_else(|| to_js(pdf_ops::Error::BadRequest))?;
@@ -200,7 +205,11 @@ pub fn page_numbers(
         first_page: first_page as usize, // usize is 32 bits on wasm32
         size,
         margin,
-        font: font.as_deref(),
+        font: fonts.first().copied(),
+        shaped: shaped.as_deref().map(|lines| pdf_ops::Shaped {
+            fonts: &fonts,
+            lines,
+        }),
     };
     pdf_ops::page_numbers(&single(data), &options).map_err(to_js)
 }
@@ -213,23 +222,64 @@ pub fn stamp_font(text: &str, bold: bool) -> Option<String> {
     pdf_ops::stamp_font(text, bold).map(str::to_owned)
 }
 
-/// Add a text watermark to every page. `size` 0 fits the text to each page.
-/// `font`: the file `stamp_font` names for the text, if any.
+/// Whether a stamp's text needs the shape engine (Indic, Thai, Arabic,
+/// Hebrew and other scripts in `pdf_font::scripts`).
 #[wasm_bindgen]
+pub fn needs_shaping(text: &str) -> bool {
+    pdf_ops::needs_shaping(text)
+}
+
+/// The text of each numbered page, a line each (joined by `\n`): what the
+/// shape engine shapes for `page_numbers`' `shaped`.
+#[wasm_bindgen]
+pub fn page_texts(template: &str, start: u32, first_page: u32, count: u32) -> String {
+    let (first_page, count) = (first_page as usize, count as usize); // usize is 32 bits on wasm32
+    if first_page >= count {
+        return String::new();
+    }
+    pdf_ops::page_texts(template, start, first_page, count).join("\n")
+}
+
+/// Files packed back to back, by their byte lengths.
+fn split_files<'a>(data: &'a [u8], lengths: &[u32]) -> Result<Vec<&'a [u8]>, JsError> {
+    let mut files = Vec::with_capacity(lengths.len());
+    let mut rest = data;
+    for &len in lengths {
+        let (file, tail) = rest
+            .split_at_checked(len as usize) // usize is 32 bits on wasm32
+            .ok_or_else(|| to_js(Error::BadRequest))?;
+        files.push(file);
+        rest = tail;
+    }
+    Ok(files)
+}
+
+/// Add a text watermark to every page. `size` 0 fits the text to each page.
+/// `fonts` and `shaped` as for `page_numbers`, `shaped` being the text as
+/// one line.
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)] // wasm-bindgen exports take flat arguments
 pub fn watermark(
     data: Vec<u8>,
     text: &str,
     size: f32,
     opacity: f32,
     diagonal: bool,
-    font: Option<Vec<u8>>,
+    fonts: Vec<u8>,
+    font_lengths: Vec<u32>,
+    shaped: Option<Vec<u8>>,
 ) -> Result<Vec<u8>, JsError> {
+    let fonts = split_files(&fonts, &font_lengths)?;
     let options = pdf_ops::Watermark {
         text,
         size: (size != 0.0).then_some(size),
         opacity,
         diagonal,
-        font: font.as_deref(),
+        font: fonts.first().copied(),
+        shaped: shaped.as_deref().map(|lines| pdf_ops::Shaped {
+            fonts: &fonts,
+            lines,
+        }),
     };
     pdf_ops::watermark(&single(data), &options).map_err(to_js)
 }

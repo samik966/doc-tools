@@ -109,6 +109,47 @@ impl Font {
         Some(font)
     }
 
+    /// The font as a plain TrueType file, unwrapped from WOFF.
+    pub fn sfnt(&self) -> Vec<u8> {
+        let mut tables = self.tables.clone();
+        tables.sort_unstable_by_key(|t| t.0); // Tags are unique.
+        crate::subset::write_sfnt(&tables)
+    }
+
+    /// The PostScript name (`name` table, id 6), in its Windows Unicode or
+    /// Mac Roman record.
+    pub fn postscript_name(&self) -> Option<String> {
+        let name = self.table(b"name")?;
+        let count = usize::from(u16_at(name, 2)?);
+        let strings = usize::from(u16_at(name, 4)?);
+        for i in 0..count {
+            let at = 6 + i * 12;
+            if u16_at(name, at + 6)? != 6 {
+                continue;
+            }
+            let platform = u16_at(name, at)?;
+            let len = usize::from(u16_at(name, at + 8)?);
+            let start = strings + usize::from(u16_at(name, at + 10)?);
+            let bytes = name.get(start..start + len)?;
+            let text: String = match platform {
+                3 => char::decode_utf16(bytes.chunks_exact(2).filter_map(|b| u16_at(b, 0)))
+                    .filter_map(Result::ok)
+                    .collect(),
+                1 => bytes.iter().map(|&b| char::from(b)).collect(),
+                _ => continue,
+            };
+            // A PostScript name is printable ASCII without spaces or delimiters.
+            let valid = !text.is_empty()
+                && text
+                    .chars()
+                    .all(|c| c.is_ascii_graphic() && !"[](){}<>/%".contains(c));
+            if valid {
+                return Some(text);
+            }
+        }
+        None
+    }
+
     pub(crate) fn table(&self, tag: &[u8; 4]) -> Option<&[u8]> {
         self.tables
             .iter()

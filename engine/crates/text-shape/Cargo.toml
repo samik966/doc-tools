@@ -1,0 +1,15 @@
+[package]
+name = "text-shape"
+version = "0.1.0"
+description = "Shapes lines of text into positioned glyphs: bidirectional reordering, a font per character from a list, OpenType shaping. Pure Rust: no wasm, no I/O."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+harfrust.workspace = true
+pdf-font.workspace = true
+unicode-bidi.workspace = true
+
+[lints]
+workspace = true
