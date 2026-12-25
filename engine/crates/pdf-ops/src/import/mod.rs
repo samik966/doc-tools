@@ -310,8 +310,8 @@ struct Rewrites<'a> {
     /// Source objects left out: references to them become null, and arrays
     /// drop them (form fields with no widget on a page written).
     skip: HashSet<ObjectIdentifier>,
-    /// Top-level field names of this source written under another, as text.
-    names: Vec<(String, String)>,
+    /// Top-level field names of this source, as text, written with a number.
+    names: Vec<(String, u32)>,
     /// Form fields written with changed entries, and their ids.
     edited: HashSet<ObjectIdentifier>,
     fields: Vec<(ObjectIdentifier, forms::Edit)>,
@@ -938,18 +938,27 @@ fn write_entries(
         // Left-out fields leave a field's `/Kids`; a form action's field
         // list keeps a place for them, and renamed fields' names.
         match (key.as_ref(), &value) {
-            (b"Kids", MaybeRef::NotRef(Object::Array(kids))) => {
-                let mut out = out.insert(Name(b"Kids")).array();
-                for kid in kids.raw_iter() {
-                    if !matches!(&kid, MaybeRef::Ref(r) if ctx.rewrites.skip.contains(&(*r).into()))
-                    {
-                        write_value(out.push(), kid, ctx);
+            // The array may be an object of its own.
+            (b"Kids", _) if !ctx.rewrites.skip.is_empty() => {
+                if let Some(kids) = dict.get::<Array<'_>>(b"Kids") {
+                    let mut out = out.insert(Name(b"Kids")).array();
+                    for kid in kids.raw_iter() {
+                        if !matches!(&kid, MaybeRef::Ref(r) if ctx.rewrites.skip.contains(&(*r).into()))
+                        {
+                            write_value(out.push(), kid, ctx);
+                        }
                     }
+                    continue;
                 }
-                continue;
             }
             (b"Fields", _) | (b"T", _) if forms::acts_on_fields(dict, key.as_ref()) => {
-                forms::write_targets(out.insert(Name(key.as_ref())), value, ctx);
+                forms::write_targets(
+                    out.insert(Name(key.as_ref())),
+                    dict,
+                    key.as_ref(),
+                    value,
+                    ctx,
+                );
                 continue;
             }
             _ => {}

@@ -128,9 +128,12 @@ fn is_button(src: &Source, field: &Dict<'_>) -> bool {
     false
 }
 
+/// PDFDocEncoding's characters for 0x18–0x1F and 0x80–0xA0 (§D.2), where
+/// it differs from Latin-1; 0x9F is undefined.
+const PDF_DOC: &str = "\u{2D8}\u{2C7}\u{2C6}\u{2D9}\u{2DD}\u{2DB}\u{2DA}\u{2DC}\u{2022}\u{2020}\u{2021}\u{2026}\u{2014}\u{2013}\u{192}\u{2044}\u{2039}\u{203A}\u{2212}\u{2030}\u{201E}\u{201C}\u{201D}\u{2018}\u{2019}\u{201A}\u{2122}\u{FB01}\u{FB02}\u{141}\u{152}\u{160}\u{178}\u{17D}\u{131}\u{142}\u{153}\u{161}\u{17E}\u{FFFD}\u{20AC}";
+
 /// A text string's characters (§7.9.2.2): UTF-16BE or UTF-8 after a byte
-/// order mark, else PDFDocEncoding, read as Latin-1, which it matches for
-/// the characters names use.
+/// order mark, else PDFDocEncoding.
 fn text(bytes: &[u8]) -> String {
     if let Some(utf16) = bytes.strip_prefix(&[0xFE, 0xFF]) {
         let units = utf16
@@ -143,7 +146,20 @@ fn text(bytes: &[u8]) -> String {
     if let Some(utf8) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         return String::from_utf8_lossy(utf8).into_owned();
     }
-    bytes.iter().map(|&b| char::from(b)).collect()
+    bytes
+        .iter()
+        .map(|&b| {
+            let at = match b {
+                0x18..=0x1F => usize::from(b - 0x18),
+                0x80..=0xA0 => usize::from(b - 0x80) + 8,
+                _ => return char::from(b),
+            };
+            PDF_DOC
+                .chars()
+                .nth(at)
+                .unwrap_or(char::REPLACEMENT_CHARACTER)
+        })
+        .collect()
 }
 
 /// `name` with `_n` added, in the name's own encoding.
@@ -171,48 +187,59 @@ pub(super) fn acts_on_fields(action: &Dict<'_>, key: &[u8]) -> bool {
 /// qualified name. A field left out becomes an empty name, which no field
 /// has, so that an include list doesn't empty into "all fields"; a name
 /// whose top-level part was renamed follows it.
-pub(super) fn write_targets(obj: Obj<'_>, value: MaybeRef<Object<'_>>, ctx: &mut Ctx<'_>) {
+pub(super) fn write_targets(
+    obj: Obj<'_>,
+    action: &Dict<'_>,
+    key: &[u8],
+    value: MaybeRef<Object<'_>>,
+    ctx: &mut Ctx<'_>,
+) {
     fn one(obj: Obj<'_>, value: MaybeRef<Object<'_>>, ctx: &mut Ctx<'_>) {
         match value {
             MaybeRef::Ref(r) if ctx.rewrites.skip.contains(&r.into()) => obj.primitive(Str(b"")),
-            MaybeRef::NotRef(Object::String(name)) => {
-                let name = text(name.as_bytes());
-                let (top, rest) = name
-                    .split_once('.')
-                    .map_or((name.as_str(), None), |(t, r)| (t, Some(r)));
-                let renamed = ctx.rewrites.names.iter().find(|(old, _)| old == top);
-                let name = match (renamed, rest) {
-                    (Some((_, new)), Some(rest)) => [new.as_str(), ".", rest].concat(),
-                    (Some((_, new)), None) => new.clone(),
-                    (None, _) => name,
-                };
-                let name = encode(&name);
-                let name = seal(ctx.crypt.as_deref_mut(), &name);
-                obj.primitive(Str(&name));
-            }
+            MaybeRef::NotRef(Object::String(name)) => match renamed(name.as_bytes(), ctx) {
+                Some(name) => {
+                    let name = seal(ctx.crypt.as_deref_mut(), &name);
+                    obj.primitive(Str(&name));
+                }
+                None => write_value(obj, MaybeRef::NotRef(Object::String(name)), ctx),
+            },
             value => write_value(obj, value, ctx),
         }
     }
-    match value {
-        MaybeRef::NotRef(Object::Array(fields)) => {
+    // The list itself may be an object of its own.
+    match action.get::<Array<'_>>(key) {
+        Some(fields) => {
             let mut out = obj.array();
             for field in fields.raw_iter() {
                 one(out.push(), field, ctx);
             }
         }
-        value => one(obj, value, ctx),
+        None => one(obj, value, ctx),
     }
 }
 
-/// A text string: Latin-1, which PDFDocEncoding matches for these
-/// characters, or else UTF-16BE.
-fn encode(text: &str) -> Vec<u8> {
-    if text.chars().all(|c| u32::from(c) < 0x100) {
-        return text.chars().map(|c| u32::from(c) as u8).collect();
-    }
-    let mut out = vec![0xFE, 0xFF];
-    out.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
-    out
+/// A fully qualified field name whose top-level part was renamed, with
+/// its number added in the name's own encoding; other names stay as
+/// their bytes are.
+fn renamed(name: &[u8], ctx: &Ctx<'_>) -> Option<Vec<u8>> {
+    let split = match name.strip_prefix(&[0xFE, 0xFF]) {
+        Some(units) => units
+            .chunks_exact(2)
+            .position(|unit| unit == [0, b'.'])
+            .map_or(name.len(), |at| 2 + 2 * at),
+        None => name.iter().position(|&b| b == b'.').unwrap_or(name.len()),
+    };
+    let (top, rest) = name.split_at(split);
+    let top_text = text(top);
+    let &(_, n) = ctx
+        .rewrites
+        .names
+        .iter()
+        .find(|(old, _)| *old == top_text)?;
+    let mut out = numbered(top, n);
+    out.extend_from_slice(rest);
+    Some(out)
 }
 
 /// A default appearance string with renamed resources (`/F1` → `/F1_2`).
@@ -376,7 +403,8 @@ impl Importer<'_> {
                         }
                         unique = numbered(name.as_ref(), n);
                     }
-                    if unique != name.as_ref() {
+                    // Appearance strings name fonts only.
+                    if unique != name.as_ref() && category.as_ref() == b"Font" {
                         self.rewrites
                             .renamed
                             .push((name.as_ref().to_vec(), unique.clone()));
@@ -394,8 +422,9 @@ impl Importer<'_> {
             .filter_map(|field| field.get::<SrcString<'_>>(b"T"))
             .map(|t| text(t.as_bytes()))
             .collect();
-        // Each name as text, the name it is written under, and that as text.
-        let mut chosen: Vec<(String, Vec<u8>, String)> = Vec::new();
+        // Each name as text, the name it is written under, that as text,
+        // and its number.
+        let mut chosen: Vec<(String, Vec<u8>, String, Option<u32>)> = Vec::new();
         let appearance = form
             .get::<SrcString<'_>>(b"DA")
             .map(|da| da.as_bytes().to_vec());
@@ -420,22 +449,24 @@ impl Importer<'_> {
             if let Some(name) = field.get::<SrcString<'_>>(b"T") {
                 let name = name.as_bytes().to_vec();
                 let key = text(&name);
-                let unique = match chosen.iter().find(|(k, _, _)| *k == key) {
-                    Some((_, unique, _)) => unique.clone(),
+                let unique = match chosen.iter().find(|(k, ..)| *k == key) {
+                    Some((_, unique, ..)) => unique.clone(),
                     None => {
                         let mut unique = name.clone();
                         let mut candidate = key.clone();
+                        let mut number = None;
                         for n in 2.. {
                             let clash = gathered.names.contains(&candidate)
-                                || (unique != name && originals.contains(&candidate))
-                                || chosen.iter().any(|(_, _, u)| *u == candidate);
+                                || (number.is_some() && originals.contains(&candidate))
+                                || chosen.iter().any(|(_, _, u, _)| *u == candidate);
                             if !clash {
                                 break;
                             }
                             unique = numbered(&name, n);
                             candidate = text(&unique);
+                            number = Some(n);
                         }
-                        chosen.push((key, unique.clone(), candidate));
+                        chosen.push((key, unique.clone(), candidate, number));
                         unique
                     }
                 };
@@ -456,12 +487,11 @@ impl Importer<'_> {
         }
         self.rewrites.names = chosen
             .iter()
-            .filter(|(old, _, new)| old != new)
-            .map(|(old, _, new)| (old.clone(), new.clone()))
+            .filter_map(|(old, _, _, n)| Some((old.clone(), (*n)?)))
             .collect();
         gathered
             .names
-            .extend(chosen.into_iter().map(|(_, _, unique)| unique));
+            .extend(chosen.into_iter().map(|(_, _, unique, _)| unique));
         if gathered.appearance.is_none() {
             gathered.appearance = appearance.map(|da| rename(&da, &self.rewrites.renamed));
         }
@@ -554,7 +584,7 @@ mod tests {
     /// viewer), page 1 also "Имя" (UTF-16). The form's font is
     /// `/Helv` and its default appearance and alignment are form-level.
     fn variants() -> Vec<u8> {
-        variants_with("/DA (/Helv 0 Tf 0 g) ")
+        variants_with("/DA (/Helv 0 Tf 0 g) ", "/Font << /Helv 9 0 R >>")
     }
 
     /// [`variants`] with the given form-level entries; "Имя" sets its own
@@ -563,9 +593,9 @@ mod tests {
     /// states named by position. Page 4 has no field, but a free text note
     /// in the form's font and an action that resets "date", by reference
     /// and by name.
-    fn variants_with(entries: &str) -> Vec<u8> {
+    fn variants_with(entries: &str, resources: &str) -> Vec<u8> {
         let catalog = format!(
-            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R 8 0 R 10 0 R 15 0 R] {entries}/Q 1 /DR << /Font << /Helv 9 0 R >> >> >> >>"
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R 8 0 R 10 0 R 15 0 R] {entries}/Q 1 /DR << {resources} >> >> >>"
         );
         let state = stream("");
         build(&[
@@ -582,16 +612,53 @@ mod tests {
             "<< /Type /Annot /Subtype /Widget /Parent 10 0 R /Rect [0 60 20 80] >>",
             "<< /Type /Annot /Subtype /Widget /Parent 10 0 R /Rect [0 60 20 80] >>",
             "<< /Type /Annot /Subtype /Widget /Parent 10 0 R /Rect [0 60 20 80] >>",
-            "<< /Type /Page /Parent 2 0 R /Annots [<< /Type /Annot /Subtype /FreeText /Rect [0 0 50 20] /Contents (note) /DA (/Helv 8 Tf 0 g) >>] /AA << /O << /S /ResetForm /Fields [6 0 R (date.x)] >> >> >>",
-            "<< /FT /Btn /Ff 49152 /T (num) /Kids [16 0 R 17 0 R] /Opt [(A) (B)] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [<< /Type /Annot /Subtype /FreeText /Rect [0 0 50 20] /Contents (note) /DA (/Helv 8 Tf 0 g) >>] /AA << /O << /S /ResetForm /Fields 19 0 R >> /C << /S /Hide /T [<FEFF0418043C044F002E0078> <FEFF006100A00062>] >> >> >>",
+            "<< /FT /Btn /Ff 49152 /T (num) /Kids 20 0 R /Opt [(A) (B)] >>",
             "<< /Type /Annot /Subtype /Widget /Parent 15 0 R /Rect [0 90 20 110] /AP << /N << /0 18 0 R /Off 18 0 R >> >> >>",
             "<< /Type /Annot /Subtype /Widget /Parent 15 0 R /Rect [0 90 20 110] /AP << /N << /1 18 0 R /Off 18 0 R >> >> >>",
             &state,
+            "[6 0 R (date.x)]",
+            "[16 0 R 17 0 R]",
         ])
     }
 
     /// A top-level field's name, `/DA` and `/Q`.
     type Field = (String, String, Option<i32>);
+
+    /// Page `index`'s hide action's field names, as bytes.
+    fn hidden(pdf: &[u8], index: usize) -> Vec<Vec<u8>> {
+        let doc = hayro_syntax::Pdf::new(pdf.to_vec()).unwrap();
+        let page = doc.pages().get(index).unwrap();
+        let hide = page
+            .raw()
+            .get::<Dict<'_>>(b"AA")
+            .unwrap()
+            .get::<Dict<'_>>(b"C")
+            .unwrap();
+        hide.get::<Array<'_>>(b"T")
+            .unwrap()
+            .iter::<SrcString<'_>>()
+            .map(|s| s.as_bytes().to_vec())
+            .collect()
+    }
+
+    /// The number of widgets of the top-level field `name`.
+    fn widgets(pdf: &[u8], name: &str) -> usize {
+        let doc = hayro_syntax::Pdf::new(pdf.to_vec()).unwrap();
+        let catalog = doc.xref().get::<Dict<'_>>(doc.xref().root_id()).unwrap();
+        let form = catalog.get::<Dict<'_>>(b"AcroForm").unwrap();
+        let field = form
+            .get::<Array<'_>>(b"Fields")
+            .unwrap()
+            .iter::<Dict<'_>>()
+            .find(|f| text(f.get::<SrcString<'_>>(b"T").unwrap().as_bytes()) == name)
+            .unwrap();
+        field
+            .get::<Array<'_>>(b"Kids")
+            .unwrap()
+            .iter::<Dict<'_>>()
+            .count()
+    }
 
     /// The form's `/DA`.
     fn appearance(pdf: &[u8]) -> Option<String> {
@@ -680,13 +747,27 @@ mod tests {
         // The second copy's note, written with the page, uses its own font.
         let text = String::from_utf8_lossy(&out);
         assert!(text.contains("(/Helv 8 Tf 0 g)") && text.contains("(/Helv_2 8 Tf 0 g)"));
-        // Its reset names the second copy's field.
+        // Its reset and hide name the second copy's fields, in the names'
+        // own encoding; a name that wasn't renamed keeps its bytes.
         assert!(text.contains("(date.x)]") && text.contains("(date_2.x)]"));
+        let utf16 = |units: &[u16]| -> Vec<u8> {
+            [0xFE, 0xFF]
+                .into_iter()
+                .chain(units.iter().flat_map(|u| u.to_be_bytes()))
+                .collect()
+        };
+        let name = utf16(&[0x418, 0x43C, 0x44F, 0x2E, 0x78]);
+        let other = utf16(&[0x61, 0xA0, 0x62]);
+        assert_eq!(hidden(&out, 3), [name, other.clone()]);
+        assert_eq!(
+            hidden(&out, 7),
+            [utf16(&[0x418, 0x43C, 0x44F, 0x5F, 0x32, 0x2E, 0x78]), other]
+        );
     }
 
     #[test]
     fn takes_the_first_appearance_with_its_resources_renamed() {
-        let files = vec![variants_with(""), variants()];
+        let files = vec![variants_with("", "/Font << /Helv 9 0 R >>"), variants()];
         let out = merge(&Files::from_vecs(files)).unwrap();
         assert_eq!(appearance(&out).as_deref(), Some("/Helv_2 0 Tf 0 g"));
     }
@@ -694,8 +775,10 @@ mod tests {
     #[test]
     fn export_values_follow_the_widgets_kept() {
         let parts = split(&Files::from_vecs(vec![variants()]), &[vec![1, 2], vec![0]]).unwrap();
-        // States named by position point into /Opt, which stays whole.
+        // States named by position point into /Opt, which stays whole;
+        // the field's own /Kids, an object of its own, loses the widget.
         assert_eq!(options(&parts[0]), [vec!["No", "Maybe"], vec!["A", "B"]]);
+        assert_eq!(widgets(&parts[0], "num"), 1);
         assert_eq!(options(&parts[1]), [vec!["Yes"], vec!["A", "B"]]);
     }
 
@@ -729,5 +812,20 @@ mod tests {
         assert_eq!(rename(b"(x)/F1/F1", &renamed), b"(x)/F1_2/F1_2");
         // A UTF-16 name gets a UTF-16 number.
         assert_eq!(text(&numbered(&[0xFE, 0xFF, 0x04, 0x18], 2)), "И_2");
+        // PDFDocEncoding, where it isn't Latin-1.
+        assert_eq!(text(b"\x80\x18a\xA0\xE9"), "\u{2022}\u{2D8}a\u{20AC}\u{E9}");
+    }
+
+    #[test]
+    fn renames_fonts_only_in_appearance_strings() {
+        // The second file's XObject /Helv clashes; its font /Helv doesn't.
+        let files = vec![
+            variants_with("", "/XObject << /Helv 9 0 R >>"),
+            variants_with("", "/Font << /Helv 9 0 R >> /XObject << /Helv 9 0 R >>"),
+        ];
+        let out = merge(&Files::from_vecs(files)).unwrap();
+        let (fields, fonts) = form(&out);
+        assert_eq!(fonts, ["Helv"]);
+        assert!(fields.contains(&row("Имя_2", "/Helv 9 Tf 0 g", Some(1))));
     }
 }
