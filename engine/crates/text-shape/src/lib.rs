@@ -9,11 +9,12 @@
 //! (harfrust). The result is [`pdf_font::lines::Lines`]: glyphs in visual
 //! order with their positions in ems, and the text each glyph stands for.
 
-use harfrust::{Buffer, Direction, ShapeOptions, ShaperFont};
+use harfrust::{Buffer, Direction, Language, ShapeOptions, ShaperFont};
 use pdf_font::lines::{Glyph, Line, Lines};
-use pdf_font::scripts::{script, SCRIPTS};
+use pdf_font::scripts::{cjk, script, SCRIPTS};
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::str::FromStr;
 use unicode_bidi::BidiInfo;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,7 +98,17 @@ fn split_vowels(text: &str) -> String {
 /// Shape each of `texts` as one line with `fonts` (WOFF 1.0 or TrueType
 /// files), tried in order for each character. Returns the lines, their
 /// glyphs indexing only the fonts used, and those fonts' indices in `fonts`.
-pub fn shape(fonts: &[&[u8]], texts: &[&str]) -> Result<(Lines, Vec<usize>), Error> {
+///
+/// `language` (a BCP 47 tag, such as the browser's) picks the regional
+/// forms of Chinese characters, through the CJK font's `locl` feature: a
+/// line with kana is shaped as Japanese and one with Hangul as Korean
+/// whatever it says.
+pub fn shape(
+    fonts: &[&[u8]],
+    texts: &[&str],
+    language: Option<&str>,
+) -> Result<(Lines, Vec<usize>), Error> {
+    let hint = language.and_then(|tag| Language::from_str(tag).ok());
     if fonts.len() > usize::from(u8::MAX) {
         return Err(Error::BadFont);
     }
@@ -129,7 +140,8 @@ pub fn shape(fonts: &[&[u8]], texts: &[&str]) -> Result<(Lines, Vec<usize>), Err
     // Font and glyph → the text it stands for: the first found is kept.
     let mut known = BTreeMap::new();
     for text in texts {
-        let line = shape_line(&faces, &shapers, text, &mut known)?;
+        let language = cjk_language(text).or_else(|| hint.clone());
+        let line = shape_line(&faces, &shapers, text, language.as_ref(), &mut known)?;
         out.lines.push(line);
     }
     out.text = known
@@ -158,10 +170,22 @@ pub fn shape(fonts: &[&[u8]], texts: &[&str]) -> Result<(Lines, Vec<usize>), Err
     Ok((out, used))
 }
 
+/// The language a line's own characters show: kana is Japanese, Hangul
+/// Korean. Not the katakana middle dot, which Chinese text uses too.
+fn cjk_language(text: &str) -> Option<Language> {
+    let tag = text.chars().find_map(|c| match u32::from(c) {
+        0x3040..=0x30FA | 0x30FC..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF9F => Some("ja"),
+        0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7FF => Some("ko"),
+        _ => None,
+    })?;
+    Language::from_str(tag).ok()
+}
+
 fn shape_line(
     faces: &[Face],
     shapers: &[ShaperFont<'_, '_>],
     text: &str,
+    language: Option<&Language>,
     known: &mut BTreeMap<(u8, u16), String>,
 ) -> Result<Line, Error> {
     let fonts = choose_fonts(faces, text)?;
@@ -181,7 +205,12 @@ fn shape_line(
                 else {
                     continue;
                 };
-                place(face, shaper, font as u8, piece, rtl, &mut line, known)?;
+                // Only CJK text: elsewhere a browser's language could
+                // switch another script's forms the text didn't ask for.
+                let language = language.filter(|_| piece.chars().any(cjk));
+                place(
+                    face, shaper, font as u8, piece, rtl, language, &mut line, known,
+                )?;
             }
         }
     }
@@ -197,6 +226,7 @@ fn place(
     font: u8,
     piece: &str,
     rtl: bool,
+    language: Option<&Language>,
     line: &mut Line,
     known: &mut BTreeMap<(u8, u16), String>,
 ) -> Result<(), Error> {
@@ -208,6 +238,7 @@ fn place(
         Direction::LeftToRight
     });
     buffer.guess_segment_properties();
+    buffer.set_language(language.cloned());
     harfrust::shape(shaper, &mut buffer, ShapeOptions::new()).map_err(|_| Error::BadFont)?;
     let em = f32::from(face.outline.units_per_em.max(1));
     let infos = buffer.glyph_infos();
@@ -351,9 +382,21 @@ fn choose_fonts(faces: &[Face], text: &str) -> Result<Vec<usize>, Error> {
     let first = |c: char| (0..faces.len()).find(|&f| has(f, c));
     let mut fonts = vec![usize::MAX; text.len()];
     // Letters first: their own script's font, or the first that has them.
+    let mut last = None;
     for (at, c) in text.char_indices() {
+        let previous = last.replace((at, c));
         if is_letter(c) {
-            let font = first(c).ok_or(Error::MissingGlyph(c))?;
+            // A trailing jamo after a precomposed syllable joins it: in
+            // another font, it would be drawn apart, so the syllable's font
+            // must have it. NFC text never has one there.
+            let syllable = previous
+                .filter(|&(_, p)| trailing_jamo(c) && ('\u{AC00}'..='\u{D7A3}').contains(&p))
+                .and_then(|(p, _)| fonts.get(p).copied());
+            let font = match syllable {
+                Some(base) => has(base, c).then_some(base),
+                None => first(c),
+            }
+            .ok_or(Error::MissingGlyph(c))?;
             if let Some(slot) = fonts.get_mut(at) {
                 *slot = font;
             }
@@ -447,15 +490,23 @@ fn mirror(c: char) -> Option<char> {
     })
 }
 
-/// Combining marks outside the scripts' own blocks (accents, mostly).
+/// Combining marks outside the scripts' own blocks: accents, mostly, and the
+/// ideographic and Hangul tone marks, which every CJK slice carries.
 fn combining(c: char) -> bool {
     pdf_font::scripts::shared_mark(c)
-        || matches!(u32::from(c), 0x300..=0x36F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
+        || matches!(u32::from(c), 0x300..=0x36F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0x302A..=0x302F | 0xFE20..=0xFE2F)
 }
 
-/// Default-ignorable format characters a font needn't have.
+/// Hangul trailing consonants, which join the syllable before them.
+fn trailing_jamo(c: char) -> bool {
+    matches!(u32::from(c), 0x11A8..=0x11FF | 0xD7CB..=0xD7FB)
+}
+
+/// Default-ignorable format characters a font needn't have. Variation
+/// selectors among them stay with their base, whose font may have the
+/// variant (the CJK slices keep their ideographic variation sequences).
 fn ignorable(c: char) -> bool {
-    matches!(u32::from(c), 0x00AD | 0x034F | 0x061C | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0xFE00..=0xFE0F | 0xFEFF)
+    matches!(u32::from(c), 0x00AD | 0x034F | 0x061C | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0xFE00..=0xFE0F | 0xFEFF | 0xE0100..=0xE01EF)
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@
  * - Hashed files (`assets/…`) live in one cache shared by all releases: a
  *   hashed file never changes, so a release adds only what is new. The
  *   page, manifest and icons, whose names stay, live in a cache per release.
+ *   The CJK font slices are hashed by their folder (ADR 0022).
  * - Install stores the release's shell and new versions of files used
  *   before (engines, fonts), so tools that worked offline keep working.
  * - Requests for the page and hashed files are answered from the caches,
@@ -17,7 +18,7 @@
  * Built as a classic script with no imports at run time: `BUILD` is
  * prepended by `vite/offline.ts`.
  */
-import { type Build, plan, type Release, retire } from './plan';
+import { type Build, hashed, plan, type Release, retire } from './plan';
 
 declare const self: ServiceWorkerGlobalScope;
 declare const BUILD: Build;
@@ -43,23 +44,26 @@ function relative(url: string): string | undefined {
   return bare.startsWith(scope) ? bare.slice(scope.length) : undefined;
 }
 
+/** Listed hashed files, or in the release's CJK font folder. */
+const isHashed = (path: string) => hashed(BUILD, path, assets);
+
 /** Hashed files never change: only the page, manifest and icons are revalidated. */
 const request = (path: string) =>
-  new Request(scope + path, assets.has(path) ? {} : { cache: 'no-cache' });
+  new Request(scope + path, isHashed(path) ? {} : { cache: 'no-cache' });
 
-const cacheFor = (path: string) => (assets.has(path) ? shared : pageCache);
+const cacheFor = (path: string) => (isHashed(path) ? shared : pageCache);
 
 async function install(): Promise<void> {
   try {
     const stored = (await (await shared).keys()).flatMap((req) => relative(req.url) ?? []);
     const { fetch: needed, refresh } = plan(BUILD, stored);
-    const [hashed, named] = [
+    const [files, named] = [
       needed.filter((p) => assets.has(p)),
       needed.filter((p) => !assets.has(p) && p !== ''),
     ];
     await Promise.all([
       page(),
-      (await shared).addAll(hashed.map(request)),
+      (await shared).addAll(files.map(request)),
       (await pageCache).addAll(named.map(request)),
     ]);
     // Best effort, and not on a connection set to save data: without it, the
@@ -90,7 +94,7 @@ self.addEventListener('install', (event) => event.waitUntil(install()));
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
-      const record: Release = { activated: Date.now(), assets: BUILD.assets };
+      const record: Release = { activated: Date.now(), assets: BUILD.assets, cjk: BUILD.cjk };
       await (await pageCache).put(scope + RECORD, Response.json(record));
       // The release active until now stays, for other tabs still running it.
       const names = (await caches.keys()).filter(
@@ -128,7 +132,7 @@ async function store(urls: unknown[]): Promise<void> {
   const cache = await shared;
   const paths = urls.flatMap((url) => {
     const path = relative(String(url));
-    return path && assets.has(path) ? [path] : [];
+    return path && isHashed(path) ? [path] : [];
   });
   await Promise.allSettled(
     paths.map(async (path) => {
@@ -158,9 +162,16 @@ self.addEventListener('fetch', (event) => {
  */
 async function cached(event: FetchEvent, path: string): Promise<Response> {
   const cache = await cacheFor(path);
-  const hit = await cache.match(scope + path);
+  // Any `assets/` file is looked up in the shared cache: the release before
+  // has its own files there, which this release doesn't list.
+  const hit =
+    (await cache.match(scope + path)) ??
+    (path.startsWith('assets/') ? await (await shared).match(scope + path) : undefined);
   if (hit) return hit;
   const response = await fetch(event.request);
-  if (response.ok && assets.has(path)) event.waitUntil(cache.put(scope + path, response.clone()));
+  // Not a host's page served for a missing file.
+  const page = response.headers.get('Content-Type')?.startsWith('text/html');
+  if (response.ok && !page && isHashed(path))
+    event.waitUntil(cache.put(scope + path, response.clone()));
   return response;
 }

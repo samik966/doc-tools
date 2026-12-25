@@ -74,6 +74,20 @@ jobs:
         run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked
       - run: npm ci
         working-directory: web
+      # The CJK font slices aren't committed (ADR 0022): cut from Ubuntu's
+      # Noto Sans CJK, which the script checks by SHA-256.
+      - name: Cache CJK font slices
+        id: cjk
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: web/fonts-cjk
+          key: cjk-fonts-${{ hashFiles('scripts/cut-cjk.py', 'scripts/requirements-fonts.txt') }}
+      - if: steps.cjk.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update && sudo apt-get install -y fonts-noto-cjk
+          python3 -m venv "$RUNNER_TEMP/fonttools"
+          "$RUNNER_TEMP/fonttools/bin/pip" install --require-hashes --no-deps -r scripts/requirements-fonts.txt
+          "$RUNNER_TEMP/fonttools/bin/python" scripts/cut-cjk.py /usr/share/fonts/opentype/noto
       - run: ./scripts/build-engine.sh
       - run: npm run check
         working-directory: web

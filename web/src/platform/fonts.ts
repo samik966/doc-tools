@@ -1,7 +1,8 @@
 /**
  * The bundled fonts the engines embed in PDFs (`platform/fonts/*.woff`,
- * cut by `scripts/cut-fonts.py`): downloaded by name when a document needs
- * one, from the same origin. Worker-safe.
+ * cut by `scripts/cut-fonts.py`, and the CJK slices `scripts/cut-cjk.py`
+ * cuts, bundled by `vite/cjk-fonts.ts`): downloaded by name when a document
+ * needs one, from the same origin. Worker-safe.
  */
 import { EngineError } from './errors';
 
@@ -12,6 +13,24 @@ export const FONT_URLS: Readonly<Record<string, string>> = Object.fromEntries(
   ).map(([path, url]) => [path.slice('./fonts/'.length, -'.woff'.length), url]),
 );
 
+declare const __CJK_FONTS__: string;
+
+/** The CJK slices' folder (`assets/cjk-<hash>/`), or '' when the build has none. */
+const CJK_FOLDER = __CJK_FONTS__;
+const CJK_NAME = /^cjk-(regular|bold)-[0-9a-f]+$/;
+
+/** A font's URL, or undefined for one that isn't bundled. */
+function fontUrl(name: string): string | undefined {
+  if (Object.hasOwn(FONT_URLS, name)) return FONT_URLS[name];
+  if (CJK_FOLDER && CJK_NAME.test(name))
+    return `${import.meta.env.BASE_URL}${CJK_FOLDER}${name}.woff`;
+  return undefined;
+}
+
+/** WOFF 1.0's signature, `wOFF`: every bundled font is one. */
+const isWoff = (data: Uint8Array) =>
+  data[0] === 0x77 && data[1] === 0x4f && data[2] === 0x46 && data[3] === 0x46;
+
 /** A stalled download fails instead of holding the job (and the worker) open. */
 const FONT_TIMEOUT_MS = 30_000;
 
@@ -21,19 +40,25 @@ const fonts = new Map<string, Promise<Uint8Array>>();
 /** Whether a font was downloaded, or is downloading, in this worker. */
 export const fontRequested = (name: string) => fonts.has(name);
 
-/** A bundled font's bytes. Throws `missing_font` or `font_download`. */
+/**
+ * A bundled font's bytes. Throws `missing_font`, or `font_download`, also
+ * when a CJK slice is gone from the server (a tab on a release since
+ * replaced). `platform/cjk-slices.ts` says which slices were built.
+ */
 export function fetchFont(name: string): Promise<Uint8Array> {
   let pending = fonts.get(name);
   if (!pending) {
-    const url = FONT_URLS[name];
+    const url = fontUrl(name);
     if (!url)
       return Promise.reject(new EngineError('missing_font', `The font ${name} isn't available.`));
     pending = fetch(url, { signal: AbortSignal.timeout(FONT_TIMEOUT_MS) })
-      .then((response) => {
+      .then(async (response) => {
         if (!response.ok) throw new Error(String(response.status));
-        return response.arrayBuffer();
+        const data = new Uint8Array(await response.arrayBuffer());
+        // Not a host's page served for a missing file.
+        if (!isWoff(data)) throw new Error('not a font');
+        return data;
       })
-      .then((buffer) => new Uint8Array(buffer))
       .catch(() => {
         fonts.delete(name);
         throw new EngineError(

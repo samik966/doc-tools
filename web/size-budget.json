@@ -8,6 +8,7 @@
   "font": 36000,
   "image": 45000,
   "documentFont": 110000,
+  "cjkSlice": 135000,
   "wasm": {
     "docx": 173000,
     "image": 58000,

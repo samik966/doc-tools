@@ -1,6 +1,7 @@
 /// <reference types="vitest/config" />
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
+import { cjkFonts } from './vite/cjk-fonts.ts';
 import { offline } from './vite/offline.ts';
 
 // Strict Content-Security-Policy for production builds: no remote anything,
@@ -33,7 +34,7 @@ const csp: Plugin = {
 
 export default defineConfig({
   base: '/doc-tools/',
-  plugins: [react(), csp, offline()],
+  plugins: [react(), csp, cjkFonts(), offline()],
   // '/src' is resolved from the project root (no Node path APIs needed).
   resolve: { alias: { '@': '/src' } },
   worker: { format: 'es' },

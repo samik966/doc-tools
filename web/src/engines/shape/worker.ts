@@ -1,9 +1,11 @@
 /// <reference lib="webworker" />
 /**
- * Shape engine worker (ADR 0021): turns stamp text in scripts that need
- * shaping into positioned glyphs, with the bundled fonts it picks for the
- * text (same origin, cached by the browser).
+ * Shape engine worker (ADRs 0021, 0022): turns stamp text in scripts that
+ * need shaping into positioned glyphs, with the bundled fonts it picks for
+ * the text (same origin, cached by the browser).
  */
+
+import { fontBuilt } from '@/platform/cjk-slices';
 import { concat } from '@/platform/concat';
 import { fetchFont } from '@/platform/fonts';
 import { loadOnce } from '@/platform/load-once';
@@ -23,9 +25,12 @@ const api = {
   async shape(lines: string[], bold: boolean): Promise<ShapedText> {
     await load();
     const text = lines.join('\n');
-    const candidates = wasm.fonts_for(text, bold);
+    // A CJK slice with no characters isn't built: the text's characters
+    // in it are reported as ones the fonts can't show.
+    const candidates = wasm.fonts_for(text, bold).filter(fontBuilt);
     const { data, lengths } = concat(await Promise.all(candidates.map(fetchFont)));
-    const shaped = wasm.shape(data, lengths, text);
+    // The browser's language picks the regional forms of Chinese characters.
+    const shaped = wasm.shape(data, lengths, text, navigator.language);
     try {
       // Only the fonts drawn from: the PDF engine downloads and embeds these.
       const fonts = Array.from(shaped.fonts, (i) => candidates[i] ?? '');

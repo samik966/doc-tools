@@ -1,0 +1,4 @@
+# fontTools for scripts/cut-cjk.py in CI (pip install --require-hashes -r ...).
+fonttools==4.69.1 \
+    --hash=sha256:20e9dfac71694d9eeae48bb53c877bdf43b914794d69a769940728a1929cc835 \
+    --hash=sha256:b5d90b9fac1989a85661c3e4b2a9d482f98b62b7fdc817178f117a26e7329118

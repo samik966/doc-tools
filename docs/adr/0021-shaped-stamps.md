@@ -58,5 +58,5 @@ Option 2, with `harfrust` (the HarfBuzz project's Rust port) for shaping and `un
   - Poppler's `pdftotext` reverses the characters of right-to-left `ActualText`, as its own reordering expects glyph text in visual order.
   - pypdf, which ignores `ActualText`, reads the `ToUnicode` text: no character that isn't in the text, in visual order (a pre-base vowel sign comes before its consonant); some conjuncts' letters are missing.
   - Left-to-right scripts copy correctly in both.
-- **CJK still fails** with `unsupported_text`: its fonts are too large to fetch whole and need slices.
+- **CJK** fonts are too large to fetch whole: ADR 0022 cuts them into slices.
 - **Mixing scripts.** One line can mix scripts, each in its own font. Text in a script outside the list (Ethiopic, Tibetan, emoji) also fails with `unsupported_text`.

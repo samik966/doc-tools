@@ -5,6 +5,7 @@ import { type Build, stem } from '../src/sw/plan.ts';
 
 const ENTRY = 'src/sw/sw.ts';
 const OUT = 'sw.js';
+const CJK = /^assets\/cjk-[\w-]+\//;
 
 /**
  * Builds the service worker (`src/sw/sw.ts`) as `sw.js` at the root of the
@@ -13,7 +14,8 @@ const OUT = 'sw.js';
  *
  * The shell is the page, every script and stylesheet, the interface font
  * and the manifest with its icons: about 190 KB, enough to open any tool.
- * Engines, document fonts and pictures are stored on first use.
+ * Engines, document fonts and pictures are stored on first use. The CJK
+ * font slices (`vite/cjk-fonts.ts`) are named by their folder alone.
  */
 export function offline(): Plugin {
   let config: ResolvedConfig;
@@ -35,7 +37,8 @@ export function offline(): Plugin {
         const files = Object.keys(bundle).filter((f) => f !== OUT && !f.startsWith('.vite/'));
         // The page is in the version: run after Vite has written it.
         if (!files.includes('index.html')) this.error('index.html is not in the bundle yet.');
-        const assets = files.filter((f) => f.startsWith('assets/')).sort();
+        const cjk = files.find((f) => CJK.test(f))?.replace(/[^/]+$/, '') ?? '';
+        const assets = files.filter((f) => f.startsWith('assets/') && !CJK.test(f)).sort();
         const icons = readdirSync(`${config.publicDir}/icons`).map((f) => `icons/${f}`);
         const shell = [
           '',
@@ -51,7 +54,9 @@ export function offline(): Plugin {
         const hash = createHash('sha256');
         for (const f of files.sort()) {
           const out = bundle[f];
-          hash.update(f).update(out?.type === 'chunk' ? out.code : (out?.source ?? ''));
+          // A CJK slice's folder is named by their hash already.
+          if (CJK.test(f)) hash.update(f);
+          else hash.update(f).update(out?.type === 'chunk' ? out.code : (out?.source ?? ''));
         }
         for (const f of ['manifest.webmanifest', ...icons])
           hash.update(f).update(readFileSync(`${config.publicDir}/${f}`));
@@ -59,7 +64,7 @@ export function offline(): Plugin {
         const page = createHash('sha256')
           .update(html?.type === 'asset' ? html.source : '')
           .digest('hex');
-        const build: Build = { version: hash.digest('hex').slice(0, 12), page, shell, assets };
+        const build: Build = { version: hash.digest('hex').slice(0, 12), page, shell, assets, cjk };
         sw.code = `const BUILD=${JSON.stringify(build)};\n${sw.code}`;
       },
     },

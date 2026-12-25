@@ -35,6 +35,8 @@ cd web && npm ci && cd ..
 cd web && npm run dev            # http://localhost:5173/doc-tools/
 ```
 
+Chinese, Japanese and Korean stamps need the CJK font slices, which aren't committed: install `fonts-noto-cjk` and fontTools, then run `scripts/cut-cjk.py` (ADR 0022). Without them, such text is reported as unsupported.
+
 Checks and conventions: [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## How it's organised

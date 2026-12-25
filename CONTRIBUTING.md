@@ -13,6 +13,8 @@ cd web && npm ci && cd ..
 cd web && npm run dev
 ```
 
+The e2e tests for Chinese, Japanese and Korean stamps need the CJK font slices: `scripts/cut-cjk.py /usr/share/fonts/opentype/noto` (Ubuntu or Debian `fonts-noto-cjk`, fontTools from `scripts/requirements-fonts.txt`).
+
 ## Checks
 
 CI runs all of these. Run them before pushing:

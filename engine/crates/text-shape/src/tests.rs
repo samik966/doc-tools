@@ -2,6 +2,10 @@
 use super::*;
 
 fn font(name: &str) -> Vec<u8> {
+    if name == "cjk-sample" {
+        let path = format!("{}/fixtures/cjk-sample.woff", env!("CARGO_MANIFEST_DIR"));
+        return std::fs::read(path).unwrap();
+    }
     let path = format!(
         "{}/../../../web/src/platform/fonts/{name}.woff",
         env!("CARGO_MANIFEST_DIR")
@@ -9,10 +13,22 @@ fn font(name: &str) -> Vec<u8> {
     std::fs::read(&path).unwrap()
 }
 
+/// The glyph ids of each line, shaped with a language.
+fn ids(names: &[&str], texts: &[&str], language: Option<&str>) -> Vec<Vec<u16>> {
+    let files: Vec<Vec<u8>> = names.iter().map(|n| font(n)).collect();
+    let refs: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    let (lines, _) = shape(&refs, texts, language).unwrap();
+    lines
+        .lines
+        .iter()
+        .map(|l| l.glyphs.iter().map(|g| g.id).collect())
+        .collect()
+}
+
 fn run(names: &[&str], texts: &[&str]) -> Result<Lines, Error> {
     let files: Vec<Vec<u8>> = names.iter().map(|n| font(n)).collect();
     let refs: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
-    shape(&refs, texts).map(|(lines, _)| lines)
+    shape(&refs, texts, None).map(|(lines, _)| lines)
 }
 
 /// The text each glyph of `line` stands for, left to right.
@@ -48,9 +64,9 @@ fn forms_conjuncts_and_keeps_digits_in_the_script_font() {
         font("devanagari-regular"),
         font("liberation-sans-regular-ext"),
     ];
-    let (_, used) = shape(&[&files[0], &files[1]], &["पृष्ठ 3"]).unwrap();
+    let (_, used) = shape(&[&files[0], &files[1]], &["पृष्ठ 3"], None).unwrap();
     assert_eq!(used, [0]);
-    let (mixed, used) = shape(&[&files[0], &files[1]], &["Page पृष्ठ"]).unwrap();
+    let (mixed, used) = shape(&[&files[0], &files[1]], &["Page पृष्ठ"], None).unwrap();
     assert_eq!(used, [0, 1]);
     assert_eq!(mixed.lines[0].glyphs[0].font, 1);
     assert!(line.width > 1.0);
@@ -216,7 +232,7 @@ fn keeps_shared_indic_marks_with_their_letter() {
     ] {
         let files: Vec<Vec<u8>> = names.iter().map(|n| font(n)).collect();
         let refs: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
-        let (lines, used) = shape(&refs, &[text]).unwrap();
+        let (lines, used) = shape(&refs, &[text], None).unwrap();
         assert_eq!(used, [0], "{text}: only the script font");
         assert!(lines.lines[0].glyphs.iter().all(|g| g.id != 0), "{text}");
     }
@@ -268,7 +284,7 @@ fn reports_a_character_no_font_has() {
         Error::MissingGlyph('中')
     );
     assert_eq!(
-        shape(&[b"not a font"], &["a"]).map(|_| ()),
+        shape(&[b"not a font"], &["a"], None).map(|_| ()),
         Err(Error::BadFont)
     );
 }
@@ -290,4 +306,91 @@ fn shapes_many_lines_with_shared_glyph_text() {
     keys.dedup();
     assert_eq!(keys.len(), all);
     assert_eq!(Lines::decode(&lines.encode()), Some(lines));
+}
+
+#[test]
+fn picks_regional_cjk_forms_by_language() {
+    let bone = |language| ids(&["cjk-sample"], &["骨"], language)[0][0];
+    let (chinese, japanese, traditional) = (bone(None), bone(Some("ja")), bone(Some("zh-TW")));
+    assert_eq!(bone(Some("zh-CN")), chinese);
+    assert!(chinese != japanese && japanese != traditional && chinese != traditional);
+    // Kana makes a line Japanese, Hangul Korean, whatever the hint.
+    let lines = ids(&["cjk-sample"], &["骨ドラフト", "骨 초안"], Some("zh-CN"));
+    assert_eq!(lines[0][0], japanese);
+    assert_eq!(lines[1][0], bone(Some("ko")));
+}
+
+#[test]
+fn applies_the_language_to_cjk_text_only() {
+    // Noto Sans Devanagari has Marathi forms: a browser's language mustn't
+    // switch them in text that isn't CJK.
+    let names = ["devanagari-regular"];
+    assert_eq!(ids(&names, &["शल"], Some("mr")), ids(&names, &["शल"], None));
+}
+
+#[test]
+fn shapes_cjk_with_latin_digits() {
+    let names = ["cjk-sample", "liberation-sans-regular-ext"];
+    let lines = run(&names, &["第 3 页", "骨"]).unwrap();
+    let line = &lines.lines[0];
+    let fonts: Vec<u8> = line.glyphs.iter().map(|g| g.font).collect();
+    // Spaces stay in the CJK font; the digit falls back.
+    assert_eq!(fonts, [0, 0, 1, 0, 0]);
+    assert_eq!(texts(&lines, line).concat(), "第 3 页");
+    assert_eq!(texts(&lines, &lines.lines[1]), ["骨"]);
+}
+
+#[test]
+fn composes_decomposed_hangul_and_kana_in_one_slice() {
+    // NFD, as macOS file names give it: composed in the font, as NFC is.
+    let names = ["cjk-sample"];
+    assert_eq!(
+        ids(&names, &["\u{110e}\u{1169}\u{110b}\u{1161}\u{11ab}"], None),
+        ids(&names, &["초안"], None)
+    );
+    assert_eq!(
+        ids(&names, &["\u{3053}\u{3099}"], None),
+        ids(&names, &["ご"], None)
+    );
+}
+
+#[test]
+fn keeps_a_variation_selector_with_its_ideograph() {
+    // The SC face has no variant for this sequence: the base form is drawn.
+    let names = ["cjk-sample", "liberation-sans-regular-ext"];
+    let lines = run(&names, &["葛\u{e0100}"]).unwrap();
+    let line = &lines.lines[0];
+    assert!(line.glyphs.iter().all(|g| g.font == 0));
+    // Copied back as typed, selector included.
+    assert_eq!(texts(&lines, line).concat(), "葛\u{e0100}");
+    assert_eq!(
+        ids(&names, &["葛\u{e0100}"], None),
+        ids(&names, &["葛"], None)
+    );
+}
+
+#[test]
+fn keeps_tone_marks_and_trailing_jamo_with_their_syllable() {
+    let names = ["cjk-sample", "liberation-sans-regular-ext"];
+    // A Middle Korean tone mark after a syllable, a Mandarin one after a
+    // Han character, and a trailing jamo after a syllable: one font each.
+    for text in ["가\u{302e}", "骨\u{302b}", "아\u{11ab}"] {
+        let lines = run(&names, &[text]).unwrap();
+        assert!(lines.lines[0].glyphs.iter().all(|g| g.font == 0), "{text}");
+    }
+    // In one font, a syllable plus trailing jamo composes to the precomposed
+    // syllable. Across slices it is reported as unsupported (ADR 0022).
+    assert_eq!(
+        ids(&names, &["아\u{11ab}"], None),
+        ids(&names, &["안"], None)
+    );
+}
+
+#[test]
+fn draws_a_trailing_jamo_after_other_letters_from_its_own_font() {
+    // Liberation first: only the CJK font has the jamo.
+    let names = ["liberation-sans-regular-ext", "cjk-sample"];
+    let lines = run(&names, &["A\u{11ab}"]).unwrap();
+    let fonts: Vec<u8> = lines.lines[0].glyphs.iter().map(|g| g.font).collect();
+    assert_eq!(fonts, [0, 1]);
 }

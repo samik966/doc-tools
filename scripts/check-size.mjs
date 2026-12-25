@@ -60,6 +60,13 @@ for (const f of assets) {
   else if (f.endsWith('.js') || f.endsWith('.css')) check(f, [f], budget.lazyChunk);
 }
 
+// CJK font slices (vite/cjk-fonts.ts), fetched a few at a time by the text they draw: the largest.
+for (const folder of assets.filter((f) => /^assets\/cjk-[\w-]+$/.test(f))) {
+  const slices = readdirSync(join(dist, folder)).map((f) => `${folder}/${f}`);
+  const largest = slices.reduce((a, b) => (size(b) > size(a) ? b : a));
+  check(`${largest} (largest of ${slices.length} CJK slices)`, [largest], budget.cjkSlice);
+}
+
 const kb = (n) => `${(n / 1024).toFixed(1)} KB`.padStart(9);
 for (const r of rows) console.log(`${r.ok ? '✓' : '✗'} ${kb(r.size)} / ${kb(r.limit)}  ${r.label}`);
 const failed = rows.filter((r) => !r.ok);

@@ -14,7 +14,18 @@ export interface Build {
   shell: string[];
   /** Every content-hashed file of the release: stored once fetched. */
   assets: string[];
+  /**
+   * The CJK font slices' folder (`assets/cjk-<hash>/`), named by a hash
+   * over them all, or '': its files are stored once fetched, unlisted.
+   */
+  cjk: string;
 }
+
+const CJK = /^assets\/cjk-[\w-]+\//;
+
+/** Whether `path` is a hashed file of the release: listed, or in its CJK folder. */
+export const hashed = (build: Build, path: string, assets: ReadonlySet<string>) =>
+  assets.has(path) || (build.cjk !== '' && path.startsWith(build.cjk));
 
 /** A hashed file's name without its hash: `assets/pdf_bg-Ab1_cD-e.wasm` → `assets/pdf_bg.wasm`. */
 export const stem = (path: string) => path.replace(/-[\w-]{8}(\.\w+)$/, '$1');
@@ -37,13 +48,19 @@ export function plan(build: Build, stored: Iterable<string>): Plan {
   const shell = new Set(build.shell);
   const have = new Set<string>();
   const used = new Set<string>();
+  // CJK slices used before, by file name: fetched from the new folder.
+  const slices = new Set<string>();
   for (const path of stored) {
-    if (assets.has(path)) have.add(path);
+    if (hashed(build, path, assets)) have.add(path);
+    else if (CJK.test(path)) slices.add(path.replace(CJK, ''));
     else used.add(stem(path));
   }
   return {
     fetch: build.shell.filter((p) => !have.has(p)),
-    refresh: build.assets.filter((p) => !have.has(p) && !shell.has(p) && used.has(stem(p))),
+    refresh: [
+      ...build.assets.filter((p) => !have.has(p) && !shell.has(p) && used.has(stem(p))),
+      ...(build.cjk ? [...slices].map((name) => build.cjk + name).filter((p) => !have.has(p)) : []),
+    ],
   };
 }
 
@@ -51,6 +68,8 @@ export function plan(build: Build, stored: Iterable<string>): Plan {
 export interface Release {
   activated: number;
   assets: string[];
+  /** Its CJK folder; absent in releases from before there was one. */
+  cjk?: string;
 }
 
 /**
@@ -68,8 +87,9 @@ export function retire(
     if (release && release.activated > (previous?.release.activated ?? -1))
       previous = { name, release };
   const keep = new Set([...build.assets, ...(previous?.release.assets ?? [])]);
+  const folders = [build.cjk, previous?.release.cjk ?? ''].filter((f) => f !== '');
   return {
     pages: earlier.map((e) => e.name).filter((name) => name !== previous?.name),
-    files: stored.filter((path) => !keep.has(path)),
+    files: stored.filter((path) => !keep.has(path) && !folders.some((f) => path.startsWith(f))),
   };
 }

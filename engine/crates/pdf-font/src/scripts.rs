@@ -65,14 +65,64 @@ pub fn script(c: char) -> Option<&'static str> {
         .map(|&(name, _)| name)
 }
 
+/// Chinese, Japanese and Korean: the ranges `scripts/cut-cjk.py` cuts from
+/// Noto Sans CJK, into the files [`cjk_slice`] names.
+const CJK: &[(u32, u32)] = &[
+    (0x1100, 0x11FF),
+    (0x2E80, 0x2FFF),
+    (0x3000, 0x33FF),
+    (0x3400, 0x4DBF),
+    (0x4E00, 0x9FFF),
+    (0xA960, 0xA97F),
+    (0xAC00, 0xD7FF),
+    (0xF900, 0xFAFF),
+    (0xFE30, 0xFE4F),
+    (0xFF00, 0xFFEF),
+    (0x1F200, 0x1F2FF),
+    (0x20000, 0x3FFFF),
+];
+
+/// Codepoints per CJK font file: a stamp downloads only the slices its
+/// characters fall in (about 45 KB each for Chinese).
+const CJK_SLICE: u32 = 128;
+
+/// Characters that combine with each other → the slice they share, so
+/// decomposed text shapes in one font: the Hangul jamo (Extended-A and -B
+/// and the tone marks included), and punctuation with the kana and their
+/// voiced sound marks. The first range that holds a character wins.
+const CJK_JOINED: &[(u32, u32, u32)] = &[
+    (0x1100, 0x11FF, 0x22),
+    (0xA960, 0xA97F, 0x22),
+    (0xD7B0, 0xD7FF, 0x22),
+    (0x302E, 0x302F, 0x22),
+    (0x3000, 0x30FF, 0x60),
+];
+
+/// The CJK font file `c` is in, as `scripts/cut-cjk.py` names it.
+pub fn cjk_slice(c: char) -> u32 {
+    let c = u32::from(c);
+    CJK_JOINED
+        .iter()
+        .find(|&&(start, end, _)| (start..=end).contains(&c))
+        .map_or(c / CJK_SLICE, |&(_, _, joined)| joined)
+}
+
+/// Whether `c` is drawn from the Noto Sans CJK slices.
+pub fn cjk(c: char) -> bool {
+    let c = u32::from(c);
+    CJK.iter().any(|&(start, end)| (start..=end).contains(&c))
+}
+
 /// Whether `text` needs the shape engine: it has a character of a script
-/// in [`SCRIPTS`].
+/// in [`SCRIPTS`], or Chinese, Japanese or Korean.
 pub fn needs_shaping(text: &str) -> bool {
-    text.chars().any(|c| script(c).is_some())
+    text.chars().any(|c| script(c).is_some() || cjk(c))
 }
 
 /// The font files for shaping `text`, by file name without `.woff`: the
-/// scripts' fonts in order of first use, then Liberation Sans when any other
+/// scripts' fonts and CJK slices (`cjk-<style>-<slice>`, the slice in hex;
+/// a slice the font has nothing in isn't built) in order of first use, then
+/// Liberation Sans when any other
 /// character (not a space) is present. The shape engine takes
 /// each character from the first file that has it, keeping digits and
 /// punctuation in the font of the text beside them.
@@ -81,9 +131,13 @@ pub fn fonts_for(text: &str, bold: bool) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     let mut latin = false;
     for c in text.chars() {
-        match script(c) {
-            Some(name) => {
-                let file = format!("{name}-{style}");
+        let file = if cjk(c) {
+            Some(format!("cjk-{style}-{:x}", cjk_slice(c)))
+        } else {
+            script(c).map(|name| format!("{name}-{style}"))
+        };
+        match file {
+            Some(file) => {
                 if !names.contains(&file) {
                     names.push(file);
                 }
@@ -127,6 +181,31 @@ mod tests {
             ["bengali-bold", "liberation-sans-bold-ext"]
         );
         assert_eq!(fonts_for("गोपनीय मसौदा", true), ["devanagari-bold"]);
+        // CJK: a slice per 128 codepoints, in order of first use; the kana
+        // are one slice, as are the Hangul jamo.
+        assert_eq!(
+            fonts_for("第 3 页 ドラフト 초안", false),
+            [
+                "cjk-regular-f6",
+                "cjk-regular-130",
+                "cjk-regular-60",
+                "cjk-regular-19a",
+                "cjk-regular-18a",
+                "liberation-sans-regular-ext",
+            ]
+        );
+        assert!(needs_shaping("草稿") && needs_shaping("ドラフト") && !needs_shaping("Draft"));
+        // Decomposed Hangul and kana with a voiced sound mark: one slice.
+        assert_eq!(
+            fonts_for("\u{110e}\u{1169}\u{11ab}", false),
+            ["cjk-regular-22"]
+        );
+        assert_eq!(fonts_for("\u{3053}\u{3099}", false), ["cjk-regular-60"]);
+        // Archaic jamo and the tone marks join the modern jamo.
+        assert_eq!(
+            fonts_for("\u{a960}\u{1161}\u{d7b0}\u{302e}", false),
+            ["cjk-regular-22"]
+        );
         // A shared Indic mark belongs to no script: it follows its letter.
         assert_eq!(script('\u{951}'), None);
         assert_eq!(

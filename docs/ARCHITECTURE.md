@@ -37,7 +37,7 @@ doc-tools/
 │  │                         pdf-font: TrueType reading, subsetting and embedding (Word to PDF, text stamps);
 │  │                         pdf-docx: reads a PDF's text, lists, tables, pictures and links into a Word document;
 │  │                         png-reduce: PNG with a palette of at most 256 colours (Compress Images);
-│  │                         text-shape: bidi, font choice and OpenType shaping for text stamps
+│  │                         text-shape: bidi, font choice and OpenType shaping for text stamps (CJK fonts in slices, ADR 0022)
 │  └─ wasm/<engine>/         pdf, render, docx, pdf-docx, image, shape: one wasm module each, built separately
 ├─ web/                      Vite + React app
 │  └─ src/
@@ -57,10 +57,10 @@ doc-tools/
 │     │                      index.ts (ActionBar, Button, FileList, Icon, ToolLayout, …)
 │     ├─ hooks/              shared hooks: useJob, useSingleFile, useFileChecks, useHandoff, useWindowDrop
 │     └─ sw/                 service worker (sw.ts) and its cache rules (plan.ts): offline use
-│  ├─ vite/                  build plugins: offline.ts writes sw.js with the release's file list
+│  ├─ vite/                  build plugins: offline.ts writes sw.js with the release's file list; cjk-fonts.ts bundles the CJK slices
 │  └─ public/                manifest.webmanifest, icons/, files served as they are
 ├─ tests/fixtures/           sample files shared by Rust and web tests
-├─ scripts/                  build-engine.sh, check-size.mjs, cut-fonts.py
+├─ scripts/                  build-engine.sh, check-size.mjs, cut-fonts.py, cut-cjk.py (CJK slices into web/fonts-cjk, not committed)
 └─ .github/workflows/        ci.yml (checks, then Pages deploy on main)
 ```
 
@@ -150,4 +150,4 @@ Plain CSS with design tokens as custom properties (`app/styles/tokens.css`), plu
 
 ## Offline
 
-A service worker (`web/src/sw/sw.ts`, ADR 0011) answers the page's requests from its caches: one for hashed files, shared by all releases, and a small one per release for the page, manifest and icons. Install stores the shell: the page, every script and stylesheet, the interface font, the manifest and icons. Engines, document fonts and pictures are stored when first fetched, so each tool works offline once used; engines load through `platform/load-once.ts`, which reports a failed download and retries it. A new release installs in the background and waits; `UpdateNotice` offers to reload into it, and the previous release's files stay until the next update for tabs still running it. The build plugin `web/vite/offline.ts` writes the release's file list and the page's digest into `sw.js`, so any changed file gives a new service worker.
+A service worker (`web/src/sw/sw.ts`, ADR 0011) answers the page's requests from its caches: one for hashed files, shared by all releases, and a small one per release for the page, manifest and icons. Install stores the shell: the page, every script and stylesheet, the interface font, the manifest and icons. Engines, document fonts and pictures are stored when first fetched, so each tool works offline once used; engines load through `platform/load-once.ts`, which reports a failed download and retries it. A new release installs in the background and waits; `UpdateNotice` offers to reload into it, and the previous release's files stay until the next update for tabs still running it. The build plugin `web/vite/offline.ts` writes the release's file list and the page's digest into `sw.js`, so any changed file gives a new service worker. The CJK font slices are named by their folder alone (ADR 0022).
