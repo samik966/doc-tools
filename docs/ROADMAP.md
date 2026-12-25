@@ -41,7 +41,7 @@
 
 ## Known limitations
 
-- Merge and split don't carry bookmarks or form fields across documents yet. Single-document operations keep them; links to pages left out become null.
+- Merge and split carry bookmarks and form fields (ADR 0023), not page labels, tags, layers or attachments. Links to pages left out of a part become null.
 - Text stamps (page numbers, watermark) cover Latin, Greek, Cyrillic and Vietnamese (ADR 0020) and the scripts that need shaping: Indic, Sinhala, Thai, Lao, Khmer, Myanmar, Arabic and Hebrew (ADR 0021), and Chinese, Japanese and Korean (ADR 0022), horizontal only. Urdu is drawn in Naskh, not Nastaliq.
 - Legacy `.doc` (pre-2007 binary) isn't supported.
 - PDF to Word rebuilds an editable document rather than copying the look: fonts keep their names but aren't embedded, and lines rewrap in Word. Tables inside a table cell become that cell's text, a table continuing on the next page joins the one before only when nothing stands between them, and borderless tables are found only when every cell holds one line. Pictures drawn turned or behind text, some image formats, and vector drawings other than tables are left out, and headers that change from page to page stay in the body (ADR 0010 lists the cases).

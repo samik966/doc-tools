@@ -6,6 +6,9 @@ use crate::{Error, Files, Output, PageSpec};
 /// Build one PDF per group of 0-based page indices, in the order given.
 /// A page may appear in several groups, or twice in one.
 ///
+/// Each part keeps the bookmarks that lead to its pages, with the headings
+/// above them, and the form fields with a widget on them.
+///
 /// Errors: [`Error::NoInput`] without a file, the file's open error,
 /// [`Error::NoPages`] for no groups or an empty group, and
 /// [`Error::PageOutOfRange`] for an index past the last page.
@@ -28,7 +31,10 @@ pub fn split(file: &Files, groups: &[Vec<usize>]) -> Result<Vec<Vec<u8>>, Error>
             // Grown as needed: a part can be any share of the file. Every part
             // is held until all are done, so each drops its spare capacity.
             let mut out = Output::new();
-            out.import_pages(&src, &specs);
+            let mut importer = out.importer(&src);
+            importer.bookmarks_and_forms();
+            importer.pages(&specs);
+            importer.finish();
             let mut part = out.finish();
             part.shrink_to_fit();
             part
@@ -39,7 +45,9 @@ pub fn split(file: &Files, groups: &[Vec<usize>]) -> Result<Vec<Vec<u8>>, Error>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_util::{fixture, page_count, qpdf_check};
+    use crate::test_util::{
+        fields, fixture, link_targets, navigable, outline, page_count, qpdf_check,
+    };
 
     fn file(name: &str) -> Files {
         Files::from_vecs(vec![fixture(name)])
@@ -72,6 +80,47 @@ mod tests {
             split(&Files::from_vecs(vec![]), &[vec![0]]),
             Err(Error::NoInput)
         );
+    }
+
+    #[test]
+    fn keeps_the_bookmarks_and_fields_of_each_part() {
+        let parts = split(
+            &Files::from_vecs(vec![navigable()]),
+            &[vec![0], vec![1, 2], vec![2]],
+        )
+        .unwrap();
+        for part in &parts {
+            qpdf_check(part);
+        }
+        let titles = |pdf: &[u8]| -> Vec<(usize, String, Option<usize>)> { outline(pdf) };
+        let row = |d: usize, t: &str, p: Option<usize>| (d, t.to_string(), p);
+        // Page 1: "Two" leads elsewhere and has nothing below it here.
+        assert_eq!(
+            titles(&parts[0]),
+            [row(0, "One", Some(0)), row(0, "Web", None)]
+        );
+        assert_eq!(fields(&parts[0]), [("name".to_string(), 0)]);
+        // The link's named page isn't in the part.
+        assert_eq!(link_targets(&parts[0], 0), [None]);
+        assert_eq!(
+            titles(&parts[1]),
+            [
+                row(0, "Two", Some(0)),
+                row(1, "Two.One", Some(1)),
+                row(0, "Web", None)
+            ]
+        );
+        assert_eq!(fields(&parts[1]), [("choice".to_string(), 2)]);
+        // Page 3 alone: "Two" stays as the heading, without its page.
+        assert_eq!(
+            titles(&parts[2]),
+            [
+                row(0, "Two", None),
+                row(1, "Two.One", Some(0)),
+                row(0, "Web", None)
+            ]
+        );
+        assert_eq!(fields(&parts[2]), [("choice".to_string(), 1)]);
     }
 
     #[test]

@@ -97,3 +97,114 @@ pub fn build_with_trailer(objects: &[&str], extra: &str) -> Vec<u8> {
 pub fn stream(data: &str) -> String {
     format!("<< /Length {} >>\nstream\n{data}\nendstream", data.len())
 }
+
+/// Three pages with bookmarks and a form:
+/// - Bookmarks "One" (page 1), "Two" (page 2, by a named go-to action) with
+///   "Two.One" below it (page 3, named), and "Web" (a web link).
+/// - Fields "name" (one widget, page 1) and "choice" (a radio group with a
+///   widget on pages 2 and 3). Page 1 also links to the name "two".
+pub fn navigable() -> Vec<u8> {
+    build(&[
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 6 0 R /Names << /Dests 11 0 R >> /AcroForm << /Fields [12 0 R 13 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 16 0 R >> >> /NeedAppearances true >> >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 200 200] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [12 0 R 17 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [14 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [15 0 R] >>",
+        "<< /Type /Outlines /First 7 0 R /Last 10 0 R /Count 4 >>",
+        "<< /Title (One) /Parent 6 0 R /Next 8 0 R /Dest [3 0 R /Fit] >>",
+        "<< /Title (Two) /Parent 6 0 R /Prev 7 0 R /Next 10 0 R /First 9 0 R /Last 9 0 R /Count 1 /A << /S /GoTo /D (two) >> >>",
+        "<< /Title (Two.One) /Parent 8 0 R /Dest (three) >>",
+        "<< /Title (Web) /Parent 6 0 R /Prev 8 0 R /A << /S /URI /URI (https://example.com/) >> >>",
+        "<< /Names [(three) [5 0 R /Fit] (two) << /D [4 0 R /XYZ 0 200 0] >>] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [10 10 100 30] /P 3 0 R >>",
+        "<< /FT /Btn /Ff 49152 /T (choice) /Kids [14 0 R 15 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /Parent 13 0 R /Rect [10 10 30 30] /P 4 0 R /AS /Off >>",
+        "<< /Type /Annot /Subtype /Widget /Parent 13 0 R /Rect [10 10 30 30] /P 5 0 R /AS /Off >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        "<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /Dest (two) >>",
+    ])
+}
+
+/// The page a destination array leads to, as an output page index.
+fn dest_page(pdf: &hayro_syntax::Pdf, dest: &hayro_syntax::object::Array<'_>) -> Option<usize> {
+    use hayro_syntax::object::{MaybeRef, ObjectIdentifier};
+    let MaybeRef::Ref(r) = dest.raw_iter().next()? else {
+        return None;
+    };
+    let id = ObjectIdentifier::from(r);
+    pdf.pages()
+        .iter()
+        .position(|p| p.raw().obj_id() == Some(id))
+}
+
+/// Bookmarks as (depth, title, page index), in order.
+pub fn outline(bytes: &[u8]) -> Vec<(usize, String, Option<usize>)> {
+    use hayro_syntax::object::{Array, Dict, String as SrcString};
+    fn items(
+        pdf: &hayro_syntax::Pdf,
+        item: Option<Dict<'_>>,
+        depth: usize,
+        out: &mut Vec<(usize, String, Option<usize>)>,
+    ) {
+        let mut item = item;
+        while let Some(dict) = item {
+            let title = dict.get::<SrcString<'_>>(b"Title").unwrap();
+            let page = dict
+                .get::<Array<'_>>(b"Dest")
+                .and_then(|d| dest_page(pdf, &d));
+            out.push((
+                depth,
+                String::from_utf8_lossy(title.as_bytes()).into_owned(),
+                page,
+            ));
+            items(pdf, dict.get::<Dict<'_>>(b"First"), depth + 1, out);
+            item = dict.get::<Dict<'_>>(b"Next");
+        }
+    }
+    let pdf = hayro_syntax::Pdf::new(bytes.to_vec()).unwrap();
+    let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).unwrap();
+    let mut out = Vec::new();
+    if let Some(outlines) = catalog.get::<Dict<'_>>(b"Outlines") {
+        items(&pdf, outlines.get::<Dict<'_>>(b"First"), 0, &mut out);
+    }
+    out
+}
+
+/// Top-level form fields as (name, number of kids).
+pub fn fields(bytes: &[u8]) -> Vec<(String, usize)> {
+    use hayro_syntax::object::{Array, Dict, String as SrcString};
+    let pdf = hayro_syntax::Pdf::new(bytes.to_vec()).unwrap();
+    let catalog = pdf.xref().get::<Dict<'_>>(pdf.xref().root_id()).unwrap();
+    let Some(form) = catalog.get::<Dict<'_>>(b"AcroForm") else {
+        return Vec::new();
+    };
+    form.get::<Array<'_>>(b"Fields")
+        .unwrap()
+        .iter::<Dict<'_>>()
+        .map(|field| {
+            let name = field.get::<SrcString<'_>>(b"T").unwrap();
+            let kids = field
+                .get::<Array<'_>>(b"Kids")
+                .map_or(0, |k| k.iter::<Dict<'_>>().count());
+            (String::from_utf8_lossy(name.as_bytes()).into_owned(), kids)
+        })
+        .collect()
+}
+
+/// The page each link on page `index` leads to.
+pub fn link_targets(bytes: &[u8], index: usize) -> Vec<Option<usize>> {
+    use hayro_syntax::object::{Array, Dict, Name};
+    let pdf = hayro_syntax::Pdf::new(bytes.to_vec()).unwrap();
+    let page = pdf.pages().get(index).unwrap();
+    let Some(annots) = page.raw().get::<Array<'_>>(b"Annots") else {
+        return Vec::new();
+    };
+    annots
+        .iter::<Dict<'_>>()
+        .filter(|a| a.get::<Name<'_>>(b"Subtype").as_deref() == Some(b"Link"))
+        .map(|a| {
+            a.get::<Array<'_>>(b"Dest")
+                .and_then(|d| dest_page(&pdf, &d))
+        })
+        .collect()
+}

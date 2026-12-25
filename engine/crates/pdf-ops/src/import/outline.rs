@@ -1,0 +1,302 @@
+//! Bookmarks (the document outline, ISO 32000-1 §12.3.3) and named
+//! destinations (§12.3.2.3), carried by operations that combine or divide
+//! documents.
+
+use super::{alloc, seal, write_direct, Ctx, Importer, Output, Rewrites};
+use hayro_syntax::object::{
+    Array, Dict, MaybeRef, Name as SrcName, Number, Object, ObjectIdentifier, String as SrcString,
+};
+use hayro_syntax::Pdf as Source;
+use pdf_writer::{Name, Ref, Str};
+use std::collections::HashSet;
+
+/// Deepest nesting read, of bookmarks and of the name tree.
+const MAX_DEPTH: usize = 32;
+
+/// A bookmark to write. Its destination or action is already in the output.
+pub(crate) struct Item {
+    title: Vec<u8>,
+    /// `/Dest` or `/A`, and the object written for it.
+    target: Option<(&'static [u8], Ref)>,
+    color: Option<[f32; 3]>,
+    flags: Option<i32>,
+    open: bool,
+    kids: Vec<Item>,
+}
+
+/// The document's named destinations: the catalog's `/Dests` dictionary
+/// (PDF 1.1) and the `/Dests` name tree in `/Names`.
+/// In the order read; where a name is defined twice, the first wins.
+pub(super) fn named_dests(src: &Source) -> Vec<(Vec<u8>, Array<'_>)> {
+    let mut out = Vec::new();
+    let Some(catalog) = src.xref().get::<Dict<'_>>(src.xref().root_id()) else {
+        return out;
+    };
+    if let Some(dests) = catalog.get::<Dict<'_>>(b"Dests") {
+        for (key, _) in dests.entries() {
+            if let Some(dest) = in_dict(&dests, key.as_ref()) {
+                out.push((key.as_ref().to_vec(), dest));
+            }
+        }
+    }
+    if let Some(tree) = catalog
+        .get::<Dict<'_>>(b"Names")
+        .and_then(|names| names.get::<Dict<'_>>(b"Dests"))
+    {
+        name_tree(&tree, &mut out, 0);
+    }
+    out
+}
+
+/// An explicit destination stored under `key`, as an array or as a
+/// dictionary's `/D`.
+fn in_dict<'a>(dict: &Dict<'a>, key: &[u8]) -> Option<Array<'a>> {
+    dict.get::<Array<'a>>(key)
+        .or_else(|| dict.get::<Dict<'a>>(key)?.get::<Array<'a>>(b"D"))
+}
+
+fn name_tree<'a>(node: &Dict<'a>, out: &mut Vec<(Vec<u8>, Array<'a>)>, depth: usize) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    if let Some(names) = node.get::<Array<'a>>(b"Names") {
+        let mut pairs = names.iter::<Object<'a>>();
+        while let (Some(key), Some(value)) = (pairs.next(), pairs.next()) {
+            let dest = match value {
+                Object::Array(dest) => Some(dest),
+                Object::Dict(dict) => dict.get::<Array<'a>>(b"D"),
+                _ => None,
+            };
+            if let (Object::String(key), Some(dest)) = (key, dest) {
+                out.push((key.as_bytes().to_vec(), dest));
+            }
+        }
+    }
+    if let Some(kids) = node.get::<Array<'a>>(b"Kids") {
+        for kid in kids.iter::<Dict<'a>>() {
+            name_tree(&kid, out, depth + 1);
+        }
+    }
+}
+
+/// The explicit destination a name stands for, when `value` is a name or
+/// string the document defines.
+pub(super) fn resolve<'a>(
+    value: &MaybeRef<Object<'_>>,
+    rewrites: &Rewrites<'a>,
+) -> Option<Array<'a>> {
+    let key = match value {
+        MaybeRef::NotRef(Object::String(s)) => s.as_bytes().to_vec(),
+        MaybeRef::NotRef(Object::Name(n)) => n.as_ref().to_vec(),
+        _ => return None,
+    };
+    // A search, not a map or a sorted list: either costs the engine more
+    // code than a document's names cost time.
+    rewrites
+        .dests
+        .iter()
+        .find(|(name, _)| *name == key)
+        .map(|(_, dest)| dest.clone())
+}
+
+/// What a bookmark leads to.
+enum Target<'d> {
+    /// An explicit destination in this document.
+    Page(Array<'d>),
+    /// Any other action (a web link, a named action, another file).
+    Action(MaybeRef<Object<'d>>),
+    None,
+}
+
+impl Importer<'_> {
+    /// Gather the bookmarks that lead to the pages written, with the
+    /// headings above them, after those already gathered.
+    pub(super) fn gather_outline(&mut self) {
+        let src = self.src;
+        let first = src
+            .xref()
+            .get::<Dict<'_>>(src.xref().root_id())
+            .and_then(|catalog| catalog.get::<Dict<'_>>(b"Outlines"))
+            .and_then(|outlines| outlines.get_ref(b"First"));
+        if let Some(first) = first {
+            let items = self.read_items(first.into(), 0, &mut HashSet::new());
+            self.out.outline.extend(items);
+        }
+    }
+
+    fn read_items(
+        &mut self,
+        first: ObjectIdentifier,
+        depth: usize,
+        seen: &mut HashSet<ObjectIdentifier>,
+    ) -> Vec<Item> {
+        let src = self.src;
+        let mut items = Vec::new();
+        let mut next = Some(first);
+        while let Some(id) = next {
+            // A loop in the chain, or nesting no viewer shows, ends it.
+            if depth > MAX_DEPTH || !seen.insert(id) {
+                break;
+            }
+            let Some(dict) = src.xref().get::<Dict<'_>>(id) else {
+                break;
+            };
+            next = dict.get_ref(b"Next").map(Into::into);
+            let first_kid = dict.get_ref(b"First");
+            let kids = match first_kid {
+                Some(kid) => self.read_items(kid.into(), depth + 1, seen),
+                None => Vec::new(),
+            };
+            if let Some(item) = self.item(&dict, kids, first_kid.is_some()) {
+                items.push(item);
+            }
+        }
+        items
+    }
+
+    /// A bookmark is kept when it leads to a page written, or to no page
+    /// (a web link), or when one below it is kept: then without its own
+    /// destination if that page was left out.
+    fn item(&mut self, dict: &Dict<'_>, kids: Vec<Item>, had_kids: bool) -> Option<Item> {
+        let target = match dict.get::<Dict<'_>>(b"A") {
+            _ if dict.contains_key(b"Dest") => self
+                .explicit(dict, b"Dest")
+                .map_or(Target::None, Target::Page),
+            Some(action) if action.get::<SrcName<'_>>(b"S").as_deref() == Some(b"GoTo") => self
+                .explicit(&action, b"D")
+                .map_or(Target::None, Target::Page),
+            Some(_) => dict
+                .get_raw::<Object<'_>>(b"A")
+                .map_or(Target::None, Target::Action),
+            None => Target::None,
+        };
+        let target = match target {
+            Target::Page(dest) => {
+                let page = dest.raw_iter().next().and_then(|first| match first {
+                    MaybeRef::Ref(r) => Some(ObjectIdentifier::from(r)),
+                    MaybeRef::NotRef(_) => None,
+                });
+                match page {
+                    Some(page) if self.written.contains(&page) => {
+                        Some((b"Dest".as_slice(), self.own_array(dest)))
+                    }
+                    _ if kids.is_empty() => return None,
+                    _ => None,
+                }
+            }
+            _ if had_kids && kids.is_empty() => return None,
+            Target::Action(action) => Some((b"A".as_slice(), self.own(action))),
+            Target::None => None,
+        };
+        let color = dict.get::<Array<'_>>(b"C").and_then(|c| {
+            let mut parts = c.iter::<Number>().map(|n| n.as_f64() as f32);
+            Some([parts.next()?, parts.next()?, parts.next()?])
+        });
+        Some(Item {
+            title: dict
+                .get::<SrcString<'_>>(b"Title")
+                .map(|t| t.as_bytes().to_vec())
+                .unwrap_or_default(),
+            target,
+            color,
+            flags: dict.get::<i32>(b"F"),
+            open: dict.get::<i32>(b"Count").is_some_and(|c| c > 0),
+            kids,
+        })
+    }
+
+    /// The explicit destination under `key`, given there or by name.
+    fn explicit<'d>(&self, dict: &Dict<'d>, key: &[u8]) -> Option<Array<'d>>
+    where
+        Self: 'd,
+    {
+        dict.get::<Array<'d>>(key)
+            .or_else(|| resolve(&dict.get_raw::<Object<'d>>(key)?, &self.rewrites))
+    }
+
+    /// An array written as an object of its own.
+    fn own_array(&mut self, array: Array<'_>) -> Ref {
+        self.own(MaybeRef::NotRef(Object::Array(array)))
+    }
+
+    /// A value as an object of its own: a reference is copied as usual.
+    fn own(&mut self, value: MaybeRef<Object<'_>>) -> Ref {
+        let Output {
+            pdf, next, crypt, ..
+        } = &mut *self.out;
+        let mut ctx = Ctx {
+            map: &mut self.map,
+            queue: &mut self.queue,
+            source_pages: &self.source_pages,
+            next,
+            crypt: crypt.as_mut(),
+            rewrites: &self.rewrites,
+        };
+        match value {
+            MaybeRef::Ref(r) => ctx.target(r.into()),
+            MaybeRef::NotRef(object) => {
+                let id = alloc(ctx.next);
+                write_direct(pdf.indirect(id), &object, &mut ctx);
+                id
+            }
+        }
+    }
+}
+
+/// Write the gathered bookmarks; their outline root, if any.
+pub(super) fn write(out: &mut Output) -> Option<Ref> {
+    let items = std::mem::take(&mut out.outline);
+    if items.is_empty() {
+        return None;
+    }
+    let root = out.alloc();
+    let (first, last) = write_items(out, &items, root)?;
+    let mut outline = out.pdf.indirect(root).dict();
+    outline.pair(Name(b"Type"), Name(b"Outlines"));
+    outline.pair(Name(b"First"), first);
+    outline.pair(Name(b"Last"), last);
+    outline.pair(Name(b"Count"), visible(&items));
+    Some(root)
+}
+
+/// Items shown with every open item opened (`/Count`, §12.3.3).
+fn visible(items: &[Item]) -> i32 {
+    items
+        .iter()
+        .map(|item| 1 + if item.open { visible(&item.kids) } else { 0 })
+        .sum()
+}
+
+/// Write `items` under `parent`; the first and last item.
+fn write_items(out: &mut Output, items: &[Item], parent: Ref) -> Option<(Ref, Ref)> {
+    let ids: Vec<Ref> = items.iter().map(|_| out.alloc()).collect();
+    for (i, (item, &id)) in items.iter().zip(&ids).enumerate() {
+        let kids = write_items(out, &item.kids, id);
+        let title = seal(out.crypt.as_mut(), &item.title).into_owned();
+        let mut dict = out.pdf.indirect(id).dict();
+        dict.pair(Name(b"Title"), Str(&title));
+        dict.pair(Name(b"Parent"), parent);
+        if let Some(&prev) = i.checked_sub(1).and_then(|p| ids.get(p)) {
+            dict.pair(Name(b"Prev"), prev);
+        }
+        if let Some(&next) = ids.get(i + 1) {
+            dict.pair(Name(b"Next"), next);
+        }
+        if let Some((first, last)) = kids {
+            dict.pair(Name(b"First"), first);
+            dict.pair(Name(b"Last"), last);
+            let count = visible(&item.kids);
+            dict.pair(Name(b"Count"), if item.open { count } else { -count });
+        }
+        if let Some((key, target)) = item.target {
+            dict.pair(Name(key), target);
+        }
+        if let Some([r, g, b]) = item.color {
+            dict.insert(Name(b"C")).array().items([r, g, b]);
+        }
+        if let Some(flags) = item.flags {
+            dict.pair(Name(b"F"), flags);
+        }
+    }
+    Some((*ids.first()?, *ids.last()?))
+}
