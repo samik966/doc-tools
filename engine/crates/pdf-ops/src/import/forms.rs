@@ -3,10 +3,10 @@
 
 use super::{alloc, seal, write_direct, write_value, Ctx, Importer, Output};
 use hayro_syntax::object::{
-    Array, Dict, MaybeRef, Name as SrcName, ObjectIdentifier, String as SrcString,
+    Array, Dict, MaybeRef, Name as SrcName, Object, ObjectIdentifier, String as SrcString,
 };
 use hayro_syntax::Pdf as Source;
-use pdf_writer::{Name, Ref, Str};
+use pdf_writer::{Name, Obj, Ref, Str};
 use std::collections::HashSet;
 
 /// Deepest field nesting read.
@@ -155,6 +155,63 @@ fn numbered(name: &[u8], n: u32) -> Vec<u8> {
     } else {
         out.extend(suffix.bytes());
     }
+    out
+}
+
+/// Whether `key` of an action lists the fields it acts on (§12.7.5.3,
+/// §12.6.4.10): `/Fields` of a reset or submit, `/T` of a hide.
+pub(super) fn acts_on_fields(action: &Dict<'_>, key: &[u8]) -> bool {
+    matches!(
+        (action.get::<SrcName<'_>>(b"S").as_deref(), key),
+        (Some(b"ResetForm" | b"SubmitForm"), b"Fields") | (Some(b"Hide"), b"T")
+    )
+}
+
+/// An action's fields: one or an array, each a reference or a fully
+/// qualified name. A field left out becomes an empty name, which no field
+/// has, so that an include list doesn't empty into "all fields"; a name
+/// whose top-level part was renamed follows it.
+pub(super) fn write_targets(obj: Obj<'_>, value: MaybeRef<Object<'_>>, ctx: &mut Ctx<'_>) {
+    fn one(obj: Obj<'_>, value: MaybeRef<Object<'_>>, ctx: &mut Ctx<'_>) {
+        match value {
+            MaybeRef::Ref(r) if ctx.rewrites.skip.contains(&r.into()) => obj.primitive(Str(b"")),
+            MaybeRef::NotRef(Object::String(name)) => {
+                let name = text(name.as_bytes());
+                let (top, rest) = name
+                    .split_once('.')
+                    .map_or((name.as_str(), None), |(t, r)| (t, Some(r)));
+                let renamed = ctx.rewrites.names.iter().find(|(old, _)| old == top);
+                let name = match (renamed, rest) {
+                    (Some((_, new)), Some(rest)) => [new.as_str(), ".", rest].concat(),
+                    (Some((_, new)), None) => new.clone(),
+                    (None, _) => name,
+                };
+                let name = encode(&name);
+                let name = seal(ctx.crypt.as_deref_mut(), &name);
+                obj.primitive(Str(&name));
+            }
+            value => write_value(obj, value, ctx),
+        }
+    }
+    match value {
+        MaybeRef::NotRef(Object::Array(fields)) => {
+            let mut out = obj.array();
+            for field in fields.raw_iter() {
+                one(out.push(), field, ctx);
+            }
+        }
+        value => one(obj, value, ctx),
+    }
+}
+
+/// A text string: Latin-1, which PDFDocEncoding matches for these
+/// characters, or else UTF-16BE.
+fn encode(text: &str) -> Vec<u8> {
+    if text.chars().all(|c| u32::from(c) < 0x100) {
+        return text.chars().map(|c| u32::from(c) as u8).collect();
+    }
+    let mut out = vec![0xFE, 0xFF];
+    out.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
     out
 }
 
@@ -397,6 +454,11 @@ impl Importer<'_> {
                 self.rewrites.fields.push((root, edit));
             }
         }
+        self.rewrites.names = chosen
+            .iter()
+            .filter(|(old, _, new)| old != new)
+            .map(|(old, _, new)| (old.clone(), new.clone()))
+            .collect();
         gathered
             .names
             .extend(chosen.into_iter().map(|(_, _, unique)| unique));
@@ -499,7 +561,8 @@ mod tests {
     /// `/DA`, a radio group "pick" has a widget on each of pages 1–3, with
     /// export values in `/Opt`, and "num" one on pages 1 and 2, with
     /// states named by position. Page 4 has no field, but a free text note
-    /// in the form's font and an action that resets "date".
+    /// in the form's font and an action that resets "date", by reference
+    /// and by name.
     fn variants_with(entries: &str) -> Vec<u8> {
         let catalog = format!(
             "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R 8 0 R 10 0 R 15 0 R] {entries}/Q 1 /DR << /Font << /Helv 9 0 R >> >> >> >>"
@@ -519,7 +582,7 @@ mod tests {
             "<< /Type /Annot /Subtype /Widget /Parent 10 0 R /Rect [0 60 20 80] >>",
             "<< /Type /Annot /Subtype /Widget /Parent 10 0 R /Rect [0 60 20 80] >>",
             "<< /Type /Annot /Subtype /Widget /Parent 10 0 R /Rect [0 60 20 80] >>",
-            "<< /Type /Page /Parent 2 0 R /Annots [<< /Type /Annot /Subtype /FreeText /Rect [0 0 50 20] /Contents (note) /DA (/Helv 8 Tf 0 g) >>] /AA << /O << /S /ResetForm /Fields [6 0 R] >> >> >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [<< /Type /Annot /Subtype /FreeText /Rect [0 0 50 20] /Contents (note) /DA (/Helv 8 Tf 0 g) >>] /AA << /O << /S /ResetForm /Fields [6 0 R (date.x)] >> >> >>",
             "<< /FT /Btn /Ff 49152 /T (num) /Kids [16 0 R 17 0 R] /Opt [(A) (B)] >>",
             "<< /Type /Annot /Subtype /Widget /Parent 15 0 R /Rect [0 90 20 110] /AP << /N << /0 18 0 R /Off 18 0 R >> >> >>",
             "<< /Type /Annot /Subtype /Widget /Parent 15 0 R /Rect [0 90 20 110] /AP << /N << /1 18 0 R /Off 18 0 R >> >> >>",
@@ -617,6 +680,8 @@ mod tests {
         // The second copy's note, written with the page, uses its own font.
         let text = String::from_utf8_lossy(&out);
         assert!(text.contains("(/Helv 8 Tf 0 g)") && text.contains("(/Helv_2 8 Tf 0 g)"));
+        // Its reset names the second copy's field.
+        assert!(text.contains("(date.x)]") && text.contains("(date_2.x)]"));
     }
 
     #[test]
@@ -638,9 +703,10 @@ mod tests {
     fn a_part_without_fields_takes_none_of_the_form() {
         let parts = split(&Files::from_vecs(vec![variants()]), &[vec![3], vec![0, 1]]).unwrap();
         let text = String::from_utf8_lossy(&parts[0]);
-        // Nor the field its page's action names.
+        // Nor the field its page's action names, which keeps a place that
+        // matches no field: an empty list would reset them all.
         assert!(!text.contains("AcroForm") && !text.contains("HelveticaUnique"));
-        assert!(!text.contains("(date)") && text.contains("/ResetForm"));
+        assert!(!text.contains("(date)") && text.contains("/Fields[()(date.x)]"));
         let (fields, fonts) = form(&parts[1]);
         assert_eq!(
             fields,

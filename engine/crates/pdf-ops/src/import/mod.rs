@@ -310,6 +310,8 @@ struct Rewrites<'a> {
     /// Source objects left out: references to them become null, and arrays
     /// drop them (form fields with no widget on a page written).
     skip: HashSet<ObjectIdentifier>,
+    /// Top-level field names of this source written under another, as text.
+    names: Vec<(String, String)>,
     /// Form fields written with changed entries, and their ids.
     edited: HashSet<ObjectIdentifier>,
     fields: Vec<(ObjectIdentifier, forms::Edit)>,
@@ -908,10 +910,6 @@ fn write_direct(obj: Obj<'_>, object: &Object<'_>, ctx: &mut Ctx<'_>) {
         Object::Array(array) => {
             let mut out = obj.array();
             for value in array.raw_iter() {
-                // Left-out form fields leave `/Kids`, `/Fields` and `/CO`.
-                if matches!(&value, MaybeRef::Ref(r) if ctx.rewrites.skip.contains(&(*r).into())) {
-                    continue;
-                }
                 write_value(out.push(), value, ctx);
             }
         }
@@ -937,6 +935,25 @@ fn write_entries(
         key == b"Dest" || (key == b"D" && dict.get::<SrcName<'_>>(b"S").as_deref() == Some(b"GoTo"))
     };
     for (key, value) in dict.entries().filter(|(key, _)| !leave(key.as_ref())) {
+        // Left-out fields leave a field's `/Kids`; a form action's field
+        // list keeps a place for them, and renamed fields' names.
+        match (key.as_ref(), &value) {
+            (b"Kids", MaybeRef::NotRef(Object::Array(kids))) => {
+                let mut out = out.insert(Name(b"Kids")).array();
+                for kid in kids.raw_iter() {
+                    if !matches!(&kid, MaybeRef::Ref(r) if ctx.rewrites.skip.contains(&(*r).into()))
+                    {
+                        write_value(out.push(), kid, ctx);
+                    }
+                }
+                continue;
+            }
+            (b"Fields", _) | (b"T", _) if forms::acts_on_fields(dict, key.as_ref()) => {
+                forms::write_targets(out.insert(Name(key.as_ref())), value, ctx);
+                continue;
+            }
+            _ => {}
+        }
         match value {
             MaybeRef::NotRef(Object::String(s)) if signature && key.as_ref() == b"Contents" => {
                 out.pair(Name(b"Contents"), Str(s.as_bytes()));
