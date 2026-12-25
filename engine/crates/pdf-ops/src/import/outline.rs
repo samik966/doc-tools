@@ -28,7 +28,10 @@ pub(crate) struct Item {
 /// dictionary (PDF 1.1) and strings in the `/Dests` name tree in `/Names`
 /// (§12.3.2.3). Read once per source; hyperref documents define tens of
 /// thousands.
-pub struct NamedDests<'a>(Vec<Entry<'a>>);
+pub struct NamedDests<'a> {
+    src: &'a Source,
+    entries: Vec<Entry<'a>>,
+}
 
 /// A destination, under its kind and name.
 type Entry<'a> = (Kind, Vec<u8>, Array<'a>);
@@ -44,7 +47,7 @@ impl<'a> NamedDests<'a> {
     pub fn new(src: &'a Source) -> Self {
         let mut out = Vec::new();
         let Some(catalog) = src.xref().get::<Dict<'_>>(src.xref().root_id()) else {
-            return Self(out);
+            return Self { src, entries: out };
         };
         if let Some(dests) = catalog.get::<Dict<'_>>(b"Dests") {
             for (key, _) in dests.entries() {
@@ -63,7 +66,10 @@ impl<'a> NamedDests<'a> {
         let mut indexed: Vec<(usize, Entry<'a>)> = out.into_iter().enumerate().collect();
         indexed.sort_unstable_by(|(i, a), (j, b)| (a.0, &a.1, i).cmp(&(b.0, &b.1, j)));
         indexed.dedup_by(|(_, later), (_, first)| (later.0, &later.1) == (first.0, &first.1));
-        Self(indexed.into_iter().map(|(_, entry)| entry).collect())
+        Self {
+            src,
+            entries: indexed.into_iter().map(|(_, entry)| entry).collect(),
+        }
     }
 
     /// The destination named so, or else under the other kind: some
@@ -71,10 +77,10 @@ impl<'a> NamedDests<'a> {
     fn get(&self, kind: Kind, name: &[u8]) -> Option<&Array<'a>> {
         let find = |kind: Kind| {
             let at = self
-                .0
+                .entries
                 .binary_search_by(|(k, n, _)| (*k, n.as_slice()).cmp(&(kind, name)))
                 .ok()?;
-            self.0.get(at).map(|(_, _, dest)| dest)
+            self.entries.get(at).map(|(_, _, dest)| dest)
         };
         let other = match kind {
             Kind::Name => Kind::String,
@@ -140,9 +146,14 @@ pub(super) fn resolve<'a>(
     rewrites: &Rewrites<'a>,
 ) -> Option<Array<'a>> {
     let dests = rewrites.dests?;
+    // The name may be an object of its own.
+    let value = match value {
+        MaybeRef::Ref(r) => dests.src.xref().get::<Object<'_>>((*r).into())?,
+        MaybeRef::NotRef(value) => value.clone(),
+    };
     match value {
-        MaybeRef::NotRef(Object::String(s)) => dests.get(Kind::String, s.as_bytes()),
-        MaybeRef::NotRef(Object::Name(n)) => dests.get(Kind::Name, n.as_ref()),
+        Object::String(s) => dests.get(Kind::String, s.as_bytes()),
+        Object::Name(n) => dests.get(Kind::Name, n.as_ref()),
         _ => None,
     }
     .cloned()
@@ -409,6 +420,24 @@ mod tests {
         let dests = NamedDests::new(&doc);
         assert!(
             dests.get(Kind::String, b"n4").is_some() && dests.get(Kind::String, b"n30").is_some()
+        );
+    }
+
+    #[test]
+    fn resolves_a_name_that_is_an_object_of_its_own() {
+        let pdf = build(&[
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R /Names << /Dests << /Names [(two) [4 0 R /Fit]] >> >> >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 10 10] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /Type /Outlines /First 6 0 R /Last 6 0 R /Count 1 >>",
+            "<< /Title (Two) /Parent 5 0 R /Dest 7 0 R >>",
+            "(two)",
+        ]);
+        let parts = crate::split(&crate::Files::from_vecs(vec![pdf]), &[vec![1]]).unwrap();
+        assert_eq!(
+            crate::test_util::outline(&parts[0]),
+            [(0, "Two".to_string(), Some(0))]
         );
     }
 

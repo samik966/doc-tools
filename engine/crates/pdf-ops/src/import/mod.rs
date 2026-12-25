@@ -310,8 +310,9 @@ struct Rewrites<'a> {
     /// Source objects left out: references to them become null, and arrays
     /// drop them (form fields with no widget on a page written).
     skip: HashSet<ObjectIdentifier>,
-    /// Top-level field names of this source, as text, written with a number.
-    names: Vec<(String, u32)>,
+    /// Top-level field names of this source, as text, written with a
+    /// number, or left out (none).
+    names: Vec<(String, Option<u32>)>,
     /// Form fields written with changed entries, and their ids.
     edited: HashSet<ObjectIdentifier>,
     fields: Vec<(ObjectIdentifier, forms::Edit)>,
