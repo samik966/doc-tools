@@ -21,7 +21,7 @@ Option 2, with `Importer::bookmarks_and_forms`, called by Merge for each file an
 - **Collections.** Named destinations are read once per file into a sorted vector and looked up by binary search: documents made with LaTeX's hyperref define tens of thousands. Edited fields are marked in a hash set of object ids, the type the importer already uses, as every copied object is checked against it. Field names and default resources are kept in plain vectors searched in order, as they are only checked against each other: new hash map and B-tree types each cost the engine several KB of code.
 
 ## Consequences
-- The PDF engine grows by about 17.9 KB gzip (198.7 to 216.6 KB, by `build-engine.sh`), most of it the form code; its budget rises from 201,000 to 220,000 bytes (the size check compresses less tightly than `gzip -9`).
+- The PDF engine grows by about 18.7 KB gzip (198.7 to 217.4 KB, by `build-engine.sh`), most of it the form code; its budget rises from 201,000 to 220,000 bytes (the size check compresses less tightly than `gzip -9`).
 - External links to a named place in the output (`file.pdf#name`) no longer resolve, as the output has no name tree.
 - Form scripts (JavaScript in calculate, format and validate actions, `getField`) refer to fields by name, and aren't rewritten: in a merged file's later copy, a renamed field's script still names the earlier copy's fields.
 - Widgets that are missing from their page's `/Annots` drop their field. Page labels, structure tags, layers, attachments and threads still aren't carried across documents.
