@@ -35,34 +35,29 @@ const isWoff = (data: Uint8Array) =>
 const FONT_TIMEOUT_MS = 30_000;
 
 /** Downloads in this worker's lifetime; the HTTP cache keeps them across visits. */
-const fonts = new Map<string, Promise<Uint8Array | undefined>>();
+const fonts = new Map<string, Promise<Uint8Array>>();
 
 /** Whether a font was downloaded, or is downloading, in this worker. */
 export const fontRequested = (name: string) => fonts.has(name);
 
-/** A bundled font's bytes. Throws `missing_font` or `font_download`. */
-export async function fetchFont(name: string): Promise<Uint8Array> {
-  const data = await fetchOptionalFont(name);
-  if (!data) throw new EngineError('missing_font', `The font ${name} isn't available.`);
-  return data;
-}
-
 /**
- * A bundled font's bytes, or undefined when there is no such font: a CJK
- * slice is built only where Noto Sans CJK has characters. Throws `font_download`.
+ * A bundled font's bytes. Throws `missing_font`, or `font_download`, also
+ * when a CJK slice is gone from the server (a tab on a release since
+ * replaced). `platform/cjk-slices.ts` says which slices were built.
  */
-export function fetchOptionalFont(name: string): Promise<Uint8Array | undefined> {
+export function fetchFont(name: string): Promise<Uint8Array> {
   let pending = fonts.get(name);
   if (!pending) {
     const url = fontUrl(name);
-    if (!url) return Promise.resolve(undefined);
+    if (!url)
+      return Promise.reject(new EngineError('missing_font', `The font ${name} isn't available.`));
     pending = fetch(url, { signal: AbortSignal.timeout(FONT_TIMEOUT_MS) })
       .then(async (response) => {
-        if (response.status === 404 && !Object.hasOwn(FONT_URLS, name)) return undefined;
         if (!response.ok) throw new Error(String(response.status));
         const data = new Uint8Array(await response.arrayBuffer());
-        // A host that answers a missing file with the page: no such font.
-        return isWoff(data) ? data : undefined;
+        // Not a host's page served for a missing file.
+        if (!isWoff(data)) throw new Error('not a font');
+        return data;
       })
       .catch(() => {
         fonts.delete(name);

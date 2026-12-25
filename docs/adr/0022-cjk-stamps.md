@@ -26,7 +26,7 @@ Option 2, and one font with `locl`.
 - Each 128-code-point slice of the CJK ranges (`pdf_font::scripts::CJK`) that the font covers becomes `cjk-<style>-<slice>.woff`, regular and bold, with the slice number in hex. That is 708 slices per weight, 12 MB per weight in all. They average 17 KB, and Chinese slices are about 45 KB. The Hangul jamo slice is the largest, at 132 KB: it holds the positional forms that draw a decomposed syllable as one block.
 - The Hangul jamo (U+1100–11FF, Extended-A and -B and the tone marks U+302E–302F included) are one slice, and so are punctuation, the kana and their voiced sound marks (U+3000–30FF). Decomposed text, as macOS file names give it, then shapes in one font, which composes it.
 - Each slice also holds the space and the no-break space, like every script font, and the ideographic and Hangul tone marks (U+302A–302F), which are shaped with the character before them, in its font.
-- A trailing jamo after a precomposed syllable must be in that syllable's font, or the text is reported as unsupported; drawn in another font, it would stand apart.
+- A trailing jamo after a precomposed syllable must be in that syllable's font, or the text is reported as unsupported; drawn in another font, it would stand apart. NFC composes such a pair, so typed Korean doesn't have one. Drawing the syllable from the jamo slice doesn't help: harfrust splits it into jamo but leaves the trailing one in its standalone form.
 - Outlines are converted from CFF to TrueType quadratics, to within one font unit (fontTools `cu2qu`).
 - Hinting, vertical metrics and the layout features horizontal text doesn't use are dropped. `locl` and `ccmp` are kept, as are the Hangul jamo features.
 - Timestamps are fixed, so a cut is reproducible byte for byte.
@@ -37,7 +37,7 @@ The OFL reserves the name "Source" for Noto Sans CJK, which comes from Adobe's S
 - CI cuts them in the web job. It caches them by the script and fontTools' pinned version. fontTools is installed into a virtual environment, pinned by hash. A cold cut takes about 3 minutes.
 - `vite/cjk-fonts.ts` emits the slices into one folder, `assets/cjk-<hash>/`, with the hash taken over all of them. It defines `__CJK_FONTS__` as that folder.
 - `platform/fonts.ts` builds a slice's URL from its name, so no list of 1,400 file names ships in a script.
-- A slice the font has nothing in isn't built. Its 404 counts as no font, and the text is reported as `unsupported_text`. A build without the slices (a local checkout that hasn't run the script) does the same.
+- A slice the font has nothing in isn't built. The build defines the slices it has, as hex runs next to the folder (about 330 characters), so the page doesn't fetch those it lacks and their text is reported as `unsupported_text`. A build without the slices (a local checkout that hasn't run the script) does the same. A built slice that fails to download, such as one whose release has since been replaced, is a download error.
 
 **Font choice.** `fonts_for` names each CJK character's slice, in order of first use.
 - Latin digits and punctuation take Liberation Sans, which is listed as for other scripts.

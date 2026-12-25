@@ -4,8 +4,10 @@
  * need shaping into positioned glyphs, with the bundled fonts it picks for
  * the text (same origin, cached by the browser).
  */
+
+import { fontBuilt } from '@/platform/cjk-slices';
 import { concat } from '@/platform/concat';
-import { fetchOptionalFont } from '@/platform/fonts';
+import { fetchFont } from '@/platform/fonts';
 import { loadOnce } from '@/platform/load-once';
 import { exposeWorker } from '@/platform/worker-rpc';
 import init, * as wasm from './pkg/shape.js';
@@ -25,15 +27,8 @@ const api = {
     const text = lines.join('\n');
     // A CJK slice with no characters isn't built: the text's characters
     // in it are reported as ones the fonts can't show.
-    const files = await Promise.all(
-      wasm.fonts_for(text, bold).map(async (name) => ({
-        name,
-        data: await fetchOptionalFont(name),
-      })),
-    );
-    const found = files.filter((f): f is { name: string; data: Uint8Array } => !!f.data);
-    const candidates = found.map((f) => f.name);
-    const { data, lengths } = concat(found.map((f) => f.data));
+    const candidates = wasm.fonts_for(text, bold).filter(fontBuilt);
+    const { data, lengths } = concat(await Promise.all(candidates.map(fetchFont)));
     // The browser's language picks the regional forms of Chinese characters.
     const shaped = wasm.shape(data, lengths, text, navigator.language);
     try {

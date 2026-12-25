@@ -378,7 +378,8 @@ fn keeps_tone_marks_and_trailing_jamo_with_their_syllable() {
         let lines = run(&names, &[text]).unwrap();
         assert!(lines.lines[0].glyphs.iter().all(|g| g.font == 0), "{text}");
     }
-    // A syllable plus trailing jamo composes, as its precomposed form does.
+    // In one font, a syllable plus trailing jamo composes to the precomposed
+    // syllable. Across slices it is reported as unsupported (ADR 0022).
     assert_eq!(
         ids(&names, &["아\u{11ab}"], None),
         ids(&names, &["안"], None)
