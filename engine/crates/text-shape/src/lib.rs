@@ -12,7 +12,7 @@
 use harfrust::{Buffer, Direction, ShapeOptions, ShaperFont};
 use pdf_font::lines::{Glyph, Line, Lines};
 use pdf_font::scripts::{script, SCRIPTS};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ops::Range;
 use unicode_bidi::BidiInfo;
 
@@ -126,11 +126,16 @@ pub fn shape(fonts: &[&[u8]], texts: &[&str]) -> Result<(Lines, Vec<usize>), Err
     let shapers: Vec<ShaperFont<'_, '_>> =
         faces.iter().map(|f| ShaperFont::new(&f.shaping)).collect();
     let mut out = Lines::default();
-    let mut seen = BTreeSet::new();
+    // Font and glyph → the text it stands for: the first found is kept.
+    let mut known = BTreeMap::new();
     for text in texts {
-        let line = shape_line(&faces, &shapers, text, &mut out.text, &mut seen)?;
+        let line = shape_line(&faces, &shapers, text, &mut known)?;
         out.lines.push(line);
     }
+    out.text = known
+        .into_iter()
+        .map(|((font, glyph), text)| (font, glyph, text))
+        .collect();
     // Only the fonts drawn from: the others needn't be downloaded or embedded.
     let mut used: Vec<usize> = out
         .lines
@@ -157,8 +162,7 @@ fn shape_line(
     faces: &[Face],
     shapers: &[ShaperFont<'_, '_>],
     text: &str,
-    entries: &mut Vec<(u8, u16, String)>,
-    seen: &mut BTreeSet<(u8, u16)>,
+    known: &mut BTreeMap<(u8, u16), String>,
 ) -> Result<Line, Error> {
     let fonts = choose_fonts(faces, text)?;
     let mut line = Line::default();
@@ -177,9 +181,7 @@ fn shape_line(
                 else {
                     continue;
                 };
-                place(
-                    face, shaper, font as u8, piece, rtl, &mut line, entries, seen,
-                )?;
+                place(face, shaper, font as u8, piece, rtl, &mut line, known)?;
             }
         }
     }
@@ -196,8 +198,7 @@ fn place(
     piece: &str,
     rtl: bool,
     line: &mut Line,
-    entries: &mut Vec<(u8, u16, String)>,
-    seen: &mut BTreeSet<(u8, u16)>,
+    known: &mut BTreeMap<(u8, u16), String>,
 ) -> Result<(), Error> {
     let mut buffer = Buffer::new();
     buffer.push_str(piece);
@@ -237,11 +238,17 @@ fn place(
             .iter()
             .map(|g| u16::try_from(g.glyph_id).unwrap_or(0))
             .collect();
-        for (id, text) in glyphs.iter().zip(cluster_text(&face.owners, &glyphs, text)) {
-            // The first text a glyph stands for is kept; a glyph standing
-            // for none here may stand for its character elsewhere.
-            if !text.is_empty() && seen.insert((font, *id)) {
-                entries.push((font, *id, text));
+        let texts = cluster_text(
+            &face.owners,
+            |g| known.get(&(font, g)).map(String::as_str),
+            &glyphs,
+            text,
+        );
+        // The first text a glyph stands for is kept; a glyph standing for
+        // none here may stand for its character elsewhere.
+        for (id, text) in glyphs.iter().zip(texts) {
+            if !text.is_empty() {
+                known.entry((font, *id)).or_insert(text);
             }
         }
         for (k, &id) in glyphs.iter().enumerate() {
@@ -263,23 +270,41 @@ fn place(
 
 /// The text each of a cluster's glyphs stands for. A glyph that the font's
 /// cmap gives to a character stands for that character, wherever it is
-/// drawn. Two-part vowels count as their parts, as shaping splits them:
+/// drawn, and a glyph named in an earlier cluster keeps that text. Two-part vowels count as their parts, as shaping splits them:
 /// Bengali ো, drawn as ে and া, reads as those two, its canonical
 /// decomposition. The cluster's characters no such glyph stands for
 /// (conjuncts, ligatures, positional forms) go, in order, to its first
-/// glyph no character owns; with none, `ActualText` alone carries them.
-fn cluster_text(owners: &BTreeMap<u16, char>, glyphs: &[u16], text: &str) -> Vec<String> {
-    let mut out: Vec<String> = glyphs
+/// glyph neither owned nor named; with none, `ActualText` alone carries them.
+fn cluster_text<'a>(
+    owners: &BTreeMap<u16, char>,
+    known: impl Fn(u16) -> Option<&'a str>,
+    glyphs: &[u16],
+    text: &str,
+) -> Vec<String> {
+    // The cluster's characters, less one for each glyph that stands for one.
+    let mut pool: Vec<char> = split_vowels(text).chars().collect();
+    let take = |pool: &mut Vec<char>, c: char| {
+        if let Some(i) = pool.iter().position(|&p| p == c) {
+            pool.remove(i);
+        }
+    };
+    let mut out = vec![String::new(); glyphs.len()];
+    for (slot, &g) in out.iter_mut().zip(glyphs) {
+        if let Some(&c) = owners.get(&g) {
+            take(&mut pool, c);
+            slot.push(c);
+        } else if let Some(t) = known(g) {
+            // A ligature already named elsewhere keeps that text.
+            if t.chars().all(|c| pool.contains(&c)) {
+                t.chars().for_each(|c| take(&mut pool, c));
+            }
+        }
+    }
+    let free = glyphs
         .iter()
-        .map(|g| owners.get(g).map(|c| c.to_string()).unwrap_or_default())
-        .collect();
-    let left: String = split_vowels(text)
-        .chars()
-        .filter(|c| !glyphs.iter().any(|g| owners.get(g) == Some(c)))
-        .collect();
-    let free = glyphs.iter().position(|g| !owners.contains_key(g));
+        .position(|&g| !owners.contains_key(&g) && known(g).is_none());
     if let Some(slot) = free.and_then(|k| out.get_mut(k)) {
-        *slot = left;
+        *slot = pool.into_iter().collect();
     }
     out
 }
@@ -323,6 +348,17 @@ fn choose_fonts(faces: &[Face], text: &str) -> Result<Vec<usize>, Error> {
             .iter()
             .find(|&&(_, c)| is_letter(c))
             .and_then(|&(a, _)| fonts.get(a).copied());
+        // A combining mark goes with its letter, in that letter's font: on
+        // its own, it would be shaped with no base.
+        if let (true, Some(base)) = (combining(c), before) {
+            if !has(base, c) {
+                return Err(Error::MissingGlyph(c));
+            }
+            if let Some(slot) = fonts.get_mut(at) {
+                *slot = base;
+            }
+            continue;
+        }
         let font = [before, after]
             .into_iter()
             .flatten()
@@ -357,6 +393,11 @@ fn pieces(fonts: &[usize], text: &str, run: Range<usize>) -> Vec<(usize, Range<u
 /// the Indic dandas included, follows them.
 fn is_letter(c: char) -> bool {
     script(c).is_some() || c.is_alphabetic()
+}
+
+/// Combining marks outside the scripts' own blocks (accents, mostly).
+fn combining(c: char) -> bool {
+    matches!(u32::from(c), 0x300..=0x36F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
 }
 
 /// Default-ignorable format characters a font needn't have.

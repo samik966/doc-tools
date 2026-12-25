@@ -93,6 +93,9 @@ fn shapes_thai_marks_and_bengali_and_tamil() {
         ("thai-bold", "ฉบับร่าง"),
         ("thai-bold", "สำเนา"),
         ("bengali-regular", "গোপনীয়।"),
+        ("devanagari-regular", "पक्कि"),
+        ("devanagari-regular", "मम्मि"),
+        ("devanagari-regular", "क्ष क्षि"),
         ("bengali-bold", "পৃষ্ঠা"),
         ("tamil-regular", "பக்கம்"),
     ] {
@@ -134,6 +137,19 @@ fn draws_spaces_the_script_font_lacks_from_the_fallback() {
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let lines = run(&names, &["गोपनीय\u{2009}मसौदा"]).unwrap();
     assert!(lines.lines[0].glyphs.iter().any(|g| g.font == 1));
+}
+
+#[test]
+fn keeps_combining_marks_with_their_letter() {
+    let names = ["arabic-regular", "liberation-sans-regular-ext"];
+    assert_eq!(
+        run(&names, &["ب\u{301}"]).unwrap_err(),
+        Error::MissingGlyph('\u{301}')
+    );
+    // Liberation Sans has the acute: shaped with its e, as é.
+    let lines = run(&names, &["صفحة Cafe\u{301}"]).unwrap();
+    let latin = lines.lines[0].glyphs.iter().filter(|g| g.font == 1).count();
+    assert_eq!(latin, 4);
 }
 
 #[test]
