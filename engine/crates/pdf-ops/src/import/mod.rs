@@ -210,6 +210,7 @@ impl Output {
             copy_catalog: false,
             skip_catalog: &[],
             carry: false,
+            form_pending: false,
             rewrites: Rewrites::default(),
             replaced: None,
             first,
@@ -294,6 +295,8 @@ pub struct Importer<'a> {
     skip_catalog: &'a [&'a [u8]],
     /// Carry the bookmarks and form fields of the pages written.
     carry: bool,
+    /// The form is still to be gathered, at the first pages written.
+    form_pending: bool,
     rewrites: Rewrites<'a>,
     /// Pictures to write with new data (lossy compression).
     replaced: Option<&'a HashMap<ObjectIdentifier, Replacement>>,
@@ -307,7 +310,8 @@ struct Rewrites<'a> {
     /// Source objects left out: references to them become null, and arrays
     /// drop them (form fields with no widget on a page written).
     skip: HashSet<ObjectIdentifier>,
-    /// Form fields written with changed entries.
+    /// Form fields written with changed entries, and their ids.
+    edited: HashSet<ObjectIdentifier>,
     fields: Vec<(ObjectIdentifier, forms::Edit)>,
     /// Default-resource names (`/DR`) an earlier source took, and the names
     /// this source's entries take instead, in `/DA` strings too.
@@ -326,6 +330,10 @@ impl<'a> Importer<'a> {
     /// Append pages in the given order. Out-of-range indices are ignored;
     /// a page may appear more than once.
     pub fn pages(&mut self, specs: &[PageSpec]) {
+        if std::mem::take(&mut self.form_pending) {
+            let pages: Vec<usize> = specs.iter().map(|spec| spec.index).collect();
+            self.gather_form(&pages);
+        }
         for spec in specs {
             if let Some(target) = self.reserve(spec.index) {
                 self.write_page(*spec, target);
@@ -352,9 +360,11 @@ impl<'a> Importer<'a> {
     /// name an earlier source took gets a numbered one, so fields of
     /// different documents don't share a value. Named destinations (`dests`,
     /// read once per source), in bookmarks and links, are written as the
-    /// destination they name. Call before [`Importer::pages`].
+    /// destination they name. Call before [`Importer::pages`]; the form is
+    /// gathered from the pages of its first call.
     pub fn bookmarks_and_forms(&mut self, dests: &'a NamedDests<'a>) {
         self.carry = true;
+        self.form_pending = true;
         self.rewrites.dests = Some(dests);
     }
 
@@ -381,7 +391,6 @@ impl<'a> Importer<'a> {
         }
         if self.carry {
             // Forms first: they decide which objects are left out.
-            self.gather_form();
             self.gather_outline();
         }
         while let Some((id, target)) = self.queue.pop() {
@@ -751,9 +760,13 @@ fn write_indirect(
     target: Ref,
     replaced: Option<&Replacement>,
 ) {
-    let Some(object) = src.xref().get::<Object<'_>>(id) else {
-        pdf.indirect(target).primitive(Null);
-        return;
+    // A field left out, reached through a reference to it.
+    let object = match src.xref().get::<Object<'_>>(id) {
+        Some(object) if !ctx.rewrites.skip.contains(&id) => object,
+        _ => {
+            pdf.indirect(target).primitive(Null);
+            return;
+        }
     };
     if let (Object::Stream(stream), Some(new)) = (&object, replaced) {
         write_picture(pdf, ctx, stream.dict(), new, target);
@@ -775,7 +788,7 @@ fn write_indirect(
             }
             write_filters(&mut out, dict, ctx);
         }
-        Object::Dict(dict) if ctx.rewrites.fields.iter().any(|(field, _)| *field == id) => {
+        Object::Dict(dict) if ctx.rewrites.edited.contains(&id) => {
             let rewrites = ctx.rewrites;
             let mut out = pdf.indirect(target).dict();
             let edit = rewrites

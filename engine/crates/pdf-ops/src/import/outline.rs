@@ -24,10 +24,21 @@ pub(crate) struct Item {
     kids: Vec<Item>,
 }
 
-/// A document's named destinations: the catalog's `/Dests` dictionary
-/// (PDF 1.1) and the `/Dests` name tree in `/Names`. Read once per source;
-/// hyperref documents define tens of thousands.
-pub struct NamedDests<'a>(Vec<(Vec<u8>, Array<'a>)>);
+/// A document's named destinations: names in the catalog's `/Dests`
+/// dictionary (PDF 1.1) and strings in the `/Dests` name tree in `/Names`
+/// (§12.3.2.3). Read once per source; hyperref documents define tens of
+/// thousands.
+pub struct NamedDests<'a>(Vec<Entry<'a>>);
+
+/// A destination, under its kind and name.
+type Entry<'a> = (Kind, Vec<u8>, Array<'a>);
+
+/// How a destination is named: the two are looked up apart.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    Name,
+    String,
+}
 
 impl<'a> NamedDests<'a> {
     pub fn new(src: &'a Source) -> Self {
@@ -38,7 +49,7 @@ impl<'a> NamedDests<'a> {
         if let Some(dests) = catalog.get::<Dict<'_>>(b"Dests") {
             for (key, _) in dests.entries() {
                 if let Some(dest) = in_dict(&dests, key.as_ref()) {
-                    out.push((key.as_ref().to_vec(), dest));
+                    out.push((Kind::Name, key.as_ref().to_vec(), dest));
                 }
             }
         }
@@ -49,18 +60,27 @@ impl<'a> NamedDests<'a> {
             name_tree(src, &tree, &mut out, &mut HashSet::new(), 0);
         }
         // Sorted for lookups; where a name is defined twice, the first stays.
-        let mut indexed: Vec<(usize, (Vec<u8>, Array<'a>))> = out.into_iter().enumerate().collect();
-        indexed.sort_unstable_by(|(i, a), (j, b)| a.0.cmp(&b.0).then(i.cmp(j)));
-        indexed.dedup_by(|(_, later), (_, first)| later.0 == first.0);
+        let mut indexed: Vec<(usize, Entry<'a>)> = out.into_iter().enumerate().collect();
+        indexed.sort_unstable_by(|(i, a), (j, b)| (a.0, &a.1, i).cmp(&(b.0, &b.1, j)));
+        indexed.dedup_by(|(_, later), (_, first)| (later.0, &later.1) == (first.0, &first.1));
         Self(indexed.into_iter().map(|(_, entry)| entry).collect())
     }
 
-    fn get(&self, name: &[u8]) -> Option<&Array<'a>> {
-        let at = self
-            .0
-            .binary_search_by(|(n, _)| n.as_slice().cmp(name))
-            .ok()?;
-        self.0.get(at).map(|(_, dest)| dest)
+    /// The destination named so, or else under the other kind: some
+    /// producers write a name for a string's destination, or the reverse.
+    fn get(&self, kind: Kind, name: &[u8]) -> Option<&Array<'a>> {
+        let find = |kind: Kind| {
+            let at = self
+                .0
+                .binary_search_by(|(k, n, _)| (*k, n.as_slice()).cmp(&(kind, name)))
+                .ok()?;
+            self.0.get(at).map(|(_, _, dest)| dest)
+        };
+        let other = match kind {
+            Kind::Name => Kind::String,
+            Kind::String => Kind::Name,
+        };
+        find(kind).or_else(|| find(other))
     }
 }
 
@@ -74,7 +94,7 @@ fn in_dict<'a>(dict: &Dict<'a>, key: &[u8]) -> Option<Array<'a>> {
 fn name_tree<'a>(
     src: &'a Source,
     node: &Dict<'a>,
-    out: &mut Vec<(Vec<u8>, Array<'a>)>,
+    out: &mut Vec<Entry<'a>>,
     seen: &mut HashSet<ObjectIdentifier>,
     depth: usize,
 ) {
@@ -82,15 +102,20 @@ fn name_tree<'a>(
         return;
     }
     if let Some(names) = node.get::<Array<'a>>(b"Names") {
-        let mut pairs = names.iter::<Object<'a>>();
+        // Pair by pair: a value that doesn't resolve loses its pair only.
+        let mut pairs = names.raw_iter();
         while let (Some(key), Some(value)) = (pairs.next(), pairs.next()) {
+            let value = match value {
+                MaybeRef::Ref(r) => src.xref().get::<Object<'a>>(r.into()),
+                MaybeRef::NotRef(value) => Some(value),
+            };
             let dest = match value {
-                Object::Array(dest) => Some(dest),
-                Object::Dict(dict) => dict.get::<Array<'a>>(b"D"),
+                Some(Object::Array(dest)) => Some(dest),
+                Some(Object::Dict(dict)) => dict.get::<Array<'a>>(b"D"),
                 _ => None,
             };
-            if let (Object::String(key), Some(dest)) = (key, dest) {
-                out.push((key.as_bytes().to_vec(), dest));
+            if let (MaybeRef::NotRef(Object::String(key)), Some(dest)) = (key, dest) {
+                out.push((Kind::String, key.as_bytes().to_vec(), dest));
             }
         }
     }
@@ -116,8 +141,8 @@ pub(super) fn resolve<'a>(
 ) -> Option<Array<'a>> {
     let dests = rewrites.dests?;
     match value {
-        MaybeRef::NotRef(Object::String(s)) => dests.get(s.as_bytes()),
-        MaybeRef::NotRef(Object::Name(n)) => dests.get(n.as_ref()),
+        MaybeRef::NotRef(Object::String(s)) => dests.get(Kind::String, s.as_bytes()),
+        MaybeRef::NotRef(Object::Name(n)) => dests.get(Kind::Name, n.as_ref()),
         _ => None,
     }
     .cloned()
@@ -333,28 +358,35 @@ mod tests {
     use crate::test_util::build;
 
     #[test]
-    fn named_dests_keep_the_first_definition() {
-        // "b" in both the catalog's /Dests (page 1) and the name tree (page 2).
+    fn looks_names_and_strings_up_apart() {
+        // /b in the catalog's /Dests leads to page 1, (b) in the name tree
+        // to page 2; a dangling value loses its own pair only.
         let pdf = build(&[
             "<< /Type /Catalog /Pages 2 0 R /Dests << /b [3 0 R /Fit] /c << /D [4 0 R /Fit] >> >> /Names << /Dests << /Kids [5 0 R] >> >> >>",
             "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 10 10] >>",
             "<< /Type /Page /Parent 2 0 R >>",
             "<< /Type /Page /Parent 2 0 R >>",
-            "<< /Names [(a) [4 0 R /Fit] (b) [4 0 R /Fit]] >>",
+            "<< /Names [(a) [4 0 R /Fit] (b) [4 0 R /Fit] (b) [3 0 R /Fit] (x) 99 0 R (y) [3 0 R /Fit]] >>",
         ]);
         let doc = Source::new(pdf).unwrap();
         let dests = NamedDests::new(&doc);
-        let page = |name: &[u8]| {
-            dests.get(name).and_then(|d| match d.raw_iter().next()? {
-                MaybeRef::Ref(r) => Some(ObjectIdentifier::from(r)),
-                MaybeRef::NotRef(_) => None,
-            })
+        let page = |kind: Kind, name: &[u8]| {
+            dests
+                .get(kind, name)
+                .and_then(|d| match d.raw_iter().next()? {
+                    MaybeRef::Ref(r) => Some(ObjectIdentifier::from(r)),
+                    MaybeRef::NotRef(_) => None,
+                })
         };
         let (one, two) = (ObjectIdentifier::new(3, 0), ObjectIdentifier::new(4, 0));
-        assert_eq!(page(b"a"), Some(two));
-        assert_eq!(page(b"b"), Some(one));
-        assert_eq!(page(b"c"), Some(two));
-        assert_eq!(page(b"d"), None);
+        assert_eq!(page(Kind::Name, b"b"), Some(one));
+        assert_eq!(page(Kind::String, b"b"), Some(two));
+        // Under the other kind when the document has only that one.
+        assert_eq!(page(Kind::Name, b"a"), Some(two));
+        assert_eq!(page(Kind::String, b"c"), Some(two));
+        assert_eq!(page(Kind::String, b"y"), Some(one));
+        assert_eq!(page(Kind::String, b"x"), None);
+        assert_eq!(page(Kind::String, b"d"), None);
     }
 
     #[test]
@@ -375,7 +407,9 @@ mod tests {
         let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
         let doc = Source::new(build(&objects)).unwrap();
         let dests = NamedDests::new(&doc);
-        assert!(dests.get(b"n4").is_some() && dests.get(b"n30").is_some());
+        assert!(
+            dests.get(Kind::String, b"n4").is_some() && dests.get(Kind::String, b"n30").is_some()
+        );
     }
 
     #[test]

@@ -91,6 +91,24 @@ impl Edit {
     }
 }
 
+/// Whether a widget's on state is named by position (`/0`, `/1`, …), which
+/// points into `/Opt` (§12.7.4.2.4): `/Opt` then stays whole.
+fn numbered_states(src: &Source, kids: &Array<'_>) -> bool {
+    kids.raw_iter().any(|kid| {
+        let MaybeRef::Ref(kid) = kid else {
+            return false;
+        };
+        src.xref()
+            .get::<Dict<'_>>(kid.into())
+            .and_then(|widget| widget.get::<Dict<'_>>(b"AP")?.get::<Dict<'_>>(b"N"))
+            .is_some_and(|states| {
+                states
+                    .entries()
+                    .any(|(state, _)| state.as_ref().iter().all(u8::is_ascii_digit))
+            })
+    })
+}
+
 /// Whether a field is a button (check box or radio), by its own or an
 /// inherited `/FT`.
 fn is_button(src: &Source, field: &Dict<'_>) -> bool {
@@ -198,9 +216,10 @@ fn walk(
 }
 
 impl Importer<'_> {
-    /// Gather the fields with a widget on a page written, and leave the
-    /// others out of the copy.
-    pub(super) fn gather_form(&mut self) {
+    /// Gather the fields with a widget on these pages, and leave the others
+    /// out of the copy. Before the pages are written, which carries the
+    /// renames into their annotations.
+    pub(super) fn gather_form(&mut self, pages: &[usize]) {
         let src = self.src;
         let Some(form) = src
             .xref()
@@ -222,7 +241,7 @@ impl Importer<'_> {
             })
             .unwrap_or_default();
         let mut placed = HashSet::new();
-        for page in self.order.iter().filter_map(|&i| src.pages().get(i)) {
+        for page in pages.iter().filter_map(|&i| src.pages().get(i)) {
             if let Some(annots) = page.raw().get::<Array<'_>>(b"Annots") {
                 placed.extend(annots.raw_iter().filter_map(|a| match a {
                     MaybeRef::Ref(r) => Some(ObjectIdentifier::from(r)),
@@ -247,7 +266,10 @@ impl Importer<'_> {
             ) else {
                 continue;
             };
-            if kids.raw_iter().count() != options.raw_iter().count() || !is_button(src, &field) {
+            if kids.raw_iter().count() != options.raw_iter().count()
+                || !is_button(src, &field)
+                || numbered_states(src, &kids)
+            {
                 continue;
             }
             let options: Vec<usize> = kids
@@ -261,6 +283,7 @@ impl Importer<'_> {
                     options: Some(options),
                     ..Edit::default()
                 };
+                self.rewrites.edited.insert(id);
                 self.rewrites.fields.push((id, edit));
             }
         }
@@ -314,7 +337,8 @@ impl Importer<'_> {
             .filter_map(|field| field.get::<SrcString<'_>>(b"T"))
             .map(|t| text(t.as_bytes()))
             .collect();
-        let mut chosen: Vec<(String, Vec<u8>)> = Vec::new();
+        // Each name as text, the name it is written under, and that as text.
+        let mut chosen: Vec<(String, Vec<u8>, String)> = Vec::new();
         let appearance = form
             .get::<SrcString<'_>>(b"DA")
             .map(|da| da.as_bytes().to_vec());
@@ -339,23 +363,22 @@ impl Importer<'_> {
             if let Some(name) = field.get::<SrcString<'_>>(b"T") {
                 let name = name.as_bytes().to_vec();
                 let key = text(&name);
-                let unique = match chosen.iter().find(|(k, _)| *k == key) {
-                    Some((_, unique)) => unique.clone(),
+                let unique = match chosen.iter().find(|(k, _, _)| *k == key) {
+                    Some((_, unique, _)) => unique.clone(),
                     None => {
                         let mut unique = name.clone();
+                        let mut candidate = key.clone();
                         for n in 2.. {
-                            let candidate = text(&unique);
                             let clash = gathered.names.contains(&candidate)
                                 || (unique != name && originals.contains(&candidate))
-                                || chosen
-                                    .iter()
-                                    .any(|(k, u)| *k != key && text(u) == candidate);
+                                || chosen.iter().any(|(_, _, u)| *u == candidate);
                             if !clash {
                                 break;
                             }
                             unique = numbered(&name, n);
+                            candidate = text(&unique);
                         }
-                        chosen.push((key, unique.clone()));
+                        chosen.push((key, unique.clone(), candidate));
                         unique
                     }
                 };
@@ -370,12 +393,13 @@ impl Importer<'_> {
                 edit.quadding = quadding;
             }
             if !edit.is_empty() {
+                self.rewrites.edited.insert(root);
                 self.rewrites.fields.push((root, edit));
             }
         }
         gathered
             .names
-            .extend(chosen.iter().map(|(_, unique)| text(unique)));
+            .extend(chosen.into_iter().map(|(_, _, unique)| unique));
         if gathered.appearance.is_none() {
             gathered.appearance = appearance.map(|da| rename(&da, &self.rewrites.renamed));
         }
@@ -461,7 +485,7 @@ pub(super) fn write(out: &mut Output) -> Option<Ref> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_util::{build, qpdf_check};
+    use crate::test_util::{build, qpdf_check, stream};
     use crate::{merge, split, Files};
 
     /// Pages 1 and 2 each hold a top-level field "date" (one value in the
@@ -473,16 +497,19 @@ mod tests {
 
     /// [`variants`] with the given form-level entries; "Имя" sets its own
     /// `/DA`, a radio group "pick" has a widget on each of pages 1–3, with
-    /// export values in `/Opt`, and page 4 has no field.
+    /// export values in `/Opt`, and "num" one on pages 1 and 2, with
+    /// states named by position. Page 4 has no field, but a free text note
+    /// in the form's font and an action that resets "date".
     fn variants_with(entries: &str) -> Vec<u8> {
         let catalog = format!(
-            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R 8 0 R 10 0 R] {entries}/Q 1 /DR << /Font << /Helv 9 0 R >> >> >> >>"
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R 8 0 R 10 0 R 15 0 R] {entries}/Q 1 /DR << /Font << /Helv 9 0 R >> >> >> >>"
         );
+        let state = stream("");
         build(&[
             &catalog,
             "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 14 0 R] /Count 4 /MediaBox [0 0 200 200] >>",
-            "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 8 0 R 11 0 R] >>",
-            "<< /Type /Page /Parent 2 0 R /Annots [7 0 R 12 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 8 0 R 11 0 R 16 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [7 0 R 12 0 R 17 0 R] >>",
             "<< /Type /Page /Parent 2 0 R /Annots [13 0 R] >>",
             "<< /Type /Annot /Subtype /Widget /FT /Tx /T (date) /Rect [0 0 50 20] >>",
             "<< /Type /Annot /Subtype /Widget /FT /Tx /T (date) /Rect [0 0 50 20] >>",
@@ -492,7 +519,11 @@ mod tests {
             "<< /Type /Annot /Subtype /Widget /Parent 10 0 R /Rect [0 60 20 80] >>",
             "<< /Type /Annot /Subtype /Widget /Parent 10 0 R /Rect [0 60 20 80] >>",
             "<< /Type /Annot /Subtype /Widget /Parent 10 0 R /Rect [0 60 20 80] >>",
-            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [<< /Type /Annot /Subtype /FreeText /Rect [0 0 50 20] /Contents (note) /DA (/Helv 8 Tf 0 g) >>] /AA << /O << /S /ResetForm /Fields [6 0 R] >> >> >>",
+            "<< /FT /Btn /Ff 49152 /T (num) /Kids [16 0 R 17 0 R] /Opt [(A) (B)] >>",
+            "<< /Type /Annot /Subtype /Widget /Parent 15 0 R /Rect [0 90 20 110] /AP << /N << /0 18 0 R /Off 18 0 R >> >> >>",
+            "<< /Type /Annot /Subtype /Widget /Parent 15 0 R /Rect [0 90 20 110] /AP << /N << /1 18 0 R /Off 18 0 R >> >> >>",
+            &state,
         ])
     }
 
@@ -573,14 +604,19 @@ mod tests {
                 row("date", "", Some(1)),
                 row("Имя", "/Helv 9 Tf 0 g", Some(1)),
                 row("pick", "", Some(1)),
+                row("num", "", Some(1)),
                 row("date_2", "/Helv_2 0 Tf 0 g", Some(1)),
                 row("date_2", "/Helv_2 0 Tf 0 g", Some(1)),
                 row("Имя_2", "/Helv_2 9 Tf 0 g", Some(1)),
                 row("pick_2", "/Helv_2 0 Tf 0 g", Some(1)),
+                row("num_2", "/Helv_2 0 Tf 0 g", Some(1)),
             ]
         );
         assert_eq!(fonts, ["Helv", "Helv_2"]);
-        assert_eq!(options(&out).len(), 2);
+        assert_eq!(options(&out).len(), 4);
+        // The second copy's note, written with the page, uses its own font.
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("(/Helv 8 Tf 0 g)") && text.contains("(/Helv_2 8 Tf 0 g)"));
     }
 
     #[test]
@@ -593,15 +629,18 @@ mod tests {
     #[test]
     fn export_values_follow_the_widgets_kept() {
         let parts = split(&Files::from_vecs(vec![variants()]), &[vec![1, 2], vec![0]]).unwrap();
-        assert_eq!(options(&parts[0]), [["No", "Maybe"]]);
-        assert_eq!(options(&parts[1]), [["Yes"]]);
+        // States named by position point into /Opt, which stays whole.
+        assert_eq!(options(&parts[0]), [vec!["No", "Maybe"], vec!["A", "B"]]);
+        assert_eq!(options(&parts[1]), [vec!["Yes"], vec!["A", "B"]]);
     }
 
     #[test]
     fn a_part_without_fields_takes_none_of_the_form() {
         let parts = split(&Files::from_vecs(vec![variants()]), &[vec![3], vec![0, 1]]).unwrap();
         let text = String::from_utf8_lossy(&parts[0]);
+        // Nor the field its page's action names.
         assert!(!text.contains("AcroForm") && !text.contains("HelveticaUnique"));
+        assert!(!text.contains("(date)") && text.contains("/ResetForm"));
         let (fields, fonts) = form(&parts[1]);
         assert_eq!(
             fields,
@@ -610,6 +649,7 @@ mod tests {
                 row("date", "", Some(1)),
                 row("Имя", "/Helv 9 Tf 0 g", Some(1)),
                 row("pick", "", Some(1)),
+                row("num", "", Some(1)),
             ]
         );
         assert_eq!(fonts, ["Helv"]);
