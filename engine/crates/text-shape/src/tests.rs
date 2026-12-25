@@ -160,6 +160,29 @@ fn never_names_a_glyph_with_a_character_not_in_the_text() {
 }
 
 #[test]
+fn names_mirrored_brackets_in_right_to_left_text() {
+    for (names, text) in [
+        (
+            &["arabic-regular", "liberation-sans-regular-ext"][..],
+            "(صفحة 3)",
+        ),
+        (
+            &["hebrew-regular", "liberation-sans-regular-ext"][..],
+            "[טיוטה]",
+        ),
+        (&["arabic-bold", "liberation-sans-bold-ext"][..], "«مسودة»"),
+    ] {
+        let lines = run(names, &[text]).unwrap();
+        let shown = texts(&lines, &lines.lines[0]);
+        let mut got: Vec<char> = shown.concat().chars().collect();
+        let mut want: Vec<char> = text.chars().collect();
+        got.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(got, want, "{text}: {shown:?}");
+    }
+}
+
+#[test]
 fn keeps_combining_marks_with_their_letter() {
     let names = ["arabic-regular", "liberation-sans-regular-ext"];
     assert_eq!(

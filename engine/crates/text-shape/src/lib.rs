@@ -303,10 +303,15 @@ fn cluster_text<'a>(
     let mut out = vec![String::new(); glyphs.len()];
     for (slot, &g) in out.iter_mut().zip(glyphs) {
         if let Some(&c) = owners.get(&g) {
-            // A character's glyph drawn for another one (the space glyph
-            // for a joiner, Khmer's split vowels) stands for nothing here.
-            if pool.contains(&c) {
-                take(&mut pool, c);
+            // In right-to-left runs a bracket is drawn as its mirror: the
+            // glyph reads as the shape it shows. A character's glyph drawn
+            // for another (Khmer's split vowels) stands for nothing here.
+            let drawn = [Some(c), mirror(c)]
+                .into_iter()
+                .flatten()
+                .find(|m| pool.contains(m));
+            if let Some(m) = drawn {
+                take(&mut pool, m);
                 slot.push(c);
             }
         } else if let Some(t) = known(g) {
@@ -409,6 +414,26 @@ fn pieces(fonts: &[usize], text: &str, run: Range<usize>) -> Vec<(usize, Range<u
 /// the Indic dandas included, follows them.
 fn is_letter(c: char) -> bool {
     script(c).is_some() || c.is_alphabetic()
+}
+
+/// The bracket or quote a right-to-left run draws in a character's place
+/// (Unicode `Bidi_Mirroring_Glyph`, for the pairs stamps are likely to hold).
+fn mirror(c: char) -> Option<char> {
+    const PAIRS: [(char, char); 8] = [
+        ('(', ')'),
+        ('[', ']'),
+        ('{', '}'),
+        ('<', '>'),
+        ('«', '»'),
+        ('‹', '›'),
+        ('⁅', '⁆'),
+        ('⁽', '⁾'),
+    ];
+    PAIRS.iter().find_map(|&(a, b)| match c {
+        _ if c == a => Some(b),
+        _ if c == b => Some(a),
+        _ => None,
+    })
 }
 
 /// Combining marks outside the scripts' own blocks (accents, mostly).
