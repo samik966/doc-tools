@@ -1,8 +1,10 @@
 //! Form fields (the interactive form, ISO 32000-1 §12.7), carried by
 //! operations that combine or divide documents.
 
-use super::{alloc, seal, write_direct, Ctx, Importer, Output};
-use hayro_syntax::object::{Array, Dict, MaybeRef, ObjectIdentifier, String as SrcString};
+use super::{alloc, seal, write_direct, write_value, Ctx, Importer, Output};
+use hayro_syntax::object::{
+    Array, Dict, MaybeRef, Name as SrcName, ObjectIdentifier, String as SrcString,
+};
 use hayro_syntax::Pdf as Source;
 use pdf_writer::{Name, Ref, Str};
 use std::collections::HashSet;
@@ -30,17 +32,43 @@ pub(crate) struct Form {
     order: Vec<Ref>,
 }
 
-/// Entries a top-level field is written with: a new name, and the form-level
-/// defaults it inherited in its own document.
+/// Entries a field is written with: for a top-level field, a new name and
+/// the form-level defaults it inherited in its own document; for a button
+/// field that lost widgets, the export values (`/Opt`) of those it keeps.
 #[derive(Default)]
 pub(super) struct Edit {
-    pub(super) title: Option<Vec<u8>>,
+    title: Option<Vec<u8>>,
     appearance: Option<Vec<u8>>,
     quadding: Option<i32>,
+    /// Positions in `/Opt` kept, which matches `/Kids` one to one.
+    options: Option<Vec<usize>>,
 }
 
 impl Edit {
-    pub(super) fn write(&self, out: &mut pdf_writer::Dict<'_>, ctx: &mut Ctx<'_>) {
+    fn is_empty(&self) -> bool {
+        self.title.is_none()
+            && self.appearance.is_none()
+            && self.quadding.is_none()
+            && self.options.is_none()
+    }
+
+    /// Whether this edit writes `key` in place of the field's own.
+    pub(super) fn replaces(&self, key: &[u8]) -> bool {
+        match key {
+            b"T" => self.title.is_some(),
+            b"DA" => self.appearance.is_some(),
+            b"Q" => self.quadding.is_some(),
+            b"Opt" => self.options.is_some(),
+            _ => false,
+        }
+    }
+
+    pub(super) fn write(
+        &self,
+        out: &mut pdf_writer::Dict<'_>,
+        field: &Dict<'_>,
+        ctx: &mut Ctx<'_>,
+    ) {
         for (key, value) in [(b"T".as_slice(), &self.title), (b"DA", &self.appearance)] {
             if let Some(value) = value {
                 let value = seal(ctx.crypt.as_deref_mut(), value);
@@ -50,7 +78,36 @@ impl Edit {
         if let Some(q) = self.quadding {
             out.pair(Name(b"Q"), q);
         }
+        if let (Some(kept), Some(options)) = (&self.options, field.get::<Array<'_>>(b"Opt")) {
+            let mut out = out.insert(Name(b"Opt")).array();
+            for (_, value) in options
+                .raw_iter()
+                .enumerate()
+                .filter(|(i, _)| kept.contains(i))
+            {
+                write_value(out.push(), value, ctx);
+            }
+        }
     }
+}
+
+/// Whether a field is a button (check box or radio), by its own or an
+/// inherited `/FT`.
+fn is_button(src: &Source, field: &Dict<'_>) -> bool {
+    let mut field = field.clone();
+    for _ in 0..MAX_DEPTH {
+        if let Some(kind) = field.get::<SrcName<'_>>(b"FT") {
+            return kind.as_ref() == b"Btn";
+        }
+        match field
+            .get_ref(b"Parent")
+            .and_then(|p| src.xref().get::<Dict<'_>>(p.into()))
+        {
+            Some(parent) => field = parent,
+            None => return false,
+        }
+    }
+    false
 }
 
 /// A text string's characters (§7.9.2.2): UTF-16BE or UTF-8 after a byte
@@ -179,6 +236,34 @@ impl Importer<'_> {
         }
         self.rewrites.skip.extend(seen.difference(&kept).copied());
         roots.retain(|r| kept.contains(r));
+        // A button field's export values match its widgets by position.
+        for &id in &kept {
+            let Some(field) = src.xref().get::<Dict<'_>>(id) else {
+                continue;
+            };
+            let (Some(kids), Some(options)) = (
+                field.get::<Array<'_>>(b"Kids"),
+                field.get::<Array<'_>>(b"Opt"),
+            ) else {
+                continue;
+            };
+            if kids.raw_iter().count() != options.raw_iter().count() || !is_button(src, &field) {
+                continue;
+            }
+            let options: Vec<usize> = kids
+                .raw_iter()
+                .enumerate()
+                .filter(|(_, kid)| !matches!(kid, MaybeRef::Ref(r) if !kept.contains(&(*r).into())))
+                .map(|(i, _)| i)
+                .collect();
+            if options.len() < kids.raw_iter().count() {
+                let edit = Edit {
+                    options: Some(options),
+                    ..Edit::default()
+                };
+                self.rewrites.fields.push((id, edit));
+            }
+        }
         // No field on these pages: none of the form's resources either.
         if roots.is_empty() {
             return;
@@ -247,7 +332,10 @@ impl Importer<'_> {
             let Some(field) = src.xref().get::<Dict<'_>>(root) else {
                 continue;
             };
-            let mut edit = Edit::default();
+            let mut edit = match self.rewrites.fields.iter().position(|(f, _)| *f == root) {
+                Some(at) => self.rewrites.fields.swap_remove(at).1,
+                None => Edit::default(),
+            };
             if let Some(name) = field.get::<SrcString<'_>>(b"T") {
                 let name = name.as_bytes().to_vec();
                 let key = text(&name);
@@ -281,7 +369,7 @@ impl Importer<'_> {
             if !field.contains_key(b"Q") {
                 edit.quadding = quadding;
             }
-            if edit.title.is_some() || edit.appearance.is_some() || edit.quadding.is_some() {
+            if !edit.is_empty() {
                 self.rewrites.fields.push((root, edit));
             }
         }
@@ -289,7 +377,7 @@ impl Importer<'_> {
             .names
             .extend(chosen.iter().map(|(_, unique)| text(unique)));
         if gathered.appearance.is_none() {
-            gathered.appearance = appearance;
+            gathered.appearance = appearance.map(|da| rename(&da, &self.rewrites.renamed));
         }
         gathered.need_appearances |= form.get::<bool>(b"NeedAppearances").unwrap_or(false);
 
@@ -377,24 +465,65 @@ mod tests {
     use crate::{merge, split, Files};
 
     /// Pages 1 and 2 each hold a top-level field "date" (one value in the
-    /// viewer), page 1 also "Имя" (UTF-16), page 3 none. The form's font is
+    /// viewer), page 1 also "Имя" (UTF-16). The form's font is
     /// `/Helv` and its default appearance and alignment are form-level.
     fn variants() -> Vec<u8> {
+        variants_with("/DA (/Helv 0 Tf 0 g) ")
+    }
+
+    /// [`variants`] with the given form-level entries; "Имя" sets its own
+    /// `/DA`, a radio group "pick" has a widget on each of pages 1–3, with
+    /// export values in `/Opt`, and page 4 has no field.
+    fn variants_with(entries: &str) -> Vec<u8> {
+        let catalog = format!(
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R 8 0 R 10 0 R] {entries}/Q 1 /DR << /Font << /Helv 9 0 R >> >> >> >>"
+        );
         build(&[
-            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R 8 0 R] /DA (/Helv 0 Tf 0 g) /Q 1 /DR << /Font << /Helv 9 0 R >> >> >> >>",
-            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 200 200] >>",
-            "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 8 0 R] >>",
-            "<< /Type /Page /Parent 2 0 R /Annots [7 0 R] >>",
-            "<< /Type /Page /Parent 2 0 R >>",
+            &catalog,
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 14 0 R] /Count 4 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 8 0 R 11 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [7 0 R 12 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [13 0 R] >>",
             "<< /Type /Annot /Subtype /Widget /FT /Tx /T (date) /Rect [0 0 50 20] >>",
             "<< /Type /Annot /Subtype /Widget /FT /Tx /T (date) /Rect [0 0 50 20] >>",
-            "<< /Type /Annot /Subtype /Widget /FT /Tx /T <FEFF0418043C044F> /Rect [0 30 50 50] >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T <FEFF0418043C044F> /DA (/Helv 9 Tf 0 g) /Rect [0 30 50 50] >>",
             "<< /Type /Font /Subtype /Type1 /BaseFont /HelveticaUnique >>",
+            "<< /FT /Btn /Ff 49152 /T (pick) /Kids [11 0 R 12 0 R 13 0 R] /Opt [(Yes) (No) (Maybe)] >>",
+            "<< /Type /Annot /Subtype /Widget /Parent 10 0 R /Rect [0 60 20 80] >>",
+            "<< /Type /Annot /Subtype /Widget /Parent 10 0 R /Rect [0 60 20 80] >>",
+            "<< /Type /Annot /Subtype /Widget /Parent 10 0 R /Rect [0 60 20 80] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
         ])
     }
 
     /// A top-level field's name, `/DA` and `/Q`.
     type Field = (String, String, Option<i32>);
+
+    /// The form's `/DA`.
+    fn appearance(pdf: &[u8]) -> Option<String> {
+        let doc = hayro_syntax::Pdf::new(pdf.to_vec()).unwrap();
+        let catalog = doc.xref().get::<Dict<'_>>(doc.xref().root_id()).unwrap();
+        let form = catalog.get::<Dict<'_>>(b"AcroForm").unwrap();
+        form.get::<SrcString<'_>>(b"DA")
+            .map(|da| text(da.as_bytes()))
+    }
+
+    /// Each top-level field's `/Opt`, as text.
+    fn options(pdf: &[u8]) -> Vec<Vec<String>> {
+        let doc = hayro_syntax::Pdf::new(pdf.to_vec()).unwrap();
+        let catalog = doc.xref().get::<Dict<'_>>(doc.xref().root_id()).unwrap();
+        let form = catalog.get::<Dict<'_>>(b"AcroForm").unwrap();
+        form.get::<Array<'_>>(b"Fields")
+            .unwrap()
+            .iter::<Dict<'_>>()
+            .filter_map(|f| f.get::<Array<'_>>(b"Opt"))
+            .map(|o| {
+                o.iter::<SrcString<'_>>()
+                    .map(|s| text(s.as_bytes()))
+                    .collect()
+            })
+            .collect()
+    }
 
     /// Top-level fields, and the form's font names.
     fn form(pdf: &[u8]) -> (Vec<Field>, Vec<String>) {
@@ -442,18 +571,35 @@ mod tests {
             [
                 row("date", "", Some(1)),
                 row("date", "", Some(1)),
-                row("Имя", "", Some(1)),
+                row("Имя", "/Helv 9 Tf 0 g", Some(1)),
+                row("pick", "", Some(1)),
                 row("date_2", "/Helv_2 0 Tf 0 g", Some(1)),
                 row("date_2", "/Helv_2 0 Tf 0 g", Some(1)),
-                row("Имя_2", "/Helv_2 0 Tf 0 g", Some(1)),
+                row("Имя_2", "/Helv_2 9 Tf 0 g", Some(1)),
+                row("pick_2", "/Helv_2 0 Tf 0 g", Some(1)),
             ]
         );
         assert_eq!(fonts, ["Helv", "Helv_2"]);
+        assert_eq!(options(&out).len(), 2);
+    }
+
+    #[test]
+    fn takes_the_first_appearance_with_its_resources_renamed() {
+        let files = vec![variants_with(""), variants()];
+        let out = merge(&Files::from_vecs(files)).unwrap();
+        assert_eq!(appearance(&out).as_deref(), Some("/Helv_2 0 Tf 0 g"));
+    }
+
+    #[test]
+    fn export_values_follow_the_widgets_kept() {
+        let parts = split(&Files::from_vecs(vec![variants()]), &[vec![1, 2], vec![0]]).unwrap();
+        assert_eq!(options(&parts[0]), [["No", "Maybe"]]);
+        assert_eq!(options(&parts[1]), [["Yes"]]);
     }
 
     #[test]
     fn a_part_without_fields_takes_none_of_the_form() {
-        let parts = split(&Files::from_vecs(vec![variants()]), &[vec![2], vec![0, 1]]).unwrap();
+        let parts = split(&Files::from_vecs(vec![variants()]), &[vec![3], vec![0, 1]]).unwrap();
         let text = String::from_utf8_lossy(&parts[0]);
         assert!(!text.contains("AcroForm") && !text.contains("HelveticaUnique"));
         let (fields, fonts) = form(&parts[1]);
@@ -462,7 +608,8 @@ mod tests {
             [
                 row("date", "", Some(1)),
                 row("date", "", Some(1)),
-                row("Имя", "", Some(1))
+                row("Имя", "/Helv 9 Tf 0 g", Some(1)),
+                row("pick", "", Some(1)),
             ]
         );
         assert_eq!(fonts, ["Helv"]);

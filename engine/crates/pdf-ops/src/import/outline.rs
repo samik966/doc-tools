@@ -46,7 +46,7 @@ impl<'a> NamedDests<'a> {
             .get::<Dict<'_>>(b"Names")
             .and_then(|names| names.get::<Dict<'_>>(b"Dests"))
         {
-            name_tree(&tree, &mut out, 0);
+            name_tree(src, &tree, &mut out, &mut HashSet::new(), 0);
         }
         // Sorted for lookups; where a name is defined twice, the first stays.
         let mut indexed: Vec<(usize, (Vec<u8>, Array<'a>))> = out.into_iter().enumerate().collect();
@@ -71,7 +71,13 @@ fn in_dict<'a>(dict: &Dict<'a>, key: &[u8]) -> Option<Array<'a>> {
         .or_else(|| dict.get::<Dict<'a>>(key)?.get::<Array<'a>>(b"D"))
 }
 
-fn name_tree<'a>(node: &Dict<'a>, out: &mut Vec<(Vec<u8>, Array<'a>)>, depth: usize) {
+fn name_tree<'a>(
+    src: &'a Source,
+    node: &Dict<'a>,
+    out: &mut Vec<(Vec<u8>, Array<'a>)>,
+    seen: &mut HashSet<ObjectIdentifier>,
+    depth: usize,
+) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -89,8 +95,15 @@ fn name_tree<'a>(node: &Dict<'a>, out: &mut Vec<(Vec<u8>, Array<'a>)>, depth: us
         }
     }
     if let Some(kids) = node.get::<Array<'a>>(b"Kids") {
-        for kid in kids.iter::<Dict<'a>>() {
-            name_tree(&kid, out, depth + 1);
+        // Each node once: a node listed twice would be read exponentially often.
+        for kid in kids.raw_iter() {
+            if let MaybeRef::Ref(kid) = kid {
+                if seen.insert(kid.into()) {
+                    if let Some(kid) = src.xref().get::<Dict<'a>>(kid.into()) {
+                        name_tree(src, &kid, out, seen, depth + 1);
+                    }
+                }
+            }
         }
     }
 }
@@ -195,7 +208,9 @@ impl Importer<'_> {
                     _ => None,
                 }
             }
-            _ if had_kids && kids.is_empty() => return None,
+            // A heading whose sections all went; an action leads out of the
+            // pages, and stays.
+            Target::None if had_kids && kids.is_empty() => return None,
             Target::Action(action) => Some((b"A".as_slice(), self.own(action))),
             Target::None => None,
         };
@@ -340,5 +355,44 @@ mod tests {
         assert_eq!(page(b"b"), Some(one));
         assert_eq!(page(b"c"), Some(two));
         assert_eq!(page(b"d"), None);
+    }
+
+    #[test]
+    fn reads_each_name_tree_node_once() {
+        // Each node lists the next twice: 2^33 visits if read every time.
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R /Names << /Dests 4 0 R >> >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 10 10] >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R >>".to_string(),
+        ];
+        for n in 4..40 {
+            objects.push(format!(
+                "<< /Names [(n{n}) [3 0 R /Fit]] /Kids [{0} 0 R {0} 0 R] >>",
+                n + 1
+            ));
+        }
+        objects.push("<< /Names [(last) [3 0 R /Fit]] >>".to_string());
+        let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
+        let doc = Source::new(build(&objects)).unwrap();
+        let dests = NamedDests::new(&doc);
+        assert!(dests.get(b"n4").is_some() && dests.get(b"n30").is_some());
+    }
+
+    #[test]
+    fn keeps_an_action_bookmark_whose_sections_went() {
+        let pdf = build(&[
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 10 10] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /Type /Outlines /First 6 0 R /Last 6 0 R /Count 2 >>",
+            "<< /Title (Site) /Parent 5 0 R /A << /S /URI /URI (https://example.com) >> /First 7 0 R /Last 7 0 R /Count 1 >>",
+            "<< /Title (Two) /Parent 6 0 R /Dest [4 0 R /Fit] >>",
+        ]);
+        let parts = crate::split(&crate::Files::from_vecs(vec![pdf]), &[vec![0]]).unwrap();
+        assert_eq!(
+            crate::test_util::outline(&parts[0]),
+            [(0, "Site".to_string(), None)]
+        );
     }
 }

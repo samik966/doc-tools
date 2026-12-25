@@ -307,7 +307,7 @@ struct Rewrites<'a> {
     /// Source objects left out: references to them become null, and arrays
     /// drop them (form fields with no widget on a page written).
     skip: HashSet<ObjectIdentifier>,
-    /// Top-level form fields written with changed entries.
+    /// Form fields written with changed entries.
     fields: Vec<(ObjectIdentifier, forms::Edit)>,
     /// Default-resource names (`/DR`) an earlier source took, and the names
     /// this source's entries take instead, in `/DA` strings too.
@@ -783,13 +783,11 @@ fn write_indirect(
                 .iter()
                 .find(|(field, _)| *field == id)
                 .map(|(_, e)| e);
-            for (key, value) in dict.entries() {
-                if !(key.as_ref() == b"T" && edit.is_some_and(|e| e.title.is_some())) {
-                    write_value(out.insert(Name(key.as_ref())), value, ctx);
-                }
-            }
+            write_entries(&mut out, &dict, ctx, &|key| {
+                edit.is_some_and(|e| e.replaces(key))
+            });
             if let Some(edit) = edit {
-                edit.write(&mut out, ctx);
+                edit.write(&mut out, &dict, ctx);
             }
         }
         // Reached through a stray reference: never drag in another page tree.
@@ -893,45 +891,7 @@ fn write_direct(obj: Obj<'_>, object: &Object<'_>, ctx: &mut Ctx<'_>) {
             None => obj.primitive(Str(s.as_bytes())),
         },
         Object::Name(n) => obj.primitive(Name(n.as_ref())),
-        Object::Dict(dict) => {
-            // A signature value is never encrypted (ISO 32000-2 §7.6.2).
-            let signature = matches!(
-                dict.get::<SrcName<'_>>(b"Type").as_deref(),
-                Some(b"Sig" | b"DocTimeStamp")
-            );
-            // A link's or a go-to action's named destination.
-            let named = |key: &[u8]| {
-                key == b"Dest"
-                    || (key == b"D" && dict.get::<SrcName<'_>>(b"S").as_deref() == Some(b"GoTo"))
-            };
-            let mut out = obj.dict();
-            for (key, value) in dict.entries() {
-                match value {
-                    MaybeRef::NotRef(Object::String(s))
-                        if signature && key.as_ref() == b"Contents" =>
-                    {
-                        out.pair(Name(b"Contents"), Str(s.as_bytes()));
-                    }
-                    // A field's or free text's default appearance names a
-                    // default resource, which may be renamed.
-                    MaybeRef::NotRef(Object::String(s))
-                        if key.as_ref() == b"DA" && !ctx.rewrites.renamed.is_empty() =>
-                    {
-                        let da = forms::rename(s.as_bytes(), &ctx.rewrites.renamed);
-                        let da = seal(ctx.crypt.as_deref_mut(), &da);
-                        out.pair(Name(b"DA"), Str(&da));
-                    }
-                    _ if named(key.as_ref()) => match outline::resolve(&value, ctx.rewrites) {
-                        Some(dest) => {
-                            let dest = Object::Array(dest);
-                            write_direct(out.insert(Name(key.as_ref())), &dest, ctx);
-                        }
-                        None => write_value(out.insert(Name(key.as_ref())), value, ctx),
-                    },
-                    _ => write_value(out.insert(Name(key.as_ref())), value, ctx),
-                }
-            }
-        }
+        Object::Dict(dict) => write_entries(&mut obj.dict(), dict, ctx, &|_| false),
         Object::Array(array) => {
             let mut out = obj.array();
             for value in array.raw_iter() {
@@ -944,6 +904,48 @@ fn write_direct(obj: Obj<'_>, object: &Object<'_>, ctx: &mut Ctx<'_>) {
         }
         // Streams are always indirect; a direct one is malformed.
         Object::Stream(_) => obj.primitive(Null),
+    }
+}
+
+/// A dictionary's entries, but those `leave` names.
+fn write_entries(
+    out: &mut pdf_writer::Dict<'_>,
+    dict: &Dict<'_>,
+    ctx: &mut Ctx<'_>,
+    leave: &dyn Fn(&[u8]) -> bool,
+) {
+    // A signature value is never encrypted (ISO 32000-2 §7.6.2).
+    let signature = matches!(
+        dict.get::<SrcName<'_>>(b"Type").as_deref(),
+        Some(b"Sig" | b"DocTimeStamp")
+    );
+    // A link's or a go-to action's named destination.
+    let named = |key: &[u8]| {
+        key == b"Dest" || (key == b"D" && dict.get::<SrcName<'_>>(b"S").as_deref() == Some(b"GoTo"))
+    };
+    for (key, value) in dict.entries().filter(|(key, _)| !leave(key.as_ref())) {
+        match value {
+            MaybeRef::NotRef(Object::String(s)) if signature && key.as_ref() == b"Contents" => {
+                out.pair(Name(b"Contents"), Str(s.as_bytes()));
+            }
+            // A field's or free text's default appearance names a
+            // default resource, which may be renamed.
+            MaybeRef::NotRef(Object::String(s))
+                if key.as_ref() == b"DA" && !ctx.rewrites.renamed.is_empty() =>
+            {
+                let da = forms::rename(s.as_bytes(), &ctx.rewrites.renamed);
+                let da = seal(ctx.crypt.as_deref_mut(), &da);
+                out.pair(Name(b"DA"), Str(&da));
+            }
+            _ if named(key.as_ref()) => match outline::resolve(&value, ctx.rewrites) {
+                Some(dest) => {
+                    let dest = Object::Array(dest);
+                    write_direct(out.insert(Name(key.as_ref())), &dest, ctx);
+                }
+                None => write_value(out.insert(Name(key.as_ref())), value, ctx),
+            },
+            _ => write_value(out.insert(Name(key.as_ref())), value, ctx),
+        }
     }
 }
 
