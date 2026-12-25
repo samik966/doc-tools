@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Cut the Word to PDF fonts into the files the docx engine downloads.
 
-Each face becomes two WOFF 1.0 files in web/src/engines/docx/fonts/:
+Each face becomes two WOFF 1.0 files in web/src/platform/fonts/ (shared by the
+docx and pdf engines):
 <face>.woff covers Latin text, <face>-ext.woff adds Greek, Cyrillic and
 Vietnamese (none for Caladea, which has no such glyphs: the engine falls back
 to Liberation Serif). Hinting and layout tables are dropped: the engine neither hints
@@ -86,7 +87,7 @@ def rename(font: TTFont) -> None:
 
 def main() -> None:
     root = Path(sys.argv[1] if len(sys.argv) > 1 else '/usr/share/fonts/truetype')
-    out = Path(__file__).resolve().parent.parent / 'web/src/engines/docx/fonts'
+    out = Path(__file__).resolve().parent.parent / 'web/src/platform/fonts'
     out.mkdir(parents=True, exist_ok=True)
     for family, pattern in FACES.items():
         for style, file_style in STYLES.items():

@@ -521,6 +521,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pdf-font"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide 0.8.9",
+ "pdf-writer",
+]
+
+[[package]]
 name = "pdf-image"
 version = "0.1.0"
 dependencies = [
@@ -535,6 +543,7 @@ dependencies = [
  "cbc",
  "hayro-syntax",
  "miniz_oxide 0.8.9",
+ "pdf-font",
  "pdf-image",
  "pdf-writer",
  "sha2",
@@ -874,6 +883,7 @@ version = "0.1.0"
 dependencies = [
  "hayro-syntax",
  "miniz_oxide 0.8.9",
+ "pdf-font",
  "pdf-image",
  "pdf-writer",
  "unicode-linebreak",

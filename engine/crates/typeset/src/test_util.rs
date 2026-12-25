@@ -4,10 +4,10 @@
 use crate::font::{FaceId, Font};
 use std::path::PathBuf;
 
-/// Raw bytes of a bundled font file, from `web/src/engines/docx/fonts`.
+/// Raw bytes of a bundled font file, from `web/src/platform/fonts`.
 pub fn font_bytes(face: FaceId, extended: bool) -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../web/src/engines/docx/fonts")
+        .join("../../../web/src/platform/fonts")
         .join(format!("{}.woff", face.file_name(extended)));
     std::fs::read(&path).unwrap_or_else(|e| panic!("font {}: {e}", path.display()))
 }

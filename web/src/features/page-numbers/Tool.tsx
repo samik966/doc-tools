@@ -20,6 +20,7 @@ const FORMATS = [
   { value: '{n} of {total}', label: '1 of 9' },
   { value: 'Page {n}', label: 'Page 1' },
   { value: 'Page {n} of {total}', label: 'Page 1 of 9' },
+  { value: 'custom', label: 'Custom' },
 ] as const;
 const EDGES = [
   { value: 'bottom', label: 'Bottom' },
@@ -37,9 +38,11 @@ const SIZES = [
 ] as const;
 /** Distance from the page edges, in points (about 1 cm). */
 const MARGIN = 28;
+const MAX_FORMAT = 60;
 
 export default function PageNumbers() {
   const [format, setFormat] = useState<(typeof FORMATS)[number]['value']>('{n}');
+  const [custom, setCustom] = useState('Page {n} of {total}');
   const [edge, setEdge] = useState<(typeof EDGES)[number]['value']>('bottom');
   const [align, setAlign] = useState<(typeof ALIGNS)[number]['value']>('center');
   const [size, setSize] = useState<(typeof SIZES)[number]['value']>('11');
@@ -58,11 +61,13 @@ export default function PageNumbers() {
   const { file } = input;
   const count = input.info.status === 'done' ? input.info.result : undefined;
   const plan = count === undefined ? undefined : planNumbers(fromPage, startAt, count);
+  const template = format === 'custom' ? custom.trim() : format;
+  const formatError = template.includes('{n}') ? undefined : 'Include {n} for the page number.';
 
   const run = () => {
-    if (!file || !plan?.ok) return;
+    if (!file || !plan?.ok || formatError) return;
     const options: PageNumberOptions = {
-      template: format,
+      template,
       position: `${edge}-${align}`,
       start: plan.start,
       firstPage: plan.firstPage,
@@ -82,6 +87,16 @@ export default function PageNumbers() {
       panel={
         <>
           <Choice label="Format" value={format} options={FORMATS} onChange={edit(setFormat)} />
+          {format === 'custom' && (
+            <Field
+              label="Custom format"
+              value={custom}
+              maxLength={MAX_FORMAT}
+              onChange={(e) => edit(setCustom)(e.currentTarget.value)}
+              hint="{n} is the page number, {total} the page count. Any Latin, Greek, Cyrillic or Vietnamese text."
+              error={formatError}
+            />
+          )}
           <Choice label="Edge" value={edge} options={EDGES} onChange={edit(setEdge)} />
           <Choice label="Alignment" value={align} options={ALIGNS} onChange={edit(setAlign)} />
           <Choice label="Size" value={size} options={SIZES} onChange={edit(setSize)} />
@@ -129,7 +144,7 @@ export default function PageNumbers() {
             ) : (
               <Button
                 variant="primary"
-                disabled={!plan?.ok || state.status === 'running'}
+                disabled={!plan?.ok || formatError !== undefined || state.status === 'running'}
                 onClick={run}
               >
                 Add page numbers

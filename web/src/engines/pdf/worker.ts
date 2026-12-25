@@ -6,6 +6,7 @@
 import { concat } from '@/platform/concat';
 import { deflate } from '@/platform/deflate';
 import { EngineError } from '@/platform/errors';
+import { fetchFont } from '@/platform/fonts';
 import { imageSamples } from '@/platform/image-samples';
 import { loadOnce } from '@/platform/load-once';
 import { exposeWorker, type Progress } from '@/platform/worker-rpc';
@@ -395,6 +396,7 @@ const api = {
   async pageNumbers(file: ArrayBuffer, o: PageNumberOptions): Promise<Uint8Array> {
     await load();
     const position = POSITIONS.indexOf(o.position);
+    const font = await stampFont(o.template, false);
     return wasm.page_numbers(
       new Uint8Array(file),
       o.template,
@@ -403,6 +405,7 @@ const api = {
       o.firstPage,
       o.size,
       o.margin,
+      font,
     );
   },
 
@@ -446,10 +449,20 @@ const api = {
 
   async watermark(file: ArrayBuffer, o: WatermarkOptions): Promise<Uint8Array> {
     await load();
-    return wasm.watermark(new Uint8Array(file), o.text, o.size ?? 0, o.opacity, o.diagonal);
+    const font = await stampFont(o.text, true);
+    return wasm.watermark(new Uint8Array(file), o.text, o.size ?? 0, o.opacity, o.diagonal, font);
   },
 };
 
 export type PdfWorkerApi = typeof api;
+
+/**
+ * The font a stamp's text needs beyond the standard Helvetica, downloaded
+ * (ADR 0020), or undefined when Helvetica can show it.
+ */
+async function stampFont(text: string, bold: boolean): Promise<Uint8Array | undefined> {
+  const name = wasm.stamp_font(text, bold);
+  return name ? fetchFont(name) : undefined;
+}
 
 exposeWorker(api, { memory: () => load.loaded()?.memory });

@@ -320,7 +320,7 @@ fn resolves_relationship_targets() {
 
 fn font_file(name: &str) -> Vec<u8> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../web/src/engines/docx/fonts")
+        .join("../../../web/src/platform/fonts")
         .join(format!("{name}.woff"));
     std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
