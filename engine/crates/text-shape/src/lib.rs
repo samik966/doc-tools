@@ -384,16 +384,17 @@ fn choose_fonts(faces: &[Face], text: &str) -> Result<Vec<usize>, Error> {
     // Letters first: their own script's font, or the first that has them.
     let mut last = None;
     for (at, c) in text.char_indices() {
-        let previous = last.replace(at);
+        let previous = last.replace((at, c));
         if is_letter(c) {
-            // A trailing jamo after a syllable joins it: in another font, it
-            // would be drawn apart, so its syllable's font must have it.
-            let base = previous
-                .and_then(|p| fonts.get(p).copied())
-                .filter(|&f| f != usize::MAX);
-            let font = match base {
-                Some(base) if trailing_jamo(c) => has(base, c).then_some(base),
-                _ => first(c),
+            // A trailing jamo after a precomposed syllable joins it: in
+            // another font, it would be drawn apart, so the syllable's font
+            // must have it. NFC text never has one there.
+            let syllable = previous
+                .filter(|&(_, p)| trailing_jamo(c) && ('\u{AC00}'..='\u{D7A3}').contains(&p))
+                .and_then(|(p, _)| fonts.get(p).copied());
+            let font = match syllable {
+                Some(base) => has(base, c).then_some(base),
+                None => first(c),
             }
             .ok_or(Error::MissingGlyph(c))?;
             if let Some(slot) = fonts.get_mut(at) {

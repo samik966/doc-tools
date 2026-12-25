@@ -384,3 +384,12 @@ fn keeps_tone_marks_and_trailing_jamo_with_their_syllable() {
         ids(&names, &["안"], None)
     );
 }
+
+#[test]
+fn draws_a_trailing_jamo_after_other_letters_from_its_own_font() {
+    // Liberation first: only the CJK font has the jamo.
+    let names = ["liberation-sans-regular-ext", "cjk-sample"];
+    let lines = run(&names, &["A\u{11ab}"]).unwrap();
+    let fonts: Vec<u8> = lines.lines[0].glyphs.iter().map(|g| g.font).collect();
+    assert_eq!(fonts, [0, 1]);
+}
