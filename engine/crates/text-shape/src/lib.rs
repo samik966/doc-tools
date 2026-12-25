@@ -394,9 +394,10 @@ fn choose_fonts(faces: &[Face], text: &str) -> Result<Vec<usize>, Error> {
             .into_iter()
             .flatten()
             .find(|&f| has(f, c))
-            .or_else(|| first(c))
-            // Format characters (joiners, direction marks) shape as nothing.
+            // Format characters (soft hyphens, joiners, direction marks)
+            // shape as nothing: in another font, they'd split the word.
             .or_else(|| ignorable(c).then(|| before.or(after).unwrap_or(0)))
+            .or_else(|| first(c))
             .ok_or(Error::MissingGlyph(c))?;
         if let Some(slot) = fonts.get_mut(at) {
             *slot = font;

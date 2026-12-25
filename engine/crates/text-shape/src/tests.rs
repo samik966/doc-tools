@@ -226,6 +226,25 @@ fn keeps_shared_indic_marks_with_their_letter() {
 }
 
 #[test]
+fn shapes_through_format_characters_the_script_font_lacks() {
+    let names = ["arabic-regular", "liberation-sans-regular-ext"];
+    let ids = |names: &[&str], text| {
+        let lines = run(names, &[text]).unwrap();
+        let line = &lines.lines[0];
+        assert!(line.glyphs.iter().all(|g| g.font == 0), "{text}: one font");
+        line.glyphs.iter().map(|g| g.id).collect::<Vec<_>>()
+    };
+    // The letters keep their joined forms: the word isn't split by font.
+    assert_eq!(ids(&names, "مس\u{AD}ودة"), ids(&names, "مسودة"));
+    assert_eq!(ids(&names, "مس\u{2060}ودة"), ids(&names, "مسودة"));
+    // A soft hyphen ends an Indic syllable, as in HarfBuzz: one font still.
+    ids(
+        &["devanagari-regular", "liberation-sans-regular-ext"],
+        "क्\u{AD}ष",
+    );
+}
+
+#[test]
 fn keeps_combining_marks_with_their_letter() {
     let names = ["arabic-regular", "liberation-sans-regular-ext"];
     assert_eq!(
