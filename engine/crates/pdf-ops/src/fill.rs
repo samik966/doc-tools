@@ -87,6 +87,8 @@ struct Node<'a> {
     /// Export values of a choice field's options, by option.
     exports: Vec<String>,
     widgets: Vec<(ObjectIdentifier, Dict<'a>)>,
+    /// For buttons, each widget's on state as stored (names needn't be UTF-8).
+    on: Vec<Option<Vec<u8>>>,
 }
 
 /// The form fields of a document, in the order of the form's field tree.
@@ -136,7 +138,7 @@ pub fn fill_form(
     if nodes.is_empty() {
         return Err(Error::NoForm);
     }
-    let mut changes = Vec::with_capacity(values.len());
+    let mut changes: Vec<(&Node<'_>, &str)> = Vec::with_capacity(values.len());
     for &(name, value) in values {
         let node = nodes
             .iter()
@@ -144,89 +146,147 @@ pub fn fill_form(
             .ok_or(Error::BadRequest)?;
         changes.push((node, value));
     }
-    let drawn: String = changes
-        .iter()
-        .filter(|(n, _)| matches!(n.field.kind, FieldKind::Text | FieldKind::Choice))
-        .flat_map(|(_, v)| v.chars())
-        .filter(|c| !c.is_control())
-        .collect();
+    let defaults = Defaults::of(&src);
+    let need_appearances = acro_form(&src)
+        .and_then(|f| f.get::<bool>(b"NeedAppearances"))
+        .unwrap_or(false);
+    // Text to draw: the new answers, and, when locking, answers stored
+    // without an appearance (or whose appearances the form says are stale).
+    let mut redraw: Vec<(&Node<'_>, &str)> = Vec::new();
+    for &(node, value) in &changes {
+        if matches!(node.field.kind, FieldKind::Text | FieldKind::Choice) {
+            redraw.push((node, value));
+        }
+    }
+    let changed = redraw.len();
+    if lock {
+        for node in &nodes {
+            let stale = need_appearances
+                || node
+                    .widgets
+                    .iter()
+                    .any(|(_, w)| normal_appearance(w, None).is_none());
+            let untouched = !changes.iter().any(|(n, _)| std::ptr::eq(*n, node));
+            if untouched
+                && stale
+                && !node.field.value.is_empty()
+                && matches!(node.field.kind, FieldKind::Text | FieldKind::Choice)
+            {
+                redraw.push((node, &node.field.value));
+            }
+        }
+    }
+    let text_of = |list: &[(&Node<'_>, &str)]| -> String {
+        list.iter()
+            .flat_map(|(_, v)| v.chars())
+            .filter(|c| !c.is_control())
+            .collect()
+    };
+    let drawn = text_of(redraw.get(..changed).unwrap_or_default());
     if pdf_font::scripts::needs_shaping(&drawn) {
         return Err(Error::UnsupportedText);
     }
-    let face = Face::for_text(&drawn, false, font)?;
+    // Stored answers the fonts can't show keep their old look.
+    let all = text_of(&redraw);
+    let face = match Face::for_text(&all, false, font) {
+        Ok(face) if !pdf_font::scripts::needs_shaping(&all) => face,
+        _ => {
+            redraw.truncate(changed);
+            Face::for_text(&drawn, false, font)?
+        }
+    };
 
     let mut out = Output::sized_for(file.size(0));
     let fonts = Fonts::new(&mut out, &face);
-    let defaults = Defaults::of(&src);
-    // Widget → its new normal appearance and box, for locking.
+    // Widget → its new normal appearance and box.
     let mut appearances: Vec<(ObjectIdentifier, Ref, [f32; 6], [f32; 4])> = Vec::new();
     // Object → entries it's written with.
     let mut entries: Vec<(ObjectIdentifier, Vec<Entry>)> = Vec::new();
+    // Entries of the form dictionary.
+    let mut form_entries: Vec<Entry> = Vec::new();
     // Widget → the state it shows, for buttons.
     let mut states: Vec<(ObjectIdentifier, Vec<u8>)> = Vec::new();
     let mut importer = out.importer(&src);
 
+    for (k, &(node, value)) in redraw.iter().enumerate() {
+        let f = &node.field;
+        let mut shown = value;
+        if k < changed {
+            if f.read_only {
+                return Err(Error::BadRequest);
+            }
+            let stored = if f.kind == FieldKind::Choice {
+                let at = f
+                    .options
+                    .iter()
+                    .position(|o| o == value)
+                    .filter(|_| !value.is_empty());
+                match at {
+                    Some(i) => node.exports.get(i).map_or(value, String::as_str),
+                    // A drop-down that takes typed text (`Edit`) keeps it.
+                    None if f.combo && flags(&src, &node.dict) & EDIT != 0 => value,
+                    None if value.is_empty() => "",
+                    None => return Err(Error::BadRequest),
+                }
+            } else {
+                value
+            };
+            if f.max_len > 0 && value.chars().count() > f.max_len as usize {
+                return Err(Error::BadRequest);
+            }
+            // A rich text value (`/RV`) would show instead of the new one.
+            let mut set: Vec<Entry> =
+                vec![(b"V", Some(Value::Str(encode_text(stored)))), (b"RV", None)];
+            if f.kind == FieldKind::Choice {
+                set.push((b"I", None));
+            }
+            push(&mut entries, node.id, set);
+        } else {
+            shown = &f.value;
+        }
+        for (id, widget) in &node.widgets {
+            let look = Look::of(&src, &node.dict, widget, &defaults);
+            let xobject = importer.output().alloc();
+            let bbox = look.write(importer.output(), xobject, &face, &fonts, f, shown);
+            push(
+                &mut entries,
+                *id,
+                vec![(b"AP", Some(Value::Appearance(xobject)))],
+            );
+            appearances.push((*id, xobject, look.matrix, bbox));
+        }
+    }
+
     for &(node, value) in &changes {
         let f = &node.field;
-        if f.read_only {
-            return Err(Error::BadRequest);
-        }
         match f.kind {
-            FieldKind::Text | FieldKind::Choice => {
-                let (stored, shown) = if f.kind == FieldKind::Choice {
-                    let at = f
-                        .options
-                        .iter()
-                        .position(|o| o == value)
-                        .filter(|_| !value.is_empty());
-                    match at {
-                        Some(i) => (node.exports.get(i).map_or(value, String::as_str), value),
-                        // A drop-down that takes typed text (`Edit`) keeps it.
-                        None if f.combo && flags(&src, &node.dict) & EDIT != 0 => (value, value),
-                        None if value.is_empty() => ("", ""),
-                        None => return Err(Error::BadRequest),
-                    }
-                } else {
-                    (value, value)
-                };
-                if f.max_len > 0 && value.chars().count() > f.max_len as usize {
-                    return Err(Error::BadRequest);
-                }
-                let mut set: Vec<Entry> = vec![(b"V", Some(Value::Str(encode_text(stored))))];
-                if f.kind == FieldKind::Choice {
-                    set.push((b"I", None));
-                }
-                push(&mut entries, node.id, set);
-                for (id, widget) in &node.widgets {
-                    let look = Look::of(&src, &node.dict, widget, &defaults);
-                    let xobject = importer.output().alloc();
-                    let bbox = look.write(importer.output(), xobject, &face, &fonts, f, shown);
-                    push(
-                        &mut entries,
-                        *id,
-                        vec![(b"AP", Some(Value::Appearance(xobject)))],
-                    );
-                    appearances.push((*id, xobject, look.matrix, bbox));
-                }
-            }
+            FieldKind::Text | FieldKind::Choice => {}
             FieldKind::CheckBox | FieldKind::Radio => {
-                let on = !value.is_empty() && value != "Off";
-                if on && !f.options.iter().any(|o| o == value) {
+                if f.read_only {
                     return Err(Error::BadRequest);
                 }
-                let v = if on { value } else { "Off" };
-                push(
-                    &mut entries,
-                    node.id,
-                    vec![(b"V", Some(Value::Name(v.as_bytes().to_vec())))],
-                );
-                for ((id, _), w) in node.widgets.iter().zip(&node.field.widgets) {
-                    let state = if on && w.on.as_deref() == Some(value) {
-                        value
-                    } else {
-                        "Off"
+                // The state as stored, found by the name shown.
+                let on = if value.is_empty() || value == "Off" {
+                    None
+                } else {
+                    let at = f
+                        .widgets
+                        .iter()
+                        .position(|w| w.on.as_deref() == Some(value));
+                    let raw = at.and_then(|i| node.on.get(i)).cloned().flatten();
+                    Some(raw.ok_or(Error::BadRequest)?)
+                };
+                let v = on.clone().unwrap_or_else(|| b"Off".to_vec());
+                push(&mut entries, node.id, vec![(b"V", Some(Value::Name(v)))]);
+                for ((id, widget), raw) in node.widgets.iter().zip(&node.on) {
+                    let state = match (&on, raw) {
+                        (Some(on), Some(raw)) if on == raw => on.clone(),
+                        _ => b"Off".to_vec(),
                     };
-                    let state = state.as_bytes().to_vec();
+                    if !widget.contains_key(b"AP") {
+                        // Viewers draw it; locking draws a mark below.
+                        form_entries.push((b"NeedAppearances", Some(Value::Bool(true))));
+                    }
                     push(
                         &mut entries,
                         *id,
@@ -242,47 +302,69 @@ pub fn fill_form(
     let count = src.pages().len();
     let mut specs: Vec<PageSpec> = (0..count).map(PageSpec::from).collect();
     if lock {
-        let mut placed: Vec<Vec<(Ref, [f32; 6])>> = vec![Vec::new(); count];
-        let mut widgets = Vec::new();
+        // Buttons shown on with no appearance for it get a mark.
         for node in &nodes {
-            for ((id, dict), w) in node.widgets.iter().zip(&node.field.widgets) {
-                widgets.push(*id);
-                if hidden(dict) {
-                    continue;
-                }
-                let drawn = match appearances.iter().find(|a| a.0 == *id) {
-                    Some(&(_, xobject, matrix, bbox)) => {
-                        Some((xobject, place(matrix, bbox, w.rect)))
-                    }
-                    None => {
-                        let state = states
-                            .iter()
-                            .find(|s| s.0 == *id)
-                            .map(|s| s.1.clone())
-                            .or_else(|| {
-                                dict.get::<SrcName<'_>>(b"AS").map(|s| s.as_ref().to_vec())
-                            });
-                        normal_appearance(dict, state.as_deref()).map(|stream| {
-                            let (matrix, bbox) = frame(stream.dict());
-                            let xobject = importer.target(stream.obj_id());
-                            (xobject, place(matrix, bbox, w.rect))
-                        })
-                    }
-                };
-                if let (Some(d), Some(page)) = (drawn, placed.get_mut(w.page)) {
-                    page.push(d);
+            if !matches!(node.field.kind, FieldKind::CheckBox | FieldKind::Radio) {
+                continue;
+            }
+            for ((id, widget), raw) in node.widgets.iter().zip(&node.on) {
+                let state = shown_state(&states, *id, widget);
+                if state.is_some()
+                    && state == *raw
+                    && normal_appearance(widget, state.as_deref()).is_none()
+                {
+                    let [x0, y0, x1, y1] = rect(widget);
+                    let xobject = importer.output().alloc();
+                    let radio = node.field.kind == FieldKind::Radio;
+                    let bbox = write_mark(importer.output(), xobject, x1 - x0, y1 - y0, radio);
+                    appearances.push((*id, xobject, IDENTITY, bbox));
                 }
             }
         }
-        for (spec, page) in specs.iter_mut().zip(&placed) {
-            if page.is_empty() {
+        let mut widgets = Vec::new();
+        for (spec, page) in specs.iter_mut().zip(src.pages().iter()) {
+            let mut drawn: Vec<(Ref, [f32; 6])> = Vec::new();
+            for annot in page
+                .raw()
+                .get::<Array<'_>>(b"Annots")
+                .iter()
+                .flat_map(Array::raw_iter)
+            {
+                let MaybeRef::Ref(r) = annot else { continue };
+                let id = ObjectIdentifier::from(r);
+                let Some(widget) = src.xref().get::<Dict<'_>>(id) else {
+                    continue;
+                };
+                if widget.get::<SrcName<'_>>(b"Subtype").as_deref() != Some(b"Widget") {
+                    continue;
+                }
+                widgets.push(id);
+                if hidden(&widget) {
+                    continue;
+                }
+                let at = rect(&widget);
+                match appearances.iter().find(|a| a.0 == id) {
+                    Some(&(_, xobject, matrix, bbox)) => {
+                        drawn.push((xobject, place(matrix, bbox, at)));
+                    }
+                    None => {
+                        let state = shown_state(&states, id, &widget);
+                        if let Some(stream) = normal_appearance(&widget, state.as_deref()) {
+                            let (matrix, bbox) = frame(stream.dict());
+                            let xobject = importer.target(stream.obj_id());
+                            drawn.push((xobject, place(matrix, bbox, at)));
+                        }
+                    }
+                }
+            }
+            if drawn.is_empty() {
                 continue;
             }
             let Some(g) = Geometry::of(&src, *spec) else {
                 continue;
             };
             let mut content = Content::new();
-            for (i, (_, m)) in page.iter().enumerate() {
+            for (i, (_, m)) in drawn.iter().enumerate() {
                 content.save_state();
                 content.transform(*m);
                 content.x_object(Name(format!("W{i}").as_bytes()));
@@ -294,7 +376,7 @@ pub fn fill_form(
             form.bbox(Rect::new(g.x0, g.y0, g.x1, g.y1));
             let mut resources = form.resources();
             let mut x_objects = resources.x_objects();
-            for (i, (xobject, _)) in page.iter().enumerate() {
+            for (i, (xobject, _)) in drawn.iter().enumerate() {
                 x_objects.pair(Name(format!("W{i}").as_bytes()), *xobject);
             }
             drop(x_objects);
@@ -306,10 +388,16 @@ pub fn fill_form(
         importer.skip_catalog_entries(&[b"AcroForm"]);
     } else {
         // An XFA form would show instead of the fields just filled.
-        if let Some(form) = acro_form(&src).filter(|f| f.contains_key(b"XFA")) {
-            match form.obj_id() {
-                Some(id) => push(&mut entries, id, vec![(b"XFA", None)]),
-                None => importer.set_form_entries(vec![(b"XFA", None)]),
+        if acro_form(&src).is_some_and(|f| f.contains_key(b"XFA")) {
+            form_entries.push((b"XFA", None));
+        }
+        form_entries.dedup_by(|a, b| a.0 == b.0);
+        if !form_entries.is_empty() {
+            // The form is an object of its own, or written with the catalog.
+            let root = src.xref().get::<Dict<'_>>(src.xref().root_id());
+            match root.and_then(|r| r.get_ref(b"AcroForm")) {
+                Some(r) => push(&mut entries, r.into(), form_entries),
+                None => importer.set_form_entries(form_entries),
             }
         }
         for (id, set) in entries {
@@ -321,6 +409,58 @@ pub fn fill_form(
     importer.pages(&specs);
     importer.finish();
     Ok(out.finish())
+}
+
+/// The state a button widget shows: as set here, or as stored.
+fn shown_state(
+    states: &[(ObjectIdentifier, Vec<u8>)],
+    id: ObjectIdentifier,
+    widget: &Dict<'_>,
+) -> Option<Vec<u8>> {
+    states
+        .iter()
+        .find(|s| s.0 == id)
+        .map(|s| s.1.clone())
+        .or_else(|| {
+            widget
+                .get::<SrcName<'_>>(b"AS")
+                .map(|s| s.as_ref().to_vec())
+        })
+}
+
+/// Write a check mark (or, for a radio button, a dot) filling a `w` × `h`
+/// box as form XObject `id`, for a button stored without an appearance.
+fn write_mark(out: &mut Output, id: Ref, w: f32, h: f32, radio: bool) -> [f32; 4] {
+    let (w, h) = (w.max(0.0), h.max(0.0));
+    let side = w.min(h);
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let mut content = Content::new();
+    content.set_fill_gray(0.0);
+    if radio {
+        // A circle of four Bézier arcs (§8.5.2.2), radius a quarter side.
+        let r = side / 4.0;
+        let k = r * 0.552_284_8;
+        content.move_to(cx + r, cy);
+        content.cubic_to(cx + r, cy + k, cx + k, cy + r, cx, cy + r);
+        content.cubic_to(cx - k, cy + r, cx - r, cy + k, cx - r, cy);
+        content.cubic_to(cx - r, cy - k, cx - k, cy - r, cx, cy - r);
+        content.cubic_to(cx + k, cy - r, cx + r, cy - k, cx + r, cy);
+        content.fill_nonzero();
+    } else {
+        let s = side * 0.8;
+        let (x, y) = (cx - s / 2.0, cy - s / 2.0);
+        content.set_stroke_gray(0.0);
+        content.set_line_width((side / 8.0).max(0.5));
+        content.move_to(x + s * 0.1, y + s * 0.5);
+        content.line_to(x + s * 0.4, y + s * 0.15);
+        content.line_to(x + s * 0.9, y + s * 0.85);
+        content.stroke();
+    }
+    let content = content.finish();
+    out.writer()
+        .form_xobject(id, &content)
+        .bbox(Rect::new(0.0, 0.0, w, h));
+    [0.0, 0.0, w, h]
 }
 
 /// Add `set` to the entries `id` is written with: a field and its only
@@ -474,6 +614,10 @@ fn node<'a>(
         _ => return None,
     };
     let v = owner(src, &dict, b"V");
+    let stored = v
+        .as_ref()
+        .and_then(|d| d.get::<SrcName<'_>>(b"V"))
+        .map(|n| n.as_ref().to_vec());
     let mut options = Vec::new();
     let mut exports = Vec::new();
     let value = match kind {
@@ -488,7 +632,7 @@ fn node<'a>(
                     Object::String(s) => (s.clone(), s),
                     Object::Array(pair) => {
                         let mut it = pair.iter::<SrcString<'_>>();
-                        let export = it.next()?;
+                        let Some(export) = it.next() else { continue };
                         (export.clone(), it.next().unwrap_or(export))
                     }
                     _ => continue,
@@ -513,8 +657,8 @@ fn node<'a>(
         }
         FieldKind::CheckBox | FieldKind::Radio => v
             .and_then(|d| d.get::<SrcName<'_>>(b"V"))
-            .map(|n| String::from_utf8_lossy(n.as_ref()).into_owned())
-            .filter(|n| n != "Off")
+            .filter(|n| n.as_ref() != b"Off")
+            .map(|n| name_text(n.as_ref()))
             .unwrap_or_default(),
         FieldKind::Button | FieldKind::Signature => String::new(),
     };
@@ -523,13 +667,15 @@ fn node<'a>(
         .map_or(0, |n| n.as_f64().max(0.0) as u32);
     let mut placed = Vec::with_capacity(widgets.len());
     let mut kept = Vec::with_capacity(widgets.len());
+    let mut raw_on = Vec::with_capacity(widgets.len());
+
     for (wid, widget) in widgets {
         let Some(&(_, page)) = pages.iter().find(|p| p.0 == wid) else {
             continue;
         };
-        let on = matches!(kind, FieldKind::CheckBox | FieldKind::Radio)
-            .then(|| on_state(&widget))
-            .flatten();
+        let raw = matches!(kind, FieldKind::CheckBox | FieldKind::Radio)
+            .then(|| on_state(&widget, stored.as_deref()));
+        let on = raw.as_deref().map(name_text);
         if let Some(on) = &on {
             if !options.contains(on) {
                 options.push(on.clone());
@@ -541,6 +687,7 @@ fn node<'a>(
             on,
         });
         kept.push((wid, widget));
+        raw_on.push(raw);
     }
     Some(Node {
         field: Field {
@@ -558,17 +705,41 @@ fn node<'a>(
         dict,
         exports,
         widgets: kept,
+        on: raw_on,
     })
 }
 
-/// A button widget's on state: its normal appearance's state other than `Off`.
-fn on_state(widget: &Dict<'_>) -> Option<String> {
-    let states = widget.get::<Dict<'_>>(b"AP")?.get::<Dict<'_>>(b"N")?;
-    let on = states
-        .keys()
-        .find(|k| k.as_ref() != b"Off")
-        .map(|k| String::from_utf8_lossy(k.as_ref()).into_owned());
-    on
+/// A button widget's on state, as stored: its normal appearance's state
+/// other than `Off`; without appearances, the state it or its field's value
+/// (`stored`) names, or the usual `Yes`.
+fn on_state(widget: &Dict<'_>, stored: Option<&[u8]>) -> Vec<u8> {
+    let named = widget
+        .get::<Dict<'_>>(b"AP")
+        .and_then(|ap| ap.get::<Dict<'_>>(b"N"))
+        .and_then(|states| {
+            let on = states
+                .keys()
+                .find(|k| k.as_ref() != b"Off")
+                .map(|k| k.as_ref().to_vec());
+            on
+        });
+    named
+        .or_else(|| {
+            widget
+                .get::<SrcName<'_>>(b"AS")
+                .map(|s| s.as_ref().to_vec())
+                .filter(|s| s != b"Off")
+        })
+        .or_else(|| stored.filter(|s| *s != b"Off").map(<[u8]>::to_vec))
+        .unwrap_or_else(|| b"Yes".to_vec())
+}
+
+/// A name as text: UTF-8 when it is, else Latin-1, so every name shows.
+fn name_text(name: &[u8]) -> String {
+    match std::str::from_utf8(name) {
+        Ok(text) => text.to_owned(),
+        Err(_) => name.iter().map(|&b| char::from(b)).collect(),
+    }
 }
 
 /// Numbers of an array, normalised as a rectangle: x0, y0, x1, y1.
@@ -878,7 +1049,13 @@ fn set_colour(content: &mut Content, colour: &[f32], stroke: bool) -> bool {
 fn wrap(face: &Face, text: &str, size: f32, room: f32) -> Vec<String> {
     let fits = |s: &str| face.width(s) * size <= room;
     let mut lines = Vec::new();
+    let text = text.replace("\r\n", "\n");
     for paragraph in text.split(['\n', '\r']) {
+        let paragraph: String = paragraph
+            .chars()
+            .map(|c| if c == '\t' { ' ' } else { c })
+            .filter(|c| !c.is_control())
+            .collect();
         let mut current = String::new();
         for word in paragraph.split(' ') {
             let joined = if current.is_empty() {
@@ -963,18 +1140,25 @@ mod tests {
             "<< /FT /Tx /Ff 4096 /T (notes) /Type /Annot /Subtype /Widget /Rect [10 100 210 200] /F 4 >>",
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
         ];
+        build(&objects, &["0 0 1 rg 0 0 12 12 re f", ""])
+    }
+
+    /// A PDF of `objects`, numbered from 1, then form XObjects of 12 × 12
+    /// drawing `streams`, numbered on.
+    fn build(objects: &[&str], streams: &[&str]) -> Vec<u8> {
         let mut pdf = b"%PDF-1.7\n".to_vec();
         let mut offsets = Vec::new();
         for (i, body) in objects.iter().enumerate() {
             offsets.push(pdf.len());
             pdf.extend(format!("{} 0 obj\n{body}\nendobj\n", i + 1).bytes());
         }
-        for (i, data) in ["0 0 1 rg 0 0 12 12 re f", ""].iter().enumerate() {
+        let first = objects.len() + 1;
+        for (i, data) in streams.iter().enumerate() {
             offsets.push(pdf.len());
             pdf.extend(
                 format!(
                     "{} 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 12 12] /Length {} >>\nstream\n{data}\nendstream\nendobj\n",
-                    i + 12,
+                    i + first,
                     data.len()
                 )
                 .bytes(),
@@ -1105,6 +1289,123 @@ mod tests {
         let out = fill(&[("agree", "Yes")], false);
         let out = fill_form(&files(out), &[("agree", "")], false, None).unwrap();
         assert_eq!(form_fields(&files(out)).unwrap()[1].value, "");
+    }
+
+    /// A one-page document whose form holds the fields `fields` (objects 4
+    /// on, each a widget on the page), with the form dictionary `form`
+    /// (`/Fields` added), and then a 12 × 12 appearance stream.
+    fn custom(form: &str, fields: &[&str]) -> Vec<u8> {
+        let ids: Vec<String> = (4..4 + fields.len()).map(|i| format!("{i} 0 R")).collect();
+        let ids = ids.join(" ");
+        let catalog =
+            format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{ids}] {form} >> >>");
+        let page =
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Annots [{ids}] >>");
+        let mut objects = vec![
+            catalog.as_str(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            page.as_str(),
+        ];
+        objects.extend_from_slice(fields);
+        build(&objects, &["0 0 12 12 re f"])
+    }
+
+    #[test]
+    fn wraps_tabs_and_windows_line_breaks() {
+        let face = Face::for_text("", false, None).unwrap();
+        let lines = wrap(&face, "Item\tQty\r\nApples\t3", 10.0, 500.0);
+        assert_eq!(lines, ["Item Qty", "Apples 3"]);
+    }
+
+    #[test]
+    fn skips_a_malformed_option() {
+        let pdf = custom(
+            "",
+            &["<< /FT /Ch /Ff 131072 /T (c) /Opt [[(a) (A)] [] [/x] [(b) (B)]] /Subtype /Widget /Rect [0 0 50 20] >>"],
+        );
+        let fields = form_fields(&files(pdf)).unwrap();
+        assert_eq!(fields[0].options, ["A", "B"]);
+    }
+
+    #[test]
+    fn locking_removes_widgets_of_unread_fields() {
+        let pdf = custom(
+            "",
+            &[
+                "<< /FT /Tx /T (a) /Subtype /Widget /Rect [0 0 50 20] >>",
+                "<< /T (odd) /Subtype /Widget /Rect [0 30 50 50] >>",
+            ],
+        );
+        let out = fill_form(&files(pdf), &[("a", "x")], true, None).unwrap();
+        qpdf_check(&out);
+        assert!(!String::from_utf8_lossy(&out).contains("/Widget"));
+    }
+
+    #[test]
+    fn keeps_state_names_that_are_not_utf8() {
+        let pdf = custom(
+            "",
+            &["<< /FT /Btn /T (ok) /V /Off /AS /Off /Subtype /Widget /Rect [0 0 12 12] /AP << /N << /S#ED 5 0 R /Off 5 0 R >> >> >>"],
+        );
+        let fields = form_fields(&files(pdf.clone())).unwrap();
+        assert_eq!(fields[0].options, ["S\u{ed}"]);
+        let out = fill_form(&files(pdf), &[("ok", "S\u{ed}")], false, None).unwrap();
+        assert!(String::from_utf8_lossy(&out).contains("/AS/S#ED"));
+    }
+
+    #[test]
+    fn ticks_a_check_box_without_appearances() {
+        let pdf = custom(
+            "",
+            &["<< /FT /Btn /T (ok) /Subtype /Widget /Rect [0 0 12 12] >>"],
+        );
+        assert_eq!(
+            form_fields(&files(pdf.clone())).unwrap()[0].options,
+            ["Yes"]
+        );
+        let out = fill_form(&files(pdf.clone()), &[("ok", "Yes")], false, None).unwrap();
+        qpdf_check(&out);
+        assert!(String::from_utf8_lossy(&out).contains("/NeedAppearances true"));
+        let out = fill_form(&files(pdf), &[("ok", "Yes")], true, None).unwrap();
+        qpdf_check(&out);
+        assert!(
+            String::from_utf8_lossy(&out).contains(" l\n"),
+            "a drawn tick"
+        );
+    }
+
+    #[test]
+    fn drops_the_rich_value() {
+        let pdf = custom(
+            "",
+            &["<< /FT /Tx /Ff 33554432 /T (r) /V (Old) /RV (<body>Old</body>) /Subtype /Widget /Rect [0 0 90 20] >>"],
+        );
+        let out = fill_form(&files(pdf), &[("r", "New")], false, None).unwrap();
+        let text = String::from_utf8_lossy(&out);
+        assert!(!text.contains("/RV"));
+        assert!(text.contains("(New)"));
+    }
+
+    #[test]
+    fn removes_xfa_from_a_form_in_the_catalog() {
+        let pdf = custom(
+            "/XFA [(x) 1 0 R]",
+            &["<< /FT /Tx /T (a) /Subtype /Widget /Rect [0 0 50 20] >>"],
+        );
+        let out = fill_form(&files(pdf), &[("a", "x")], false, None).unwrap();
+        qpdf_check(&out);
+        assert!(!String::from_utf8_lossy(&out).contains("/XFA"));
+    }
+
+    #[test]
+    fn locking_draws_answers_stored_without_appearances() {
+        let pdf = custom(
+            "/NeedAppearances true",
+            &["<< /FT /Tx /T (n) /V (Jane Doe) /Subtype /Widget /Rect [0 0 120 20] >>"],
+        );
+        let out = fill_form(&files(pdf), &[], true, None).unwrap();
+        qpdf_check(&out);
+        assert!(String::from_utf8_lossy(&out).contains("(Jane Doe) Tj"));
     }
 
     #[test]

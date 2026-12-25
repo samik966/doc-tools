@@ -343,6 +343,7 @@ pub(crate) enum Value {
     Name(Vec<u8>),
     /// Text, encrypted with the output.
     Str(Vec<u8>),
+    Bool(bool),
     /// An appearance dictionary with this normal appearance.
     Appearance(Ref),
 }
@@ -352,6 +353,7 @@ impl Value {
         match self {
             Value::Name(name) => obj.primitive(Name(name)),
             Value::Str(text) => obj.primitive(Str(&seal(ctx.crypt.as_deref_mut(), text))),
+            Value::Bool(b) => obj.primitive(*b),
             Value::Appearance(r) => {
                 obj.dict().pair(Name(b"N"), *r);
             }
@@ -907,6 +909,15 @@ fn write_indirect(
             }
             write_filters(&mut out, dict, ctx);
         }
+        // Reached through a stray reference: never drag in another page tree.
+        Object::Dict(dict)
+            if matches!(
+                dict.get::<SrcName<'_>>(b"Type").as_deref(),
+                Some(b"Pages" | b"Catalog")
+            ) =>
+        {
+            pdf.indirect(target).primitive(Null);
+        }
         Object::Dict(dict) if ctx.rewrites.edited.contains(&id) => {
             let rewrites = ctx.rewrites;
             let mut out = pdf.indirect(target).dict();
@@ -925,15 +936,6 @@ fn write_indirect(
                     edit.write(&mut out, &dict, ctx);
                 }
             }
-        }
-        // Reached through a stray reference: never drag in another page tree.
-        Object::Dict(dict)
-            if matches!(
-                dict.get::<SrcName<'_>>(b"Type").as_deref(),
-                Some(b"Pages" | b"Catalog")
-            ) =>
-        {
-            pdf.indirect(target).primitive(Null);
         }
         other => write_direct(pdf.indirect(target), &other, ctx),
     }
