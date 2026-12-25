@@ -366,22 +366,22 @@ fn choose_fonts(faces: &[Face], text: &str) -> Result<Vec<usize>, Error> {
         if is_letter(c) {
             continue;
         }
-        let before = chars
-            .get(..i)
-            .unwrap_or_default()
+        let earlier = chars.get(..i).unwrap_or_default();
+        let before = earlier
             .iter()
             .rev()
-            .filter_map(|&(a, _)| fonts.get(a).copied())
-            .find(|&f| f != usize::MAX);
+            .find(|&&(_, c)| is_letter(c))
+            .and_then(|&(a, _)| fonts.get(a).copied());
         let after = chars
             .get(i + 1..)
             .unwrap_or_default()
             .iter()
             .find(|&&(_, c)| is_letter(c))
             .and_then(|&(a, _)| fonts.get(a).copied());
-        // A combining mark goes with its letter, in that letter's font: on
-        // its own, it would be shaped with no base.
-        if let (true, Some(base)) = (combining(c), before) {
+        // A combining mark goes with the character before it, in that
+        // character's font: on its own, it would be shaped with no base.
+        let base = earlier.last().and_then(|&(a, _)| fonts.get(a).copied());
+        if let (true, Some(base)) = (combining(c), base) {
             if !has(base, c) {
                 return Err(Error::MissingGlyph(c));
             }
@@ -448,7 +448,8 @@ fn mirror(c: char) -> Option<char> {
 
 /// Combining marks outside the scripts' own blocks (accents, mostly).
 fn combining(c: char) -> bool {
-    matches!(u32::from(c), 0x300..=0x36F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
+    pdf_font::scripts::shared_mark(c)
+        || matches!(u32::from(c), 0x300..=0x36F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
 }
 
 /// Default-ignorable format characters a font needn't have.

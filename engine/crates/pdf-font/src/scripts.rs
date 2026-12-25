@@ -5,6 +5,12 @@
 
 const DANDA: (u32, u32) = (0x0964, 0x0965);
 
+/// The stress and Vedic marks that Indic scripts share, though Unicode puts
+/// them in Devanagari's blocks: a mark goes with the letter it sits on.
+pub fn shared_mark(c: char) -> bool {
+    matches!(u32::from(c), 0x0951..=0x0954 | 0x1CD0..=0x1CFF)
+}
+
 /// Script → its Unicode blocks. A character belongs to the first script
 /// whose blocks hold it.
 pub const SCRIPTS: &[(&str, &[(u32, u32)])] = &[
@@ -46,7 +52,7 @@ pub const SCRIPTS: &[(&str, &[(u32, u32)])] = &[
 /// beside them.
 pub fn script(c: char) -> Option<&'static str> {
     let c = u32::from(c);
-    if (DANDA.0..=DANDA.1).contains(&c) {
+    if (DANDA.0..=DANDA.1).contains(&c) || shared_mark(char::from_u32(c)?) {
         return None;
     }
     SCRIPTS
@@ -121,6 +127,12 @@ mod tests {
             ["bengali-bold", "liberation-sans-bold-ext"]
         );
         assert_eq!(fonts_for("गोपनीय मसौदा", true), ["devanagari-bold"]);
+        // A shared Indic mark belongs to no script: it follows its letter.
+        assert_eq!(script('\u{951}'), None);
+        assert_eq!(
+            fonts_for("ক\u{951}", false),
+            ["bengali-regular", "liberation-sans-regular-ext"]
+        );
         assert!(!needs_shaping("Страница 3"));
     }
 

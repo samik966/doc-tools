@@ -192,6 +192,32 @@ fn names_mirrored_brackets_in_right_to_left_text() {
 }
 
 #[test]
+fn draws_digits_in_the_font_of_the_letter_before_them() {
+    let names = ["arabic-regular", "liberation-sans-regular-ext"];
+    // Noto Arabic has no '/': it falls back, the digits after it don't.
+    for text in ["صفحة 3/10", "صفحة (3)"] {
+        let lines = run(&names, &[text]).unwrap();
+        let shown = texts(&lines, &lines.lines[0]);
+        for (g, t) in lines.lines[0].glyphs.iter().zip(&shown) {
+            if t.chars().all(|c| c.is_ascii_digit()) && !t.is_empty() {
+                assert_eq!(g.font, 0, "{text}: {t}");
+            }
+        }
+    }
+}
+
+#[test]
+fn keeps_shared_indic_marks_with_their_letter() {
+    // U+0951 is in Devanagari's block: after ক it isn't drawn on its own
+    // from the Devanagari font.
+    let names = ["bengali-regular", "devanagari-regular"];
+    let error = run(&names, &["ক\u{951}"]);
+    assert_eq!(error.unwrap_err(), Error::MissingGlyph('\u{951}'));
+    let lines = run(&["devanagari-regular"], &["क\u{951}"]).unwrap();
+    assert!(lines.lines[0].glyphs.iter().all(|g| g.font == 0));
+}
+
+#[test]
 fn keeps_combining_marks_with_their_letter() {
     let names = ["arabic-regular", "liberation-sans-regular-ext"];
     assert_eq!(

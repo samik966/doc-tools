@@ -32,7 +32,7 @@ Option 2, with `harfrust` (the HarfBuzz project's Rust port) for shaping and `un
 - `fonts_for(text, bold)` lists the script fonts the text needs, in order of first use, then Liberation Sans for any other letters.
 - Each letter takes the first font in the list that has it.
 - Digits, spaces and punctuation take the font of the letter before them (or else after them) when that font has them, so "पृष्ठ 3" stays in one design.
-- A combining accent goes with its letter, in that letter's font, or fails with `unsupported_text`: on its own it would be shaped with no base.
+- A combining accent goes with its letter, in that letter's font, or fails with `unsupported_text`: on its own it would be shaped with no base. The stress and Vedic marks Indic scripts share (U+0951–U+0954, U+1CD0–U+1CFF) count as such accents, like the dandas belonging to no script, though Unicode puts them in Devanagari's blocks.
 - The Indic dandas belong to no script and follow their neighbours.
 - `needs_shaping(text)` tells the feature whether to call the shape engine at all.
 
