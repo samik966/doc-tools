@@ -1,8 +1,12 @@
 //! Merge: all pages of every input, in input order.
 
-use crate::{Error, Files, Output, PageSpec};
+use crate::{Error, Files, NamedDests, Output, PageSpec};
 
 /// Combine every page of every file, in the order given.
+///
+/// Each file's bookmarks follow the previous file's, and its form fields
+/// come along; a field whose name an earlier file took gets a numbered one
+/// (`name_2`), so the two don't share a value.
 ///
 /// Errors: [`Error::NoInput`] for zero files, or the first file that fails to open.
 pub fn merge(files: &Files) -> Result<Vec<u8>, Error> {
@@ -13,7 +17,11 @@ pub fn merge(files: &Files) -> Result<Vec<u8>, Error> {
     for index in 0..files.len() {
         let src = files.open(index)?;
         let all: Vec<PageSpec> = (0..src.pages().len()).map(PageSpec::from).collect();
-        out.import_pages(&src, &all);
+        let dests = NamedDests::new(&src);
+        let mut importer = out.importer(&src);
+        importer.bookmarks_and_forms(&dests);
+        importer.pages(&all);
+        importer.finish();
     }
     Ok(out.finish())
 }
@@ -21,7 +29,9 @@ pub fn merge(files: &Files) -> Result<Vec<u8>, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_util::{fixture, page_count, qpdf_check};
+    use crate::test_util::{
+        fields, fixture, link_targets, navigable, outline, page_count, qpdf_check,
+    };
 
     fn run(names: &[&str]) -> Result<Vec<u8>, Error> {
         merge(&Files::from_vecs(
@@ -77,6 +87,40 @@ mod tests {
             run(&["text-2p.pdf", "encrypted-user.pdf"]),
             Err(Error::PasswordRequired { index: 1 })
         );
+    }
+
+    #[test]
+    fn keeps_each_files_bookmarks_and_forms() {
+        let doc = navigable();
+        let out = merge(&Files::from_vecs(vec![doc.clone(), doc])).unwrap();
+        qpdf_check(&out);
+        let one = [
+            (0, "One", Some(0)),
+            (0, "Two", Some(1)),
+            (1, "Two.One", Some(2)),
+            (0, "Web", None),
+        ];
+        let expected: Vec<(usize, String, Option<usize>)> = one
+            .iter()
+            .chain(&one)
+            .enumerate()
+            .map(|(i, &(depth, title, page))| {
+                // The second copy's pages follow the first's three.
+                let page = page.map(|p| if i < 4 { p } else { p + 3 });
+                (depth, title.to_string(), page)
+            })
+            .collect();
+        assert_eq!(outline(&out), expected);
+        // The second file's fields don't take the first's values.
+        let names: Vec<(String, usize)> =
+            [("name", 0), ("choice", 2), ("name_2", 0), ("choice_2", 2)]
+                .iter()
+                .map(|&(n, k)| (n.to_string(), k))
+                .collect();
+        assert_eq!(fields(&out), names);
+        // The named link leads to each copy's own page 2.
+        assert_eq!(link_targets(&out, 0), [Some(1)]);
+        assert_eq!(link_targets(&out, 3), [Some(4)]);
     }
 
     #[test]

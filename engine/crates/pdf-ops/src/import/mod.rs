@@ -7,7 +7,12 @@
 //!
 //! Operations that keep a whole document (rotate, stamp, compress) also copy
 //! the document-level catalog entries (bookmarks, forms, names, page labels)
-//! with [`Importer::catalog`].
+//! with [`Importer::catalog`]. Those that combine or divide documents (merge,
+//! split) carry the bookmarks and form fields of the pages they copy with
+//! [`Importer::bookmarks_and_forms`].
+
+mod forms;
+mod outline;
 
 use crate::content::Tokens;
 use crate::crypt::Crypt;
@@ -22,6 +27,10 @@ use hayro_syntax::Pdf as Source;
 use pdf_writer::{Name, Null, Obj, Pdf, Rect, Ref, Settings, Str};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+
+pub(crate) use forms::Form;
+pub(crate) use outline::Item;
+pub use outline::NamedDests;
 
 /// Which page to take, how to turn it, and what to draw on top of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +101,10 @@ pub struct Output {
     crypt: Option<Crypt>,
     /// A file identifier was copied from a source.
     has_id: bool,
+    /// Bookmarks gathered from the sources, written by [`Output::finish`].
+    outline: Vec<Item>,
+    /// Form fields gathered from the sources, written by [`Output::finish`].
+    form: Form,
 }
 
 impl Default for Output {
@@ -134,6 +147,8 @@ impl Output {
             catalog_written: false,
             crypt: None,
             has_id: false,
+            outline: Vec::new(),
+            form: Form::default(),
         }
     }
 
@@ -194,6 +209,9 @@ impl Output {
             order: Vec::new(),
             copy_catalog: false,
             skip_catalog: &[],
+            carry: false,
+            form_pending: false,
+            rewrites: Rewrites::default(),
             replaced: None,
             first,
         }
@@ -209,7 +227,16 @@ impl Output {
     /// Write the catalog, page tree and cross-reference table.
     pub fn finish(mut self) -> Vec<u8> {
         if !self.catalog_written {
-            self.pdf.catalog(self.catalog).pages(self.pages);
+            let outline = outline::write(&mut self);
+            let form = forms::write(&mut self);
+            let mut catalog = self.pdf.catalog(self.catalog);
+            catalog.pages(self.pages);
+            if let Some(outline) = outline {
+                catalog.outlines(outline);
+            }
+            if let Some(form) = form {
+                catalog.insert(Name(b"AcroForm")).primitive(form);
+            }
         }
         self.pdf
             .pages(self.pages)
@@ -266,10 +293,38 @@ pub struct Importer<'a> {
     copy_catalog: bool,
     /// Catalog entries not to copy, on top of those that never apply.
     skip_catalog: &'a [&'a [u8]],
+    /// Carry the bookmarks and form fields of the pages written.
+    carry: bool,
+    /// The form is still to be gathered, at the first pages written.
+    form_pending: bool,
+    rewrites: Rewrites<'a>,
     /// Pictures to write with new data (lossy compression).
     replaced: Option<&'a HashMap<ObjectIdentifier, Replacement>>,
     /// The output had no pages when this importer started.
     first: bool,
+}
+
+/// Changes to objects as they are copied, for carrying bookmarks and forms.
+#[derive(Default)]
+struct Rewrites<'a> {
+    /// Source objects left out: references to them become null, and arrays
+    /// drop them (form fields with no widget on a page written).
+    skip: HashSet<ObjectIdentifier>,
+    /// Top-level field names of this source, as text, written with a
+    /// number.
+    names: Vec<(String, u32)>,
+    /// When carrying forms, the top-level names this source's kept fields
+    /// define: an action's name for any other field matches none.
+    known: Option<Vec<String>>,
+    /// Form fields written with changed entries, and their ids.
+    edited: HashSet<ObjectIdentifier>,
+    fields: Vec<(ObjectIdentifier, forms::Edit)>,
+    /// Default-resource names (`/DR`) an earlier source took, and the names
+    /// this source's entries take instead, in `/DA` strings too.
+    renamed: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Named destinations, written as the explicit destination they name:
+    /// the output has no name tree of its own.
+    dests: Option<&'a NamedDests<'a>>,
 }
 
 impl<'a> Importer<'a> {
@@ -281,6 +336,10 @@ impl<'a> Importer<'a> {
     /// Append pages in the given order. Out-of-range indices are ignored;
     /// a page may appear more than once.
     pub fn pages(&mut self, specs: &[PageSpec]) {
+        if std::mem::take(&mut self.form_pending) {
+            let pages: Vec<usize> = specs.iter().map(|spec| spec.index).collect();
+            self.gather_form(&pages);
+        }
         for spec in specs {
             if let Some(target) = self.reserve(spec.index) {
                 self.write_page(*spec, target);
@@ -299,6 +358,20 @@ impl<'a> Importer<'a> {
     /// only when every page was written in order.
     pub fn catalog(&mut self) {
         self.copy_catalog = true;
+    }
+
+    /// Carry this source's bookmarks and form fields into the output, for
+    /// the pages written: those that lead to them, and fields with a widget
+    /// on one. Bookmarks follow those already gathered, and a field whose
+    /// name an earlier source took gets a numbered one, so fields of
+    /// different documents don't share a value. Named destinations (`dests`,
+    /// read once per source), in bookmarks and links, are written as the
+    /// destination they name. Call before [`Importer::pages`]; the form is
+    /// gathered from the pages of its first call.
+    pub fn bookmarks_and_forms(&mut self, dests: &'a NamedDests<'a>) {
+        self.carry = true;
+        self.form_pending = true;
+        self.rewrites.dests = Some(dests);
     }
 
     /// Leave these entries out when copying the catalog, e.g. claims about
@@ -322,6 +395,10 @@ impl<'a> Importer<'a> {
             self.write_catalog(whole);
             self.write_info();
         }
+        if self.carry {
+            // Forms first: they decide which objects are left out.
+            self.gather_outline();
+        }
         while let Some((id, target)) = self.queue.pop() {
             let Output {
                 pdf, next, crypt, ..
@@ -332,6 +409,7 @@ impl<'a> Importer<'a> {
                 source_pages: &self.source_pages,
                 next,
                 crypt: crypt.as_mut(),
+                rewrites: &self.rewrites,
             };
             let replaced = self.replaced.and_then(|r| r.get(&id));
             write_indirect(pdf, &mut ctx, self.src, id, target, replaced);
@@ -379,6 +457,7 @@ impl<'a> Importer<'a> {
             source_pages: &self.source_pages,
             next,
             crypt: crypt.as_mut(),
+            rewrites: &self.rewrites,
         };
         let id = alloc(ctx.next);
         let mut info = pdf.document_info(id);
@@ -407,6 +486,7 @@ impl<'a> Importer<'a> {
             source_pages: &self.source_pages,
             next,
             crypt: crypt.as_mut(),
+            rewrites: &self.rewrites,
         };
         let mut out = pdf.catalog(*id);
         out.pages(*pages);
@@ -473,6 +553,7 @@ impl<'a> Importer<'a> {
             source_pages: &self.source_pages,
             next,
             crypt: crypt.as_mut(),
+            rewrites: &self.rewrites,
         };
         let mut dict = pdf.indirect(target).dict();
         dict.pair(Name(b"Type"), Name(b"Page"));
@@ -594,6 +675,7 @@ struct Ctx<'c> {
     source_pages: &'c HashSet<ObjectIdentifier>,
     next: &'c mut i32,
     crypt: Option<&'c mut Crypt>,
+    rewrites: &'c Rewrites<'c>,
 }
 
 impl Ctx<'_> {
@@ -684,9 +766,13 @@ fn write_indirect(
     target: Ref,
     replaced: Option<&Replacement>,
 ) {
-    let Some(object) = src.xref().get::<Object<'_>>(id) else {
-        pdf.indirect(target).primitive(Null);
-        return;
+    // A field left out, reached through a reference to it.
+    let object = match src.xref().get::<Object<'_>>(id) {
+        Some(object) if !ctx.rewrites.skip.contains(&id) => object,
+        _ => {
+            pdf.indirect(target).primitive(Null);
+            return;
+        }
     };
     if let (Object::Stream(stream), Some(new)) = (&object, replaced) {
         write_picture(pdf, ctx, stream.dict(), new, target);
@@ -707,6 +793,21 @@ fn write_indirect(
                 }
             }
             write_filters(&mut out, dict, ctx);
+        }
+        Object::Dict(dict) if ctx.rewrites.edited.contains(&id) => {
+            let rewrites = ctx.rewrites;
+            let mut out = pdf.indirect(target).dict();
+            let edit = rewrites
+                .fields
+                .iter()
+                .find(|(field, _)| *field == id)
+                .map(|(_, e)| e);
+            write_entries(&mut out, &dict, ctx, &|key| {
+                edit.is_some_and(|e| e.replaces(key))
+            });
+            if let Some(edit) = edit {
+                edit.write(&mut out, &dict, ctx);
+            }
         }
         // Reached through a stray reference: never drag in another page tree.
         Object::Dict(dict)
@@ -793,6 +894,7 @@ fn write_filters(out: &mut pdf_writer::Dict<'_>, dict: &Dict<'_>, ctx: &mut Ctx<
 
 fn write_value(obj: Obj<'_>, value: MaybeRef<Object<'_>>, ctx: &mut Ctx<'_>) {
     match value {
+        MaybeRef::Ref(r) if ctx.rewrites.skip.contains(&r.into()) => obj.primitive(Null),
         MaybeRef::Ref(r) => obj.primitive(ctx.target(r.into())),
         MaybeRef::NotRef(object) => write_direct(obj, &object, ctx),
     }
@@ -808,24 +910,7 @@ fn write_direct(obj: Obj<'_>, object: &Object<'_>, ctx: &mut Ctx<'_>) {
             None => obj.primitive(Str(s.as_bytes())),
         },
         Object::Name(n) => obj.primitive(Name(n.as_ref())),
-        Object::Dict(dict) => {
-            // A signature value is never encrypted (ISO 32000-2 §7.6.2).
-            let signature = matches!(
-                dict.get::<SrcName<'_>>(b"Type").as_deref(),
-                Some(b"Sig" | b"DocTimeStamp")
-            );
-            let mut out = obj.dict();
-            for (key, value) in dict.entries() {
-                match value {
-                    MaybeRef::NotRef(Object::String(s))
-                        if signature && key.as_ref() == b"Contents" =>
-                    {
-                        out.pair(Name(b"Contents"), Str(s.as_bytes()));
-                    }
-                    _ => write_value(out.insert(Name(key.as_ref())), value, ctx),
-                }
-            }
-        }
+        Object::Dict(dict) => write_entries(&mut obj.dict(), dict, ctx, &|_| false),
         Object::Array(array) => {
             let mut out = obj.array();
             for value in array.raw_iter() {
@@ -834,6 +919,82 @@ fn write_direct(obj: Obj<'_>, object: &Object<'_>, ctx: &mut Ctx<'_>) {
         }
         // Streams are always indirect; a direct one is malformed.
         Object::Stream(_) => obj.primitive(Null),
+    }
+}
+
+/// A dictionary's entries, but those `leave` names.
+fn write_entries(
+    out: &mut pdf_writer::Dict<'_>,
+    dict: &Dict<'_>,
+    ctx: &mut Ctx<'_>,
+    leave: &dyn Fn(&[u8]) -> bool,
+) {
+    // A signature value is never encrypted (ISO 32000-2 §7.6.2).
+    let signature = matches!(
+        dict.get::<SrcName<'_>>(b"Type").as_deref(),
+        Some(b"Sig" | b"DocTimeStamp")
+    );
+    // A link's or a go-to action's named destination.
+    let named = |key: &[u8]| {
+        key == b"Dest" || (key == b"D" && dict.get::<SrcName<'_>>(b"S").as_deref() == Some(b"GoTo"))
+    };
+    for (key, value) in dict.entries().filter(|(key, _)| !leave(key.as_ref())) {
+        // Left-out fields leave a field's `/Kids`; a form action's field
+        // list keeps a place for them, and renamed fields' names.
+        match (key.as_ref(), &value) {
+            // The array may be an object of its own.
+            (b"Kids", _) if !ctx.rewrites.skip.is_empty() => {
+                if let Some(kids) = dict.get::<Array<'_>>(b"Kids") {
+                    let mut out = out.insert(Name(b"Kids")).array();
+                    for kid in kids.raw_iter() {
+                        if !matches!(&kid, MaybeRef::Ref(r) if ctx.rewrites.skip.contains(&(*r).into()))
+                        {
+                            write_value(out.push(), kid, ctx);
+                        }
+                    }
+                    continue;
+                }
+            }
+            (b"Fields", _) | (b"T", _) if forms::acts_on_fields(dict, key.as_ref()) => {
+                forms::write_targets(
+                    out.insert(Name(key.as_ref())),
+                    dict,
+                    key.as_ref(),
+                    value,
+                    ctx,
+                );
+                continue;
+            }
+            _ => {}
+        }
+        match value {
+            MaybeRef::NotRef(Object::String(s)) if signature && key.as_ref() == b"Contents" => {
+                out.pair(Name(b"Contents"), Str(s.as_bytes()));
+            }
+            // A field's or free text's default appearance names a
+            // default resource, which may be renamed.
+            // The string may be an object of its own.
+            MaybeRef::Ref(_) | MaybeRef::NotRef(Object::String(_))
+                if key.as_ref() == b"DA" && !ctx.rewrites.renamed.is_empty() =>
+            {
+                match dict.get::<SrcString<'_>>(b"DA") {
+                    Some(s) => {
+                        let da = forms::rename(s.as_bytes(), &ctx.rewrites.renamed);
+                        let da = seal(ctx.crypt.as_deref_mut(), &da);
+                        out.pair(Name(b"DA"), Str(&da));
+                    }
+                    None => write_value(out.insert(Name(b"DA")), value, ctx),
+                }
+            }
+            _ if named(key.as_ref()) => match outline::resolve(&value, ctx.rewrites) {
+                Some(dest) => {
+                    let dest = Object::Array(dest);
+                    write_direct(out.insert(Name(key.as_ref())), &dest, ctx);
+                }
+                None => write_value(out.insert(Name(key.as_ref())), value, ctx),
+            },
+            _ => write_value(out.insert(Name(key.as_ref())), value, ctx),
+        }
     }
 }
 

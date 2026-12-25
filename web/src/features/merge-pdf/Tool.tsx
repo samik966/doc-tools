@@ -15,7 +15,6 @@ import { useWindowDrop } from '@/hooks/useWindowDrop';
 import { type FileItem, isPdf, toFileItems } from '@/platform/files';
 import { fitting } from '@/platform/limits';
 import { checkPdf } from './check';
-import styles from './Tool.module.css';
 
 export default function MergePdf() {
   const [items, setItems] = useState<FileItem[]>([]);
@@ -83,7 +82,6 @@ export default function MergePdf() {
               </Button>
             )}
           </ActionBar>
-          <p className={styles.note}>Bookmarks and form fields aren't carried over yet.</p>
         </>
       }
     >

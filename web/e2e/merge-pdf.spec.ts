@@ -30,3 +30,20 @@ test('merges two PDFs in the chosen order', async ({ page }) => {
   expect(file.subarray(0, 5).toString()).toBe('%PDF-');
   expect(file.toString('latin1')).toContain('/Count 5');
 });
+
+test("keeps each file's bookmarks", async ({ page }) => {
+  await page.goto('./#/merge-pdf');
+  await opened(page, 'Merge PDF');
+  await page
+    .locator('input[type=file]')
+    .setInputFiles([fixture('headers.pdf'), fixture('lists.pdf')]);
+  await page.getByRole('button', { name: 'Merge PDFs' }).click();
+  const result = page.getByRole('region', { name: 'Result' });
+  await expect(result).toContainText('merged.pdf');
+  const download = page.waitForEvent('download');
+  await result.getByRole('button', { name: 'Download' }).click();
+  const text = (await readFile(await (await download).path())).toString('latin1');
+  // One outline, with both files' bookmarks: 10 from headers.pdf, 9 from lists.pdf.
+  expect(text.match(/\/Type\s*\/Outlines/g)).toHaveLength(1);
+  expect(text.match(/\/Title\s*[(<]/g)?.length).toBe(19);
+});
