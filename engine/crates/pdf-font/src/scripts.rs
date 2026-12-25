@@ -86,19 +86,25 @@ const CJK: &[(u32, u32)] = &[
 /// characters fall in (about 45 KB each for Chinese).
 const CJK_SLICE: u32 = 128;
 
-/// Characters that combine with each other, one slice each so decomposed
-/// text shapes in one font: the Hangul jamo, and punctuation with the kana
-/// and their voiced sound marks.
-const CJK_JOINED: &[(u32, u32)] = &[(0x1100, 0x11FF), (0x3000, 0x30FF)];
+/// Characters that combine with each other → the slice they share, so
+/// decomposed text shapes in one font: the Hangul jamo (Extended-A and -B
+/// and the tone marks included), and punctuation with the kana and their
+/// voiced sound marks. The first range that holds a character wins.
+const CJK_JOINED: &[(u32, u32, u32)] = &[
+    (0x1100, 0x11FF, 0x22),
+    (0xA960, 0xA97F, 0x22),
+    (0xD7B0, 0xD7FF, 0x22),
+    (0x302E, 0x302F, 0x22),
+    (0x3000, 0x30FF, 0x60),
+];
 
 /// The CJK font file `c` is in, as `scripts/cut-cjk.py` names it.
 pub fn cjk_slice(c: char) -> u32 {
     let c = u32::from(c);
     CJK_JOINED
         .iter()
-        .find(|&&(start, end)| (start..=end).contains(&c))
-        .map_or(c, |&(start, _)| start)
-        / CJK_SLICE
+        .find(|&&(start, end, _)| (start..=end).contains(&c))
+        .map_or(c / CJK_SLICE, |&(_, _, joined)| joined)
 }
 
 /// Whether `c` is drawn from the Noto Sans CJK slices.
@@ -195,6 +201,11 @@ mod tests {
             ["cjk-regular-22"]
         );
         assert_eq!(fonts_for("\u{3053}\u{3099}", false), ["cjk-regular-60"]);
+        // Archaic jamo and the tone marks join the modern jamo.
+        assert_eq!(
+            fonts_for("\u{a960}\u{1161}\u{d7b0}\u{302e}", false),
+            ["cjk-regular-22"]
+        );
         // A shared Indic mark belongs to no script: it follows its letter.
         assert_eq!(script('\u{951}'), None);
         assert_eq!(

@@ -11,9 +11,9 @@ the `locl` feature by language.
 Each slice of 128 codepoints (`pdf_font::scripts::cjk_slice`) of the CJK
 ranges the font covers becomes web/fonts-cjk/cjk-<style>-<slice>.woff, the
 slice in hex, regular and bold, so a stamp downloads only the slices its
-text uses. The Hangul jamo and U+3000-30FF (punctuation, kana and the
-voiced sound marks) are one slice each, so decomposed text shapes in one
-font. The outlines are
+text uses. Characters that combine are one slice each, so decomposed
+text shapes in one font: the Hangul jamo (Extended-A and -B and the tone
+marks included), and punctuation with the kana and their voiced sound marks. The outlines are
 converted from CFF to TrueType (the engine embeds `glyf` fonts); hinting,
 vertical metrics and the layout features horizontal text doesn't use are
 dropped. Timestamps are fixed, so a cut is byte-for-byte reproducible and
@@ -45,8 +45,12 @@ SOURCES = {
 }
 FACE = 'Noto Sans CJK SC'
 SLICE = 128
-# Characters that combine with each other: one slice each.
-JOINED = [(0x1100, 0x11FF), (0x3000, 0x30FF)]
+# Characters that combine with each other → the slice they share; the
+# first range that holds a character wins. Must match `pdf_font::scripts`.
+JOINED = [
+    (0x1100, 0x11FF, 0x22), (0xA960, 0xA97F, 0x22), (0xD7B0, 0xD7FF, 0x22), (0x302E, 0x302F, 0x22),
+    (0x3000, 0x30FF, 0x60),
+]
 # Must match `pdf_font::scripts::CJK`.
 RANGES = [
     (0x1100, 0x11FF),    # Hangul Jamo
@@ -69,9 +73,9 @@ FEATURES = ['ccmp', 'locl', 'rlig', 'liga', 'clig', 'calt', 'kern', 'mark', 'mkm
 
 
 def slice_of(c: int) -> int:
-    for start, end in JOINED:
+    for start, end, joined in JOINED:
         if start <= c <= end:
-            return start // SLICE
+            return joined
     return c // SLICE
 
 
