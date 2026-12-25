@@ -18,17 +18,93 @@ type Named = Vec<(Vec<u8>, Ref)>;
 pub(crate) struct Form {
     /// Top-level fields (`/Fields`).
     fields: Vec<Ref>,
-    /// Their names: fields of one name share a value, so each source's
-    /// fields keep apart from the others'.
-    names: Vec<Vec<u8>>,
-    /// Default resources (`/DR`) by category and name; the first source's
-    /// entry wins.
+    /// Their names, as text: fields of one name share a value, so each
+    /// source's fields keep apart from earlier sources'.
+    names: Vec<String>,
+    /// Default resources (`/DR`) by category and name.
     resources: Vec<(Vec<u8>, Named)>,
     /// Default appearance (`/DA`), from the first source with one.
     appearance: Option<Vec<u8>>,
     need_appearances: bool,
     /// Calculation order (`/CO`).
     order: Vec<Ref>,
+}
+
+/// Entries a top-level field is written with: a new name, and the form-level
+/// defaults it inherited in its own document.
+#[derive(Default)]
+pub(super) struct Edit {
+    pub(super) title: Option<Vec<u8>>,
+    appearance: Option<Vec<u8>>,
+    quadding: Option<i32>,
+}
+
+impl Edit {
+    pub(super) fn write(&self, out: &mut pdf_writer::Dict<'_>, ctx: &mut Ctx<'_>) {
+        for (key, value) in [(b"T".as_slice(), &self.title), (b"DA", &self.appearance)] {
+            if let Some(value) = value {
+                let value = seal(ctx.crypt.as_deref_mut(), value);
+                out.pair(Name(key), Str(&value));
+            }
+        }
+        if let Some(q) = self.quadding {
+            out.pair(Name(b"Q"), q);
+        }
+    }
+}
+
+/// A text string's characters (§7.9.2.2): UTF-16BE or UTF-8 after a byte
+/// order mark, else PDFDocEncoding, read as Latin-1, which it matches for
+/// the characters names use.
+fn text(bytes: &[u8]) -> String {
+    if let Some(utf16) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let units = utf16
+            .chunks_exact(2)
+            .filter_map(|u| Some(u16::from_be_bytes(u.try_into().ok()?)));
+        return char::decode_utf16(units)
+            .map(|c| c.unwrap_or('\u{FFFD}'))
+            .collect();
+    }
+    if let Some(utf8) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        return String::from_utf8_lossy(utf8).into_owned();
+    }
+    bytes.iter().map(|&b| char::from(b)).collect()
+}
+
+/// `name` with `_n` added, in the name's own encoding.
+fn numbered(name: &[u8], n: u32) -> Vec<u8> {
+    let suffix = format!("_{n}");
+    let mut out = name.to_vec();
+    if name.starts_with(&[0xFE, 0xFF]) {
+        out.extend(suffix.encode_utf16().flat_map(u16::to_be_bytes));
+    } else {
+        out.extend(suffix.bytes());
+    }
+    out
+}
+
+/// A default appearance string with renamed resources (`/F1` → `/F1_2`).
+pub(super) fn rename(da: &[u8], renamed: &[(Vec<u8>, Vec<u8>)]) -> Vec<u8> {
+    let delimiter = |b: &u8| b.is_ascii_whitespace() || b"/()<>[]{}%".contains(b);
+    let mut out = Vec::with_capacity(da.len());
+    let mut rest = da;
+    while let Some((&first, tail)) = rest.split_first() {
+        if first != b'/' {
+            out.push(first);
+            rest = tail;
+            continue;
+        }
+        let end = tail.iter().position(delimiter).unwrap_or(tail.len());
+        let (name, after) = tail.split_at(end);
+        let name = renamed
+            .iter()
+            .find(|(old, _)| old == name)
+            .map_or(name, |(_, new)| new.as_slice());
+        out.push(b'/');
+        out.extend_from_slice(name);
+        rest = after;
+    }
+    out
 }
 
 /// Mark `id` and the fields under it as seen, and those with a widget on a
@@ -76,7 +152,7 @@ impl Importer<'_> {
         else {
             return;
         };
-        let roots: Vec<ObjectIdentifier> = form
+        let mut roots: Vec<ObjectIdentifier> = form
             .get::<Array<'_>>(b"Fields")
             .map(|fields| {
                 fields
@@ -102,34 +178,118 @@ impl Importer<'_> {
             walk(src, root, &placed, &mut kept, &mut seen, 0);
         }
         self.rewrites.skip.extend(seen.difference(&kept).copied());
-
-        let gathered = &mut self.out.form;
-        for &root in roots.iter().filter(|r| kept.contains(r)) {
-            let name = src
-                .xref()
-                .get::<Dict<'_>>(root)
-                .and_then(|field| field.get::<SrcString<'_>>(b"T"))
-                .map(|t| t.as_bytes().to_vec())
-                .unwrap_or_default();
-            if name.is_empty() {
-                continue;
-            }
-            let mut unique = name.clone();
-            for n in 2.. {
-                if !gathered.names.contains(&unique) {
-                    break;
-                }
-                unique = [name.as_slice(), format!("_{n}").as_bytes()].concat();
-            }
-            if unique != name {
-                self.rewrites.retitle.push((root, unique.clone()));
-            }
-            gathered.names.push(unique);
+        roots.retain(|r| kept.contains(r));
+        // No field on these pages: none of the form's resources either.
+        if roots.is_empty() {
+            return;
         }
+        let roots = roots;
+        let gathered = &mut self.out.form;
+
+        // Default resources an earlier source named alike are renamed, and
+        // so are their names in this source's appearance strings.
+        let mut resources = Vec::new();
+        if let Some(dr) = form.get::<Dict<'_>>(b"DR") {
+            for (category, _) in dr.entries() {
+                let Some(entries) = dr.get::<Dict<'_>>(category.as_ref()) else {
+                    continue;
+                };
+                let taken: Vec<&[u8]> = gathered
+                    .resources
+                    .iter()
+                    .filter(|(c, _)| c == category.as_ref())
+                    .flat_map(|(_, named)| named.iter().map(|(n, _)| n.as_slice()))
+                    .collect();
+                for (name, value) in entries.entries() {
+                    let mut unique = name.as_ref().to_vec();
+                    // A new name mustn't be one this source uses either.
+                    for n in 2.. {
+                        let own =
+                            unique != name.as_ref() && entries.contains_key(unique.as_slice());
+                        if !own && !taken.contains(&unique.as_slice()) {
+                            break;
+                        }
+                        unique = numbered(name.as_ref(), n);
+                    }
+                    if unique != name.as_ref() {
+                        self.rewrites
+                            .renamed
+                            .push((name.as_ref().to_vec(), unique.clone()));
+                    }
+                    resources.push((category.as_ref().to_vec(), unique, value));
+                }
+            }
+        }
+
+        // Fields named as an earlier source's get a number; fields of one
+        // name within this source keep sharing it.
+        let originals: Vec<String> = roots
+            .iter()
+            .filter_map(|&root| src.xref().get::<Dict<'_>>(root))
+            .filter_map(|field| field.get::<SrcString<'_>>(b"T"))
+            .map(|t| text(t.as_bytes()))
+            .collect();
+        let mut chosen: Vec<(String, Vec<u8>)> = Vec::new();
+        let appearance = form
+            .get::<SrcString<'_>>(b"DA")
+            .map(|da| da.as_bytes().to_vec());
+        // This source's own default appearance and alignment move onto its
+        // fields when the output's would differ.
+        let own_appearance = match (&gathered.appearance, &appearance) {
+            (None, _) => None,
+            (Some(first), Some(da)) if first != da || !self.rewrites.renamed.is_empty() => {
+                Some(rename(da, &self.rewrites.renamed))
+            }
+            _ => None,
+        };
+        let quadding = form.get::<i32>(b"Q").filter(|&q| q != 0);
+        for &root in &roots {
+            let Some(field) = src.xref().get::<Dict<'_>>(root) else {
+                continue;
+            };
+            let mut edit = Edit::default();
+            if let Some(name) = field.get::<SrcString<'_>>(b"T") {
+                let name = name.as_bytes().to_vec();
+                let key = text(&name);
+                let unique = match chosen.iter().find(|(k, _)| *k == key) {
+                    Some((_, unique)) => unique.clone(),
+                    None => {
+                        let mut unique = name.clone();
+                        for n in 2.. {
+                            let candidate = text(&unique);
+                            let clash = gathered.names.contains(&candidate)
+                                || (unique != name && originals.contains(&candidate))
+                                || chosen
+                                    .iter()
+                                    .any(|(k, u)| *k != key && text(u) == candidate);
+                            if !clash {
+                                break;
+                            }
+                            unique = numbered(&name, n);
+                        }
+                        chosen.push((key, unique.clone()));
+                        unique
+                    }
+                };
+                if unique != name {
+                    edit.title = Some(unique);
+                }
+            }
+            if !field.contains_key(b"DA") {
+                edit.appearance = own_appearance.clone();
+            }
+            if !field.contains_key(b"Q") {
+                edit.quadding = quadding;
+            }
+            if edit.title.is_some() || edit.appearance.is_some() || edit.quadding.is_some() {
+                self.rewrites.fields.push((root, edit));
+            }
+        }
+        gathered
+            .names
+            .extend(chosen.iter().map(|(_, unique)| text(unique)));
         if gathered.appearance.is_none() {
-            gathered.appearance = form
-                .get::<SrcString<'_>>(b"DA")
-                .map(|da| da.as_bytes().to_vec());
+            gathered.appearance = appearance;
         }
         gathered.need_appearances |= form.get::<bool>(b"NeedAppearances").unwrap_or(false);
 
@@ -148,7 +308,7 @@ impl Importer<'_> {
             crypt: crypt.as_mut(),
             rewrites: &self.rewrites,
         };
-        for &root in roots.iter().filter(|r| kept.contains(r)) {
+        for &root in &roots {
             gathered.fields.push(ctx.target(root));
         }
         if let Some(order) = form.get::<Array<'_>>(b"CO") {
@@ -160,42 +320,18 @@ impl Importer<'_> {
                 }
             }
         }
-        let Some(resources) = form.get::<Dict<'_>>(b"DR") else {
-            return;
-        };
-        for (category, _) in resources.entries() {
-            let Some(entries) = resources.get::<Dict<'_>>(category.as_ref()) else {
-                continue;
-            };
-            let at = match gathered
-                .resources
-                .iter()
-                .position(|(c, _)| c == category.as_ref())
-            {
-                Some(at) => at,
-                None => {
-                    gathered
-                        .resources
-                        .push((category.as_ref().to_vec(), Vec::new()));
-                    gathered.resources.len() - 1
+        for (category, name, value) in resources {
+            let id = match value {
+                MaybeRef::Ref(r) => ctx.target(r.into()),
+                MaybeRef::NotRef(object) => {
+                    let id = alloc(ctx.next);
+                    write_direct(pdf.indirect(id), &object, &mut ctx);
+                    id
                 }
             };
-            let Some((_, names)) = gathered.resources.get_mut(at) else {
-                continue;
-            };
-            for (name, value) in entries.entries() {
-                if names.iter().any(|(n, _)| n == name.as_ref()) {
-                    continue;
-                }
-                let id = match value {
-                    MaybeRef::Ref(r) => ctx.target(r.into()),
-                    MaybeRef::NotRef(object) => {
-                        let id = alloc(ctx.next);
-                        write_direct(pdf.indirect(id), &object, &mut ctx);
-                        id
-                    }
-                };
-                names.push((name.as_ref().to_vec(), id));
+            match gathered.resources.iter_mut().find(|(c, _)| *c == category) {
+                Some((_, named)) => named.push((name, id)),
+                None => gathered.resources.push((category, vec![(name, id)])),
             }
         }
     }
@@ -232,4 +368,113 @@ pub(super) fn write(out: &mut Output) -> Option<Ref> {
         dict.insert(Name(b"CO")).array().items(form.order);
     }
     Some(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_util::{build, qpdf_check};
+    use crate::{merge, split, Files};
+
+    /// Pages 1 and 2 each hold a top-level field "date" (one value in the
+    /// viewer), page 1 also "Имя" (UTF-16), page 3 none. The form's font is
+    /// `/Helv` and its default appearance and alignment are form-level.
+    fn variants() -> Vec<u8> {
+        build(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R 8 0 R] /DA (/Helv 0 Tf 0 g) /Q 1 /DR << /Font << /Helv 9 0 R >> >> >> >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 8 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [7 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (date) /Rect [0 0 50 20] >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (date) /Rect [0 0 50 20] >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T <FEFF0418043C044F> /Rect [0 30 50 50] >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /HelveticaUnique >>",
+        ])
+    }
+
+    /// A top-level field's name, `/DA` and `/Q`.
+    type Field = (String, String, Option<i32>);
+
+    /// Top-level fields, and the form's font names.
+    fn form(pdf: &[u8]) -> (Vec<Field>, Vec<String>) {
+        let doc = hayro_syntax::Pdf::new(pdf.to_vec()).unwrap();
+        let catalog = doc.xref().get::<Dict<'_>>(doc.xref().root_id()).unwrap();
+        let form = catalog.get::<Dict<'_>>(b"AcroForm").unwrap();
+        let fields = form
+            .get::<Array<'_>>(b"Fields")
+            .unwrap()
+            .iter::<Dict<'_>>()
+            .map(|f| {
+                let da = f
+                    .get::<SrcString<'_>>(b"DA")
+                    .map(|d| text(d.as_bytes()))
+                    .unwrap_or_default();
+                (
+                    text(f.get::<SrcString<'_>>(b"T").unwrap().as_bytes()),
+                    da,
+                    f.get::<i32>(b"Q"),
+                )
+            })
+            .collect();
+        let fonts = form
+            .get::<Dict<'_>>(b"DR")
+            .and_then(|dr| dr.get::<Dict<'_>>(b"Font"))
+            .map(|f| f.entries().map(|(k, _)| text(k.as_ref())).collect())
+            .unwrap_or_default();
+        (fields, fonts)
+    }
+
+    fn row(name: &str, da: &str, q: Option<i32>) -> Field {
+        (name.to_string(), da.to_string(), q)
+    }
+
+    #[test]
+    fn keeps_shared_names_within_a_file_and_renames_across_files() {
+        let doc = variants();
+        let out = merge(&Files::from_vecs(vec![doc.clone(), doc])).unwrap();
+        qpdf_check(&out);
+        let (fields, fonts) = form(&out);
+        // The first file's fields inherit the output's defaults; the
+        // second's carry their own, with the renamed font.
+        assert_eq!(
+            fields,
+            [
+                row("date", "", Some(1)),
+                row("date", "", Some(1)),
+                row("Имя", "", Some(1)),
+                row("date_2", "/Helv_2 0 Tf 0 g", Some(1)),
+                row("date_2", "/Helv_2 0 Tf 0 g", Some(1)),
+                row("Имя_2", "/Helv_2 0 Tf 0 g", Some(1)),
+            ]
+        );
+        assert_eq!(fonts, ["Helv", "Helv_2"]);
+    }
+
+    #[test]
+    fn a_part_without_fields_takes_none_of_the_form() {
+        let parts = split(&Files::from_vecs(vec![variants()]), &[vec![2], vec![0, 1]]).unwrap();
+        let text = String::from_utf8_lossy(&parts[0]);
+        assert!(!text.contains("AcroForm") && !text.contains("HelveticaUnique"));
+        let (fields, fonts) = form(&parts[1]);
+        assert_eq!(
+            fields,
+            [
+                row("date", "", Some(1)),
+                row("date", "", Some(1)),
+                row("Имя", "", Some(1))
+            ]
+        );
+        assert_eq!(fonts, ["Helv"]);
+    }
+
+    #[test]
+    fn renames_names_in_appearance_strings() {
+        let renamed = [(b"F1".to_vec(), b"F1_2".to_vec())];
+        assert_eq!(rename(b"/F1 12 Tf 0 g", &renamed), b"/F1_2 12 Tf 0 g");
+        assert_eq!(rename(b"/F10 12 Tf", &renamed), b"/F10 12 Tf");
+        assert_eq!(rename(b"(x)/F1/F1", &renamed), b"(x)/F1_2/F1_2");
+        // A UTF-16 name gets a UTF-16 number.
+        assert_eq!(text(&numbered(&[0xFE, 0xFF, 0x04, 0x18], 2)), "И_2");
+    }
 }

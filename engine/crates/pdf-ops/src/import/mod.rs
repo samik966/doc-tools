@@ -30,6 +30,7 @@ use std::collections::{HashMap, HashSet};
 
 pub(crate) use forms::Form;
 pub(crate) use outline::Item;
+pub use outline::NamedDests;
 
 /// Which page to take, how to turn it, and what to draw on top of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -306,11 +307,14 @@ struct Rewrites<'a> {
     /// Source objects left out: references to them become null, and arrays
     /// drop them (form fields with no widget on a page written).
     skip: HashSet<ObjectIdentifier>,
-    /// Form fields written under a new name (`/T`), as a name was taken.
-    retitle: Vec<(ObjectIdentifier, Vec<u8>)>,
-    /// Named destinations, written as the explicit
-    /// destination they name: the output has no name tree of its own.
-    dests: Vec<(Vec<u8>, Array<'a>)>,
+    /// Top-level form fields written with changed entries.
+    fields: Vec<(ObjectIdentifier, forms::Edit)>,
+    /// Default-resource names (`/DR`) an earlier source took, and the names
+    /// this source's entries take instead, in `/DA` strings too.
+    renamed: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Named destinations, written as the explicit destination they name:
+    /// the output has no name tree of its own.
+    dests: Option<&'a NamedDests<'a>>,
 }
 
 impl<'a> Importer<'a> {
@@ -345,12 +349,13 @@ impl<'a> Importer<'a> {
     /// Carry this source's bookmarks and form fields into the output, for
     /// the pages written: those that lead to them, and fields with a widget
     /// on one. Bookmarks follow those already gathered, and a field whose
-    /// name is taken gets a numbered one, so fields of different documents
-    /// don't share a value. Named destinations, in bookmarks and links, are
-    /// written as the destination they name. Call before [`Importer::pages`].
-    pub fn bookmarks_and_forms(&mut self) {
+    /// name an earlier source took gets a numbered one, so fields of
+    /// different documents don't share a value. Named destinations (`dests`,
+    /// read once per source), in bookmarks and links, are written as the
+    /// destination they name. Call before [`Importer::pages`].
+    pub fn bookmarks_and_forms(&mut self, dests: &'a NamedDests<'a>) {
         self.carry = true;
-        self.rewrites.dests = outline::named_dests(self.src);
+        self.rewrites.dests = Some(dests);
     }
 
     /// Leave these entries out when copying the catalog, e.g. claims about
@@ -770,16 +775,21 @@ fn write_indirect(
             }
             write_filters(&mut out, dict, ctx);
         }
-        Object::Dict(dict) if ctx.rewrites.retitle.iter().any(|(field, _)| *field == id) => {
+        Object::Dict(dict) if ctx.rewrites.fields.iter().any(|(field, _)| *field == id) => {
+            let rewrites = ctx.rewrites;
             let mut out = pdf.indirect(target).dict();
+            let edit = rewrites
+                .fields
+                .iter()
+                .find(|(field, _)| *field == id)
+                .map(|(_, e)| e);
             for (key, value) in dict.entries() {
-                if key.as_ref() != b"T" {
+                if !(key.as_ref() == b"T" && edit.is_some_and(|e| e.title.is_some())) {
                     write_value(out.insert(Name(key.as_ref())), value, ctx);
                 }
             }
-            if let Some((_, title)) = ctx.rewrites.retitle.iter().find(|(field, _)| *field == id) {
-                let title = seal(ctx.crypt.as_deref_mut(), title);
-                out.pair(Name(b"T"), Str(&title));
+            if let Some(edit) = edit {
+                edit.write(&mut out, ctx);
             }
         }
         // Reached through a stray reference: never drag in another page tree.
@@ -901,6 +911,15 @@ fn write_direct(obj: Obj<'_>, object: &Object<'_>, ctx: &mut Ctx<'_>) {
                         if signature && key.as_ref() == b"Contents" =>
                     {
                         out.pair(Name(b"Contents"), Str(s.as_bytes()));
+                    }
+                    // A field's or free text's default appearance names a
+                    // default resource, which may be renamed.
+                    MaybeRef::NotRef(Object::String(s))
+                        if key.as_ref() == b"DA" && !ctx.rewrites.renamed.is_empty() =>
+                    {
+                        let da = forms::rename(s.as_bytes(), &ctx.rewrites.renamed);
+                        let da = seal(ctx.crypt.as_deref_mut(), &da);
+                        out.pair(Name(b"DA"), Str(&da));
                     }
                     _ if named(key.as_ref()) => match outline::resolve(&value, ctx.rewrites) {
                         Some(dest) => {

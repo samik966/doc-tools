@@ -24,28 +24,44 @@ pub(crate) struct Item {
     kids: Vec<Item>,
 }
 
-/// The document's named destinations: the catalog's `/Dests` dictionary
-/// (PDF 1.1) and the `/Dests` name tree in `/Names`.
-/// In the order read; where a name is defined twice, the first wins.
-pub(super) fn named_dests(src: &Source) -> Vec<(Vec<u8>, Array<'_>)> {
-    let mut out = Vec::new();
-    let Some(catalog) = src.xref().get::<Dict<'_>>(src.xref().root_id()) else {
-        return out;
-    };
-    if let Some(dests) = catalog.get::<Dict<'_>>(b"Dests") {
-        for (key, _) in dests.entries() {
-            if let Some(dest) = in_dict(&dests, key.as_ref()) {
-                out.push((key.as_ref().to_vec(), dest));
+/// A document's named destinations: the catalog's `/Dests` dictionary
+/// (PDF 1.1) and the `/Dests` name tree in `/Names`. Read once per source;
+/// hyperref documents define tens of thousands.
+pub struct NamedDests<'a>(Vec<(Vec<u8>, Array<'a>)>);
+
+impl<'a> NamedDests<'a> {
+    pub fn new(src: &'a Source) -> Self {
+        let mut out = Vec::new();
+        let Some(catalog) = src.xref().get::<Dict<'_>>(src.xref().root_id()) else {
+            return Self(out);
+        };
+        if let Some(dests) = catalog.get::<Dict<'_>>(b"Dests") {
+            for (key, _) in dests.entries() {
+                if let Some(dest) = in_dict(&dests, key.as_ref()) {
+                    out.push((key.as_ref().to_vec(), dest));
+                }
             }
         }
+        if let Some(tree) = catalog
+            .get::<Dict<'_>>(b"Names")
+            .and_then(|names| names.get::<Dict<'_>>(b"Dests"))
+        {
+            name_tree(&tree, &mut out, 0);
+        }
+        // Sorted for lookups; where a name is defined twice, the first stays.
+        let mut indexed: Vec<(usize, (Vec<u8>, Array<'a>))> = out.into_iter().enumerate().collect();
+        indexed.sort_unstable_by(|(i, a), (j, b)| a.0.cmp(&b.0).then(i.cmp(j)));
+        indexed.dedup_by(|(_, later), (_, first)| later.0 == first.0);
+        Self(indexed.into_iter().map(|(_, entry)| entry).collect())
     }
-    if let Some(tree) = catalog
-        .get::<Dict<'_>>(b"Names")
-        .and_then(|names| names.get::<Dict<'_>>(b"Dests"))
-    {
-        name_tree(&tree, &mut out, 0);
+
+    fn get(&self, name: &[u8]) -> Option<&Array<'a>> {
+        let at = self
+            .0
+            .binary_search_by(|(n, _)| n.as_slice().cmp(name))
+            .ok()?;
+        self.0.get(at).map(|(_, dest)| dest)
     }
-    out
 }
 
 /// An explicit destination stored under `key`, as an array or as a
@@ -85,18 +101,13 @@ pub(super) fn resolve<'a>(
     value: &MaybeRef<Object<'_>>,
     rewrites: &Rewrites<'a>,
 ) -> Option<Array<'a>> {
-    let key = match value {
-        MaybeRef::NotRef(Object::String(s)) => s.as_bytes().to_vec(),
-        MaybeRef::NotRef(Object::Name(n)) => n.as_ref().to_vec(),
-        _ => return None,
-    };
-    // A search, not a map or a sorted list: either costs the engine more
-    // code than a document's names cost time.
-    rewrites
-        .dests
-        .iter()
-        .find(|(name, _)| *name == key)
-        .map(|(_, dest)| dest.clone())
+    let dests = rewrites.dests?;
+    match value {
+        MaybeRef::NotRef(Object::String(s)) => dests.get(s.as_bytes()),
+        MaybeRef::NotRef(Object::Name(n)) => dests.get(n.as_ref()),
+        _ => None,
+    }
+    .cloned()
 }
 
 /// What a bookmark leads to.
@@ -299,4 +310,35 @@ fn write_items(out: &mut Output, items: &[Item], parent: Ref) -> Option<(Ref, Re
         }
     }
     Some((*ids.first()?, *ids.last()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_util::build;
+
+    #[test]
+    fn named_dests_keep_the_first_definition() {
+        // "b" in both the catalog's /Dests (page 1) and the name tree (page 2).
+        let pdf = build(&[
+            "<< /Type /Catalog /Pages 2 0 R /Dests << /b [3 0 R /Fit] /c << /D [4 0 R /Fit] >> >> /Names << /Dests << /Kids [5 0 R] >> >> >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 10 10] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /Names [(a) [4 0 R /Fit] (b) [4 0 R /Fit]] >>",
+        ]);
+        let doc = Source::new(pdf).unwrap();
+        let dests = NamedDests::new(&doc);
+        let page = |name: &[u8]| {
+            dests.get(name).and_then(|d| match d.raw_iter().next()? {
+                MaybeRef::Ref(r) => Some(ObjectIdentifier::from(r)),
+                MaybeRef::NotRef(_) => None,
+            })
+        };
+        let (one, two) = (ObjectIdentifier::new(3, 0), ObjectIdentifier::new(4, 0));
+        assert_eq!(page(b"a"), Some(two));
+        assert_eq!(page(b"b"), Some(one));
+        assert_eq!(page(b"c"), Some(two));
+        assert_eq!(page(b"d"), None);
+    }
 }

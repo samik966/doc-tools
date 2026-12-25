@@ -36,7 +36,7 @@ pub use compress::{rewrite, Repack};
 pub use crypt::{Permissions, Protection};
 pub use error::Error;
 pub use images::{can_embed, images_from_flat, images_to_pdf, kind as image_kind, Image, Layout};
-pub use import::{Geometry, Importer, Output, PageSpec};
+pub use import::{Geometry, Importer, NamedDests, Output, PageSpec};
 pub use info::page_count;
 pub use input::{groups_from_flat, split_flat, Files};
 pub use merge::merge;
