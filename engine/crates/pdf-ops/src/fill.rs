@@ -89,9 +89,9 @@ struct Node<'a> {
     /// The field the value goes on: the node's nearest dictionary with a
     /// name, as an unnamed node with kids is the same field (§12.7.3.2).
     value_id: ObjectIdentifier,
-    /// The node itself, when it isn't that field and holds a value of its
-    /// own, which would show instead of the new one.
-    own_value: Option<ObjectIdentifier>,
+    /// Unnamed dictionaries from the node up to that field that hold a
+    /// value of their own, which would show instead of the new one.
+    own_values: Vec<ObjectIdentifier>,
     dict: Dict<'a>,
     /// Export values of a choice field's options, by option.
     exports: Vec<String>,
@@ -281,7 +281,7 @@ pub fn fill_form(
                 set.push((b"V", Some(Value::Str(encode_text(value)))));
             }
             push(&mut entries, node.value_id, set);
-            if let Some(own) = node.own_value {
+            for &own in &node.own_values {
                 push(
                     &mut entries,
                     own,
@@ -329,7 +329,7 @@ pub fn fill_form(
                     node.value_id,
                     vec![(b"V", Some(Value::Name(v)))],
                 );
-                if let Some(own) = node.own_value {
+                for &own in &node.own_values {
                     push(&mut entries, own, vec![(b"V", None)]);
                 }
                 for ((id, widget), raw) in node.widgets.iter().zip(&node.on) {
@@ -398,14 +398,15 @@ pub fn fill_form(
                 if widget.get::<SrcName<'_>>(b"Subtype").as_deref() != Some(b"Widget") {
                     continue;
                 }
-                widgets.push(id);
                 if hidden(&widget) || screen_only_button(&src, &widget) {
+                    widgets.push(id);
                     continue;
                 }
                 let at = rect(&widget);
                 match appearances.iter().find(|a| a.0 == id) {
                     Some(&(_, xobject, matrix, bbox)) => {
                         drawn.push((xobject, place(matrix, bbox, at)));
+                        widgets.push(id);
                     }
                     None => {
                         let state = shown_state(&states, id, &widget);
@@ -413,7 +414,13 @@ pub fn fill_form(
                             let (matrix, bbox) = frame(stream.dict());
                             let xobject = importer.target(stream.obj_id());
                             drawn.push((xobject, place(matrix, bbox, at)));
+                            widgets.push(id);
+                        } else if normal_appearance(&widget, state.as_deref()).is_none() {
+                            // Nothing shows: an empty field, a button off.
+                            widgets.push(id);
                         }
+                        // Otherwise it stays an annotation, as it can't be
+                        // drawn without the form (a signature, a button).
                     }
                 }
             }
@@ -666,6 +673,44 @@ fn screen_only_button(src: &Source, widget: &Dict<'_>) -> bool {
         && flags(src, widget) & PUSH_BUTTON != 0
 }
 
+/// Dictionaries from `id` up to (not including) `field` that hold a `/V`.
+fn below(src: &Source, id: ObjectIdentifier, field: ObjectIdentifier) -> Vec<ObjectIdentifier> {
+    let mut found = Vec::new();
+    let mut at = id;
+    for _ in 0..32 {
+        if at == field {
+            break;
+        }
+        let Some(dict) = src.xref().get::<Dict<'_>>(at) else {
+            break;
+        };
+        if dict.contains_key(b"V") {
+            found.push(at);
+        }
+        let Some(parent) = dict.get_ref(b"Parent") else {
+            break;
+        };
+        at = parent.into();
+    }
+    found
+}
+
+/// The top field above `id`, following `/Parent`.
+fn root(src: &Source, id: ObjectIdentifier) -> ObjectIdentifier {
+    let mut at = id;
+    for _ in 0..32 {
+        match src
+            .xref()
+            .get::<Dict<'_>>(at)
+            .and_then(|d| d.get_ref(b"Parent"))
+        {
+            Some(parent) => at = parent.into(),
+            None => break,
+        }
+    }
+    at
+}
+
 /// Every terminal field of the form with its widgets.
 fn read(src: &Source) -> Vec<Node<'_>> {
     let Some(form) = acro_form(src) else {
@@ -692,18 +737,18 @@ fn read(src: &Source) -> Vec<Node<'_>> {
         .iter()
         .flat_map(Array::raw_iter)
     {
-        // Fields are the roots (§12.7.3.1): a kid listed too is reached,
-        // with its full name, from its parent.
+        // Fields are the roots (§12.7.3.1): a kid listed too is walked,
+        // with its full name, from its top field.
         if let MaybeRef::Ref(r) = field {
-            let id = r.into();
-            if src
-                .xref()
-                .get::<Dict<'_>>(id)
-                .is_some_and(|d| d.contains_key(b"Parent"))
-            {
-                continue;
-            }
-            walk(src, id, "", &pages, &mut seen, &mut nodes, 0);
+            walk(
+                src,
+                root(src, r.into()),
+                "",
+                &pages,
+                &mut seen,
+                &mut nodes,
+                0,
+            );
         }
     }
     nodes
@@ -779,13 +824,14 @@ fn node<'a>(
         _ => return None,
     };
     let v = owner(src, &dict, b"V");
+    let has_value = v.is_some();
     let stored = v
         .as_ref()
         .and_then(|d| d.get::<SrcName<'_>>(b"V"))
         .map(|n| n.as_ref().to_vec());
     let mut options = Vec::new();
     let mut exports = Vec::new();
-    let value = match kind {
+    let mut value = match kind {
         // A text field's value may be a text stream (§12.7.4.3).
         FieldKind::Text => match v.and_then(|d| d.get::<Object<'_>>(b"V")) {
             Some(Object::String(s)) => text_string(s.as_bytes()),
@@ -895,6 +941,21 @@ fn node<'a>(
         kept.push((wid, widget));
         raw_on.push(raw);
     }
+    // Without a value, a button shows the state of its widgets' `/AS`, as
+    // locking draws it.
+    if button && !has_value {
+        let shown = kept
+            .iter()
+            .zip(&raw_on)
+            .zip(&placed)
+            .find(|(((_, w), raw), _)| {
+                w.get::<SrcName<'_>>(b"AS")
+                    .is_some_and(|s| s.as_ref() != b"Off" && raw.as_deref() == Some(s.as_ref()))
+            });
+        if let Some((_, widget)) = shown {
+            value = widget.on.clone().unwrap_or_default();
+        }
+    }
     Some(Node {
         field: Field {
             name,
@@ -909,7 +970,7 @@ fn node<'a>(
             widgets: placed,
         },
         value_id,
-        own_value: (value_id != id && dict.contains_key(b"V")).then_some(id),
+        own_values: below(src, id, value_id),
         dict,
         exports,
         widgets: kept,
@@ -1012,7 +1073,8 @@ fn missing_resource(content: &[u8], resources: Option<&Dict<'_>>) -> bool {
                 (b"ColorSpace", last)
             }
             b"scn" | b"SCN" if named => (b"Pattern", last),
-            b"BDC" | b"DP" if named => (b"Properties", last),
+            // Unless the operand is an inline dictionary, ending in `>>`.
+            b"BDC" | b"DP" if named && !after_dictionary(content, token) => (b"Properties", last),
             _ => (b"", b""),
         };
         if !category.is_empty() {
@@ -1029,6 +1091,18 @@ fn missing_resource(content: &[u8], resources: Option<&Dict<'_>>) -> bool {
         last = token;
     }
     false
+}
+
+/// Whether `token`, a slice of `content`, follows a dictionary's `>>`.
+fn after_dictionary(content: &[u8], token: &[u8]) -> bool {
+    let at = (token.as_ptr() as usize).saturating_sub(content.as_ptr() as usize);
+    content
+        .get(..at)
+        .unwrap_or_default()
+        .iter()
+        .rev()
+        .find(|c| !c.is_ascii_whitespace())
+        == Some(&b'>')
 }
 
 /// A form XObject's `/Matrix` and `/BBox`.
@@ -2125,6 +2199,95 @@ mod tests {
                 "lock {lock}"
             );
         }
+    }
+
+    fn page_with(objects: &[&str], annots: &str, fields: &str) -> Vec<u8> {
+        let catalog =
+            format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{fields}] >> >>");
+        let page =
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Annots [{annots}] >>");
+        let mut all = vec![
+            catalog.as_str(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            page.as_str(),
+        ];
+        all.extend_from_slice(objects);
+        build(&all, &[])
+    }
+
+    #[test]
+    fn walks_kids_listed_without_their_parent() {
+        let pdf = page_with(
+            &[
+                "<< /FT /Btn /Ff 49152 /T (r) /Kids [5 0 R 6 0 R] >>",
+                "<< /Parent 4 0 R /Subtype /Widget /Rect [0 0 12 12] >>",
+                "<< /Parent 4 0 R /Subtype /Widget /Rect [20 0 32 12] >>",
+            ],
+            "5 0 R 6 0 R",
+            "5 0 R 6 0 R",
+        );
+        let fields = form_fields(&files(pdf)).unwrap();
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].name, "r");
+        assert_eq!(fields[0].widgets.len(), 2);
+    }
+
+    #[test]
+    fn locking_keeps_widgets_it_cannot_draw() {
+        // A signature whose appearance uses a font only the form has.
+        let content = "BT /Helv 9 Tf (Signed) Tj ET";
+        let stream = format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 90 20] /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        );
+        let pdf = page_with(
+            &["<< /FT /Sig /T (s) /V << >> /Subtype /Widget /F 4 /Rect [0 0 90 20] /AP << /N 5 0 R >> >>", &stream],
+            "4 0 R",
+            "4 0 R",
+        );
+        let out = fill_form(&files(pdf), &[], true, None).unwrap();
+        qpdf_check(&out);
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("/Widget") && !text.contains("/AcroForm"));
+    }
+
+    #[test]
+    fn inline_properties_need_no_resources() {
+        assert!(!missing_resource(
+            b"/Span << /Lang (en-US) >> BDC 0 g EMC",
+            None
+        ));
+        assert!(!missing_resource(
+            b"/Artifact <</Type /Pagination>>BDC EMC",
+            None
+        ));
+        assert!(missing_resource(b"/OC /MC0 BDC EMC", None));
+    }
+
+    #[test]
+    fn reads_a_button_shown_on_without_a_value() {
+        let pdf = custom(
+            "",
+            &["<< /FT /Btn /T (agree) /AS /Yes /AP << /N << /Yes 5 0 R /Off 5 0 R >> >> /Subtype /Widget /Rect [0 0 12 12] >>"],
+        );
+        assert_eq!(form_fields(&files(pdf)).unwrap()[0].value, "Yes");
+    }
+
+    #[test]
+    fn clears_values_all_the_way_to_the_named_field() {
+        let pdf = page_with(
+            &[
+                "<< /FT /Tx /T (a) /Kids [5 0 R] >>",
+                "<< /Parent 4 0 R /V (old) /Kids [6 0 R] >>",
+                "<< /Parent 5 0 R /Kids [7 0 R] >>",
+                "<< /Parent 6 0 R /Subtype /Widget /Rect [0 0 90 20] >>",
+            ],
+            "7 0 R",
+            "4 0 R",
+        );
+        let out = fill_form(&files(pdf), &[("a", "new")], false, None).unwrap();
+        qpdf_check(&out);
+        assert_eq!(form_fields(&files(out)).unwrap()[0].value, "new");
     }
 
     #[test]
