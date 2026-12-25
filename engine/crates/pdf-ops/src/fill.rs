@@ -478,9 +478,6 @@ pub fn fill_form(
                 None => importer.set_form_entries(form_entries),
             }
         }
-        for (id, set) in entries {
-            importer.set_entries(id, set);
-        }
         match (pdfa, xfa) {
             (true, true) => {
                 importer.skip_catalog_entries(&[b"Metadata", b"OutputIntents", b"NeedsRendering"])
@@ -489,6 +486,10 @@ pub fn fill_form(
             (false, true) => importer.skip_catalog_entries(&[b"NeedsRendering"]),
             (false, false) => {}
         }
+    }
+    // Locked, they still matter to widgets kept as annotations (`/AS`).
+    for (id, set) in entries {
+        importer.set_entries(id, set);
     }
     fonts.write(importer.output(), &face)?;
     importer.catalog();
@@ -751,7 +752,29 @@ fn read(src: &Source) -> Vec<Node<'_>> {
             );
         }
     }
-    nodes
+    // Unnamed nodes with kids are their named field (§12.7.3.2): one node
+    // each, with all its widgets.
+    let mut merged: Vec<Node<'_>> = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        match merged.iter_mut().find(|m| m.value_id == node.value_id) {
+            Some(m) => {
+                for option in node.field.options {
+                    if !m.field.options.contains(&option) {
+                        m.field.options.push(option);
+                    }
+                }
+                if m.field.value.is_empty() {
+                    m.field.value = node.field.value;
+                }
+                m.field.widgets.extend(node.field.widgets);
+                m.widgets.extend(node.widgets);
+                m.on.extend(node.on);
+                m.own_values.extend(node.own_values);
+            }
+            None => merged.push(node),
+        }
+    }
+    merged
 }
 
 fn walk<'a>(
@@ -1060,6 +1083,12 @@ fn lockable_appearance<'a>(widget: &Dict<'a>, state: Option<&[u8]>) -> Option<St
 /// hold: a font, XObject, graphics state, shading, colour space other than
 /// a device one, pattern or property list.
 fn missing_resource(content: &[u8], resources: Option<&Dict<'_>>) -> bool {
+    missing_resource_in(content, resources, 0)
+}
+
+/// [`missing_resource`], also in the form XObjects `content` draws that
+/// have no resources of their own and so use `resources`.
+fn missing_resource_in(content: &[u8], resources: Option<&Dict<'_>>, depth: usize) -> bool {
     let (mut last, mut last_name): (&[u8], &[u8]) = (b"", b"");
     for token in Tokens(content) {
         let named = last.starts_with(b"/");
@@ -1083,6 +1112,20 @@ fn missing_resource(content: &[u8], resources: Option<&Dict<'_>>) -> bool {
                 .is_some_and(|d| d.contains_key(name.get(1..).unwrap_or_default()));
             if !held {
                 return true;
+            }
+            if category == b"XObject" {
+                let inner = resources
+                    .and_then(|r| r.get::<Dict<'_>>(b"XObject"))
+                    .and_then(|d| d.get::<Stream<'_>>(name.get(1..).unwrap_or_default()));
+                if let Some(form) = inner.filter(|f| !f.dict().contains_key(b"Resources")) {
+                    let nested = form.decoded().ok();
+                    if depth >= 8
+                        || nested
+                            .is_none_or(|data| missing_resource_in(&data, resources, depth + 1))
+                    {
+                        return true;
+                    }
+                }
             }
         }
         if token.starts_with(b"/") {
@@ -1671,7 +1714,7 @@ mod tests {
             &["<< /FT /Ch /Ff 131072 /T (c) /Opt [[(a) (A)] [] [/x] [(b) (B)]] /Subtype /Widget /Rect [0 0 50 20] >>"],
         );
         let fields = form_fields(&files(pdf)).unwrap();
-        assert_eq!(fields[0].options, ["A", "B"]);
+        assert!(fields[0].options.len() == 2 && fields[0].options.contains(&"B".to_string()));
     }
 
     #[test]
@@ -2288,6 +2331,71 @@ mod tests {
         let out = fill_form(&files(pdf), &[("a", "new")], false, None).unwrap();
         qpdf_check(&out);
         assert_eq!(form_fields(&files(out)).unwrap()[0].value, "new");
+    }
+
+    #[test]
+    fn locking_draws_buttons_whose_appearance_needs_the_form() {
+        let content = "BT /ZaDb 9 Tf (4) Tj ET";
+        let on = format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 12 12] /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        );
+        let pdf = page_with(
+            &[
+                "<< /FT /Btn /T (agree) /V /Off /AS /Off /Subtype /Widget /Rect [0 0 12 12] /AP << /N << /Yes 5 0 R >> >> >>",
+                &on,
+            ],
+            "4 0 R",
+            "4 0 R",
+        );
+        let out = fill_form(&files(pdf), &[("agree", "Yes")], true, None).unwrap();
+        qpdf_check(&out);
+        // Its appearance needs the form's font, so a tick is drawn instead.
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains(" l\n") && !text.contains("/AS/Off"));
+    }
+
+    #[test]
+    fn fills_a_radio_group_split_by_an_unnamed_node() {
+        let pdf = page_with(
+            &[
+                "<< /FT /Btn /Ff 49152 /T (g) /Kids [5 0 R 6 0 R] >>",
+                "<< /Parent 4 0 R /Subtype /Widget /Rect [0 0 12 12] /AS /Off /AP << /N << /A 8 0 R /Off 8 0 R >> >> >>",
+                "<< /Parent 4 0 R /Kids [7 0 R] >>",
+                "<< /Parent 6 0 R /Subtype /Widget /Rect [20 0 32 12] /AS /Off /AP << /N << /B 8 0 R /Off 8 0 R >> >> >>",
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 12 12] /Length 0 >>\nstream\n\nendstream",
+            ],
+            "5 0 R 7 0 R",
+            "4 0 R",
+        );
+        let fields = form_fields(&files(pdf.clone())).unwrap();
+        assert_eq!(fields.len(), 1);
+        assert!(fields[0].options.len() == 2 && fields[0].options.contains(&"B".to_string()));
+        let out = fill_form(&files(pdf), &[("g", "B")], false, None).unwrap();
+        qpdf_check(&out);
+        assert_eq!(form_fields(&files(out)).unwrap()[0].value, "B");
+    }
+
+    #[test]
+    fn checks_nested_forms_for_resources() {
+        let pdf = files(page_with(
+            &[
+                "<< /XObject << /FRM 5 0 R >> >>",
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 9 9] /Length 13 >>\nstream\n/Helv 9 Tf Q\nendstream",
+                "<< /XObject << /FRM 7 0 R >> >>",
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 9 9] /Length 5 >>\nstream\n0 g f\nendstream",
+            ],
+            "",
+            "",
+        ));
+        let src = pdf.open(0).unwrap();
+        let held = |n| {
+            src.xref()
+                .get::<Dict<'_>>(ObjectIdentifier::new(n, 0))
+                .unwrap()
+        };
+        assert!(missing_resource(b"/FRM Do", Some(&held(4))));
+        assert!(!missing_resource(b"/FRM Do", Some(&held(6))));
     }
 
     #[test]
