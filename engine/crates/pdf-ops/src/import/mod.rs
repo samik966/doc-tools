@@ -345,6 +345,7 @@ pub(crate) enum Value {
     Str(Vec<u8>),
     Strs(Vec<Vec<u8>>),
     Ints(Vec<i32>),
+    Refs(Vec<Ref>),
     Bool(bool),
     /// An appearance dictionary with this normal appearance.
     Appearance(Ref),
@@ -363,6 +364,9 @@ impl Value {
             }
             Value::Ints(ints) => {
                 obj.array().items(ints.iter().copied());
+            }
+            Value::Refs(refs) => {
+                obj.array().items(refs.iter().copied());
             }
             Value::Bool(b) => obj.primitive(*b),
             Value::Appearance(r) => {

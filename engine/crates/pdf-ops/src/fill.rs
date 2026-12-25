@@ -162,14 +162,15 @@ impl<'n, 'a> Plan<'n, 'a> {
         let mut changes = Vec::with_capacity(values.len());
         for &(name, value) in values {
             // Fields of one name share a value (§12.7.3.2).
-            let before = changes.len();
-            changes.extend(
-                nodes
-                    .iter()
-                    .filter(|n| n.field.name == name)
-                    .map(|n| (n, value)),
-            );
-            if changes.len() == before {
+            let mut known = false;
+            for node in nodes.iter().filter(|n| n.field.name == name) {
+                known = true;
+                // A read-only field sent back as it is changes nothing.
+                if !(node.field.read_only && node.field.value == value) {
+                    changes.push((node, value));
+                }
+            }
+            if !known {
                 return Err(Error::BadRequest);
             }
         }
@@ -324,7 +325,22 @@ pub fn fill_form(
                         .iter()
                         .position(|w| w.on.as_deref() == Some(value));
                     let raw = at.and_then(|i| node.on.get(i)).cloned().flatten();
-                    Some(raw.ok_or(Error::BadRequest)?)
+                    // Another field of the name may hold the state: this one
+                    // is then off (§12.7.3.2).
+                    let elsewhere = || {
+                        changes.iter().any(|(n, _)| {
+                            n.field.name == f.name
+                                && n.field
+                                    .widgets
+                                    .iter()
+                                    .any(|w| w.on.as_deref() == Some(value))
+                        })
+                    };
+                    match raw {
+                        Some(raw) => Some(raw),
+                        None if elsewhere() => None,
+                        None => return Err(Error::BadRequest),
+                    }
                 };
                 let v = on.clone().unwrap_or_else(|| b"Off".to_vec());
                 push(
@@ -340,7 +356,9 @@ pub fn fill_form(
                         (Some(on), Some(raw)) if on == raw => on.clone(),
                         _ => b"Off".to_vec(),
                     };
-                    if !widget.contains_key(b"AP") {
+                    let drawn =
+                        state == b"Off" || normal_appearance(widget, Some(&state)).is_some();
+                    if !widget.contains_key(b"AP") || !drawn {
                         // Viewers draw it; locking draws a mark below.
                         form_entries.push((b"NeedAppearances", Some(Value::Bool(true))));
                     }
@@ -356,6 +374,8 @@ pub fn fill_form(
         }
     }
 
+    // Catalog entries left out.
+    let mut skip: Vec<&'static [u8]> = Vec::new();
     // Unembedded Helvetica (and `/NeedAppearances`) break PDF/A
     // conformance, so the copy mustn't claim it, as for stamps.
     let pdfa = crate::stamp::declares_pdfa(&src);
@@ -385,6 +405,7 @@ pub fn fill_form(
             }
         }
         let mut widgets = Vec::new();
+        let mut kept: Vec<ObjectIdentifier> = Vec::new();
         for (spec, page) in specs.iter_mut().zip(src.pages().iter()) {
             let mut drawn: Vec<(Ref, [f32; 6])> = Vec::new();
             for annot in page
@@ -421,9 +442,12 @@ pub fn fill_form(
                         } else if normal_appearance(&widget, state.as_deref()).is_none() {
                             // Nothing shows: an empty field, a button off.
                             widgets.push(id);
+                        } else {
+                            // It stays an annotation, with what's left of the
+                            // form, as it can't be drawn without its `/DR`
+                            // (a signature, a button).
+                            kept.push(root(&src, id));
                         }
-                        // Otherwise it stays an annotation, as it can't be
-                        // drawn without the form (a signature, a button).
                     }
                 }
             }
@@ -455,41 +479,46 @@ pub fn fill_form(
             spec.overlay = Some(overlay);
         }
         importer.leave_out(widgets);
-        importer.skip_catalog_entries(if pdfa {
-            &[
-                b"AcroForm",
-                b"NeedsRendering",
-                b"Metadata",
-                b"OutputIntents",
-            ]
+        if kept.is_empty() {
+            skip.push(b"AcroForm");
         } else {
-            &[b"AcroForm", b"NeedsRendering"]
-        });
-    } else {
-        // An XFA form would show instead of the fields just filled, and
-        // `/NeedsRendering` asks for one.
-        let xfa = acro_form(&src).is_some_and(|f| f.contains_key(b"XFA"));
-        if xfa {
+            // What's left of the form: the fields of widgets kept, and the
+            // resources their appearances use (`/DR`).
+            kept.sort_unstable();
+            kept.dedup();
+            let fields = kept.into_iter().map(|id| importer.target(id)).collect();
+            form_entries.push((b"Fields", Some(Value::Refs(fields))));
+            form_entries.push((b"NeedAppearances", None));
             form_entries.push((b"XFA", None));
         }
-        form_entries.dedup_by(|a, b| a.0 == b.0);
-        if !form_entries.is_empty() {
-            // The form is an object of its own, or written with the catalog.
-            let root = src.xref().get::<Dict<'_>>(src.xref().root_id());
-            match root.and_then(|r| r.get_ref(b"AcroForm")) {
-                Some(r) => push(&mut entries, r.into(), form_entries),
-                None => importer.set_form_entries(form_entries),
-            }
-        }
-        match (pdfa, xfa) {
-            (true, true) => {
-                importer.skip_catalog_entries(&[b"Metadata", b"OutputIntents", b"NeedsRendering"])
-            }
-            (true, false) => importer.skip_catalog_entries(&[b"Metadata", b"OutputIntents"]),
-            (false, true) => importer.skip_catalog_entries(&[b"NeedsRendering"]),
-            (false, false) => {}
+        skip.push(b"NeedsRendering");
+    } else if acro_form(&src).is_some_and(|f| f.contains_key(b"XFA")) {
+        // An XFA form would show instead of the fields just filled, and
+        // `/NeedsRendering` asks for one.
+        form_entries.push((b"XFA", None));
+        skip.push(b"NeedsRendering");
+    }
+    // A later entry for a key replaces an earlier one.
+    let mut unique: Vec<Entry> = Vec::with_capacity(form_entries.len());
+    for entry in form_entries {
+        match unique.iter_mut().find(|(key, _)| *key == entry.0) {
+            Some(old) => *old = entry,
+            None => unique.push(entry),
         }
     }
+    let form_entries = unique;
+    if !form_entries.is_empty() && !skip.contains(&&b"AcroForm"[..]) {
+        // The form is an object of its own, or written with the catalog.
+        let root = src.xref().get::<Dict<'_>>(src.xref().root_id());
+        match root.and_then(|r| r.get_ref(b"AcroForm")) {
+            Some(r) => push(&mut entries, r.into(), form_entries),
+            None => importer.set_form_entries(form_entries),
+        }
+    }
+    if pdfa {
+        skip.extend([&b"Metadata"[..], b"OutputIntents"]);
+    }
+    importer.skip_catalog_entries(&skip);
     // Locked, they still matter to widgets kept as annotations (`/AS`).
     for (id, set) in entries {
         importer.set_entries(id, set);
@@ -2362,7 +2391,8 @@ mod tests {
         let out = fill_form(&files(pdf), &[], true, None).unwrap();
         qpdf_check(&out);
         let text = String::from_utf8_lossy(&out);
-        assert!(text.contains("/Widget") && !text.contains("/AcroForm"));
+        // Kept, with what's left of the form.
+        assert!(text.contains("/Widget") && text.contains("/AcroForm"));
     }
 
     #[test]
@@ -2547,6 +2577,77 @@ mod tests {
         let text = String::from_utf8_lossy(&out);
         assert!(!text.contains(" 12 Tf"), "smaller than 12 pt");
         assert_eq!(text.matches(") Tj").count(), 2, "both lines");
+    }
+
+    #[test]
+    fn fills_buttons_of_one_name_with_different_states() {
+        let pdf = custom(
+            "",
+            &[
+                "<< /FT /Btn /T (pay) /Subtype /Widget /Rect [0 0 12 12] /AP << /N << /Card 6 0 R /Off 6 0 R >> >> >>",
+                "<< /FT /Btn /T (pay) /Subtype /Widget /Rect [20 0 32 12] /AP << /N << /Cash 6 0 R /Off 6 0 R >> >> >>",
+            ],
+        );
+        let out = fill_form(&files(pdf), &[("pay", "Card")], false, None).unwrap();
+        qpdf_check(&out);
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("/AS/Card") && text.contains("/AS/Off"));
+    }
+
+    #[test]
+    fn asks_viewers_to_draw_a_state_without_appearance() {
+        let pdf = custom(
+            "",
+            &["<< /FT /Btn /T (ok) /AS /Off /Subtype /Widget /Rect [0 0 12 12] /AP << /N << /Off 6 0 R >> >> >>"],
+        );
+        let out = fill_form(&files(pdf), &[("ok", "Yes")], false, None).unwrap();
+        qpdf_check(&out);
+        assert!(String::from_utf8_lossy(&out).contains("/NeedAppearances true"));
+    }
+
+    #[test]
+    fn takes_read_only_fields_sent_back_as_they_are() {
+        let pdf = files(custom(
+            "",
+            &[
+                "<< /FT /Tx /Ff 1 /T (id) /V (A-17) /Subtype /Widget /Rect [0 0 90 20] >>",
+                "<< /FT /Tx /T (name) /Subtype /Widget /Rect [0 30 90 50] >>",
+            ],
+        ));
+        fill_form(&pdf, &[("id", "A-17"), ("name", "Ada")], false, None).unwrap();
+        assert_eq!(
+            fill_form(&pdf, &[("id", "B-1")], false, None),
+            Err(Error::BadRequest)
+        );
+    }
+
+    #[test]
+    fn locking_keeps_the_form_resources_widgets_kept_need() {
+        let content = "BT /Helv 9 Tf (Signed) Tj ET";
+        let stream = format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 90 20] /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        );
+        let catalog = "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 6 0 R] /DR << /Font << /Helv 7 0 R >> >> /NeedAppearances true >> >>";
+        let pdf = build(
+            &[
+                catalog,
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Annots [4 0 R 6 0 R] >>",
+                "<< /FT /Sig /T (s) /V << >> /Subtype /Widget /F 4 /Rect [0 0 90 20] /AP << /N 5 0 R >> >>",
+                &stream,
+                "<< /FT /Tx /T (a) /Subtype /Widget /Rect [0 30 90 50] >>",
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            ],
+            &[],
+        );
+        let out = fill_form(&files(pdf), &[("a", "x")], true, None).unwrap();
+        qpdf_check(&out);
+        let fields = form_fields(&files(out.clone())).unwrap();
+        assert_eq!(fields.len(), 1, "only the signature stays a field");
+        assert_eq!(fields[0].name, "s");
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("/DR") && !text.contains("NeedAppearances"));
     }
 
     #[test]
