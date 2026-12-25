@@ -291,6 +291,20 @@ pub(super) fn rename(da: &[u8], renamed: &[(Vec<u8>, Vec<u8>)]) -> Vec<u8> {
     out
 }
 
+/// The names in a default appearance string, with their escapes read.
+fn names_in(da: &[u8]) -> Vec<Vec<u8>> {
+    da.split(|&b| b == b'/')
+        .skip(1)
+        .map(|token| {
+            let end = token
+                .iter()
+                .position(|b| b.is_ascii_whitespace() || b"()<>[]{}%".contains(b))
+                .unwrap_or(token.len());
+            token.get(..end).map(unescape).unwrap_or_default()
+        })
+        .collect()
+}
+
 /// A name's bytes with its `#xx` escapes read (§7.3.5).
 fn unescape(name: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(name.len());
@@ -351,8 +365,13 @@ fn named_fields(
     id: ObjectIdentifier,
     kept: &HashSet<ObjectIdentifier>,
     out: &mut Vec<(ObjectIdentifier, Vec<u8>)>,
+    seen: &mut HashSet<ObjectIdentifier>,
     depth: usize,
 ) {
+    // Each field once: one listed twice would be read exponentially often.
+    if !seen.insert(id) {
+        return;
+    }
     let Some(field) = src.xref().get::<Dict<'_>>(id) else {
         return;
     };
@@ -370,7 +389,7 @@ fn named_fields(
     {
         if let MaybeRef::Ref(kid) = kid {
             if kept.contains(&kid.into()) {
-                named_fields(src, kid.into(), kept, out, depth + 1);
+                named_fields(src, kid.into(), kept, out, seen, depth + 1);
             }
         }
     }
@@ -465,18 +484,24 @@ impl Importer<'_> {
             }
         }
         // Notes (free text) on these pages name the form's fonts too.
-        let notes = pages
+        // The names in their default appearances.
+        let mut note_fonts = Vec::new();
+        for annots in pages
             .iter()
             .filter_map(|&i| src.pages().get(i)?.raw().get::<Array<'_>>(b"Annots"))
-            .any(|annots| {
-                // Entries that aren't dictionaries are passed over, not an end.
-                annots.filter_iter::<Dict<'_>>().any(|a| {
-                    a.contains_key(b"DA")
-                        && a.get::<SrcName<'_>>(b"Subtype").as_deref() != Some(b"Widget")
-                })
-            });
+        {
+            // Entries that aren't dictionaries are passed over, not an end.
+            for note in annots.filter_iter::<Dict<'_>>() {
+                if note.get::<SrcName<'_>>(b"Subtype").as_deref() == Some(b"Widget") {
+                    continue;
+                }
+                if let Some(da) = note.get::<SrcString<'_>>(b"DA") {
+                    note_fonts.extend(names_in(da.as_bytes()));
+                }
+            }
+        }
         // No field or note on these pages: none of the form's resources.
-        if roots.is_empty() && !notes {
+        if roots.is_empty() && note_fonts.is_empty() {
             return;
         }
         let roots = roots;
@@ -490,7 +515,7 @@ impl Importer<'_> {
                 let Some(entries) = dr.get::<Dict<'_>>(category.as_ref()) else {
                     continue;
                 };
-                // Notes alone use fonts only.
+                // Notes alone use the fonts they name only.
                 if roots.is_empty() && category.as_ref() != b"Font" {
                     continue;
                 }
@@ -501,6 +526,9 @@ impl Importer<'_> {
                     .flat_map(|(_, named)| named.iter().map(|(n, _)| n.as_slice()))
                     .collect();
                 for (name, value) in entries.entries() {
+                    if roots.is_empty() && !note_fonts.iter().any(|n| n == name.as_ref()) {
+                        continue;
+                    }
                     let mut unique = name.as_ref().to_vec();
                     // A new name mustn't be one this source uses either.
                     for n in 2.. {
@@ -525,9 +553,9 @@ impl Importer<'_> {
         // Fields named as an earlier source's get a number; fields of one
         // name within this source keep sharing it. Below a top-level field
         // with no name, its named fields are the top-level names.
-        let mut named = Vec::new();
+        let (mut named, mut visited) = (Vec::new(), HashSet::new());
         for &root in &roots {
-            named_fields(src, root, &kept, &mut named, 0);
+            named_fields(src, root, &kept, &mut named, &mut visited, 0);
         }
         let originals: Vec<String> = named.iter().map(|(_, name)| text(name)).collect();
         // Each name as text, the name it is written under, that as text,
@@ -974,13 +1002,35 @@ mod tests {
     #[test]
     fn finds_a_note_after_an_entry_that_does_not_resolve() {
         let pdf = build(&[
-            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] /DR << /Font << /Helv 4 0 R >> >> >> >>",
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] /DR << /Font << /Helv 4 0 R /Other 5 0 R >> >> >> >>",
             "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
             "<< /Type /Page /Parent 2 0 R /Annots [99 0 R << /Type /Annot /Subtype /FreeText /Rect [0 0 50 20] /DA (/Helv 8 Tf 0 g) >>] >>",
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
         ]);
+        // Only the font the note names.
         let parts = split(&Files::from_vecs(vec![pdf]), &[vec![0]]).unwrap();
         assert_eq!(form(&parts[0]).1, ["Helv"]);
+        assert!(!String::from_utf8_lossy(&parts[0]).contains("Courier"));
+    }
+
+    #[test]
+    fn reads_each_nameless_field_once() {
+        // Each nameless field lists the next twice: 2^31 visits if read
+        // every time.
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /Annots [35 0 R] >>".to_string(),
+        ];
+        for n in 4..35 {
+            objects.push(format!("<< /Kids [{0} 0 R {0} 0 R] >>", n + 1));
+        }
+        objects
+            .push("<< /Type /Annot /Subtype /Widget /FT /Tx /T (x) /Rect [0 0 9 9] >>".to_string());
+        let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
+        let out = merge(&Files::from_vecs(vec![build(&objects)])).unwrap();
+        assert!(String::from_utf8_lossy(&out).contains("/T(x)"));
     }
 
     #[test]
