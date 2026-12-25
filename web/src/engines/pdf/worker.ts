@@ -505,7 +505,11 @@ const api = {
   async fillForm(file: ArrayBuffer, o: FillOptions): Promise<Uint8Array> {
     await load();
     // Names and values as `fill_form` in engine/wasm/pdf reads them.
-    const values = Object.entries(o.values).flat().join('\0');
+    // NUL separates them, so none may hold one (the engine drops them from names).
+    const values = Object.entries(o.values)
+      .flat()
+      .map((s) => s.replaceAll('\0', ''))
+      .join('\0');
     // wasm-bindgen copies `data` in, so it can be passed twice.
     const data = new Uint8Array(file);
     const font = wasm.fill_font(data, values, o.lock);

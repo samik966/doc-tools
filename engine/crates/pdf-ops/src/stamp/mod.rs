@@ -647,7 +647,7 @@ pub(crate) fn draw_text(content: &mut Content, text: &Text) {
 }
 
 /// Whether the document's XMP metadata identifies it as PDF/A.
-fn declares_pdfa(src: &hayro_syntax::Pdf) -> bool {
+pub(crate) fn declares_pdfa(src: &hayro_syntax::Pdf) -> bool {
     let xref = src.xref();
     xref.get::<hayro_syntax::object::Dict<'_>>(xref.root_id())
         .and_then(|root| root.get::<hayro_syntax::object::Stream<'_>>(b"Metadata"))

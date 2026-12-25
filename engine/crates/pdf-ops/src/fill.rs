@@ -196,7 +196,7 @@ impl<'n, 'a> Plan<'n, 'a> {
     fn text(&self) -> String {
         self.redraw
             .iter()
-            .flat_map(|(_, v)| v.chars())
+            .flat_map(|(n, v)| shown(&n.field, v).chars().collect::<Vec<_>>())
             .map(|c| if c == '\t' { ' ' } else { c })
             .filter(|c| !c.is_control())
             .collect()
@@ -270,11 +270,7 @@ pub fn fill_form(
             push(&mut entries, node.id, set);
         }
         // A list box's selections show one after another.
-        let shown = if f.multi_select {
-            value.replace('\n', ", ")
-        } else {
-            value.to_owned()
-        };
+        let shown = shown(f, value);
         for (id, widget) in &node.widgets {
             let look = Look::of(&src, &node.dict, widget, &defaults);
             let xobject = importer.output().alloc();
@@ -330,6 +326,9 @@ pub fn fill_form(
         }
     }
 
+    // Unembedded Helvetica (and `/NeedAppearances`) break PDF/A
+    // conformance, so the copy mustn't claim it, as for stamps.
+    let pdfa = crate::stamp::declares_pdfa(&src);
     let count = src.pages().len();
     let mut specs: Vec<PageSpec> = (0..count).map(PageSpec::from).collect();
     if lock {
@@ -419,7 +418,11 @@ pub fn fill_form(
             spec.overlay = Some(overlay);
         }
         importer.leave_out(widgets);
-        importer.skip_catalog_entries(&[b"AcroForm"]);
+        importer.skip_catalog_entries(if pdfa {
+            &[b"AcroForm", b"Metadata", b"OutputIntents"]
+        } else {
+            &[b"AcroForm"]
+        });
     } else {
         // An XFA form would show instead of the fields just filled.
         if acro_form(&src).is_some_and(|f| f.contains_key(b"XFA")) {
@@ -436,6 +439,9 @@ pub fn fill_form(
         }
         for (id, set) in entries {
             importer.set_entries(id, set);
+        }
+        if pdfa {
+            importer.skip_catalog_entries(&[b"Metadata", b"OutputIntents"]);
         }
     }
     fonts.write(importer.output(), &face)?;
@@ -495,6 +501,16 @@ fn write_mark(out: &mut Output, id: Ref, w: f32, h: f32, radio: bool) -> [f32; 4
         .form_xobject(id, &content)
         .bbox(Rect::new(0.0, 0.0, w, h));
     [0.0, 0.0, w, h]
+}
+
+/// The text a field's appearance shows for `value`: a list box's
+/// selections one after another.
+fn shown(field: &Field, value: &str) -> String {
+    if field.multi_select {
+        value.replace('\n', ", ")
+    } else {
+        value.to_owned()
+    }
 }
 
 /// The entries a choice field is written with for `value`: an option as
@@ -638,8 +654,8 @@ fn walk<'a>(
         return;
     };
     let name = match dict.get::<SrcString<'_>>(b"T") {
-        Some(t) if parent.is_empty() => text_string(t.as_bytes()),
-        Some(t) => format!("{parent}.{}", text_string(t.as_bytes())),
+        Some(t) if parent.is_empty() => partial_name(t.as_bytes()),
+        Some(t) => format!("{parent}.{}", partial_name(t.as_bytes())),
         None => parent.to_owned(),
     };
     // Kids with a name are fields; kids without are this field's widgets.
@@ -834,6 +850,13 @@ fn named_state(widget: &Dict<'_>) -> Option<Vec<u8>> {
             .map(|s| s.as_ref().to_vec())
             .filter(|s| s != b"Off")
     })
+}
+
+/// A field's partial name (`/T`) as text, without NUL characters, which
+/// some generators pad names with, and which separate names across the
+/// wasm boundary.
+fn partial_name(t: &[u8]) -> String {
+    text_string(t).replace('\0', "")
 }
 
 /// A name as text: UTF-8 when it is, else Latin-1, so every name shows.
@@ -1711,6 +1734,59 @@ mod tests {
             "positions"
         );
         assert_eq!(form_fields(&files(out)).unwrap()[0].value, "b\nc");
+    }
+
+    #[test]
+    fn counts_list_box_separators_for_the_font() {
+        let pdf = files(custom(
+            "",
+            &["<< /FT /Ch /Ff 2097152 /T (l) /Opt [<FEFF04100434043E> <FEFF0411043E0431>] /Subtype /Widget /Rect [0 0 90 60] >>"],
+        ));
+        let src = pdf.open(0).unwrap();
+        let nodes = read(&src);
+        let plan = Plan::new(&src, &nodes, &[("l", "Адо\nБоб")], false).unwrap();
+        assert_eq!(plan.text(), "Адо, Боб");
+    }
+
+    #[test]
+    fn drops_nul_from_names() {
+        let pdf = custom(
+            "",
+            &["<< /FT /Tx /T (name\\000) /Subtype /Widget /Rect [0 0 90 20] >>"],
+        );
+        let fields = form_fields(&files(pdf.clone())).unwrap();
+        assert_eq!(fields[0].name, "name");
+        let out = fill_form(&files(pdf), &[("name", "Ada")], false, None).unwrap();
+        assert_eq!(form_fields(&files(out)).unwrap()[0].value, "Ada");
+    }
+
+    #[test]
+    fn no_longer_claims_pdfa() {
+        let xmp = "<x:xmpmeta><pdfaid:part>2</pdfaid:part></x:xmpmeta>";
+        let catalog = "<< /Type /Catalog /Pages 2 0 R /Metadata 5 0 R /OutputIntents [] /AcroForm << /Fields [4 0 R] >> >>";
+        let metadata = format!(
+            "<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream",
+            xmp.len()
+        );
+        let pdf = build(
+            &[
+                catalog,
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Annots [4 0 R] >>",
+                "<< /FT /Tx /T (a) /Subtype /Widget /Rect [0 0 90 20] >>",
+                &metadata,
+            ],
+            &[],
+        );
+        for lock in [false, true] {
+            let out = fill_form(&files(pdf.clone()), &[("a", "x")], lock, None).unwrap();
+            qpdf_check(&out);
+            let text = String::from_utf8_lossy(&out);
+            assert!(
+                !text.contains("/OutputIntents") && !text.contains("pdfaid"),
+                "lock {lock}"
+            );
+        }
     }
 
     #[test]
