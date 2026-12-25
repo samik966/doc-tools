@@ -177,11 +177,13 @@ impl<'n, 'a> Plan<'n, 'a> {
                 .and_then(|f| f.get::<bool>(b"NeedAppearances"))
                 .unwrap_or(false);
             for node in nodes {
-                let stale = need_appearances
-                    || node
-                        .widgets
-                        .iter()
-                        .any(|(_, w)| lockable_appearance(w, None).is_none());
+                // Only widgets that show are drawn, so only their text counts.
+                let mut shown = node.widgets.iter().filter(|(_, w)| !hidden(w)).peekable();
+                if shown.peek().is_none() {
+                    continue;
+                }
+                let stale =
+                    need_appearances || shown.any(|(_, w)| lockable_appearance(w, None).is_none());
                 let untouched = !changes.iter().any(|(n, _)| std::ptr::eq(*n, node));
                 // An empty answer too: its old appearance may still show one.
                 if untouched && stale && text_field(node) {
@@ -382,7 +384,7 @@ pub fn fill_form(
                     continue;
                 }
                 widgets.push(id);
-                if hidden(&widget) {
+                if hidden(&widget) || screen_only_button(&src, &widget) {
                     continue;
                 }
                 let at = rect(&widget);
@@ -561,12 +563,19 @@ fn choice_entries(src: &Source, node: &Node<'_>, value: &str) -> Result<Vec<Entr
     Ok(vec![(b"I", positions), (b"V", v)])
 }
 
-/// Add `set` to the entries `id` is written with: a field and its only
-/// widget can be one object.
+/// Add `set` to the entries `id` is written with, a later value of a key
+/// replacing an earlier one: a field and its only widget can be one
+/// object, and two nodes of one field share the field.
 fn push(entries: &mut Vec<(ObjectIdentifier, Vec<Entry>)>, id: ObjectIdentifier, set: Vec<Entry>) {
-    match entries.iter_mut().find(|(object, _)| *object == id) {
-        Some((_, existing)) => existing.extend(set),
-        None => entries.push((id, set)),
+    let Some((_, existing)) = entries.iter_mut().find(|(object, _)| *object == id) else {
+        entries.push((id, set));
+        return;
+    };
+    for entry in set {
+        match existing.iter_mut().find(|(key, _)| *key == entry.0) {
+            Some(old) => *old = entry,
+            None => existing.push(entry),
+        }
     }
 }
 
@@ -613,6 +622,21 @@ fn hidden(widget: &Dict<'_>) -> bool {
     widget
         .get::<Number>(b"F")
         .is_some_and(|n| (n.as_f64() as i64) & (2 | 32) != 0)
+}
+
+/// Whether a widget is a push button that doesn't print (no Print flag):
+/// such buttons (Print, Submit, Reset) act on screen, and locking would
+/// draw them into the page for good. Other widgets without the flag still
+/// show their answers, as many generators leave it out.
+fn screen_only_button(src: &Source, widget: &Dict<'_>) -> bool {
+    let prints = widget
+        .get::<Number>(b"F")
+        .is_some_and(|n| (n.as_f64() as i64) & 4 != 0);
+    !prints
+        && owner(src, widget, b"FT")
+            .and_then(|d| d.get::<SrcName<'_>>(b"FT"))
+            .is_some_and(|ft| ft.as_ref() == b"Btn")
+        && flags(src, widget) & PUSH_BUTTON != 0
 }
 
 /// Every terminal field of the form with its widgets.
@@ -914,8 +938,12 @@ fn normal_appearance<'a>(widget: &Dict<'a>, state: Option<&[u8]>) -> Option<Stre
 /// form's default resources go with the form.
 fn lockable_appearance<'a>(widget: &Dict<'a>, state: Option<&[u8]>) -> Option<Stream<'a>> {
     normal_appearance(widget, state).filter(|stream| {
+        // Drawn with `Do`, it must be a form XObject with a box (§8.10.2),
+        // which some generators leave out of appearances.
+        let form = stream.dict().get::<SrcName<'_>>(b"Subtype").as_deref() == Some(b"Form")
+            && stream.dict().contains_key(b"BBox");
         let resources = stream.dict().get::<Dict<'_>>(b"Resources");
-        stream
+        form && stream
             .decoded()
             .is_ok_and(|data| !missing_resource(&data, resources.as_ref()))
     })
@@ -1899,6 +1927,83 @@ mod tests {
         let out = fill_form(&files(pdf), &[("c", "B")], false, None).unwrap();
         qpdf_check(&out);
         assert_eq!(form_fields(&files(out)).unwrap()[0].value, "B");
+    }
+
+    #[test]
+    fn writes_a_shared_value_once() {
+        let catalog = "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>";
+        let pdf = build(
+            &[
+                catalog,
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Annots [5 0 R 7 0 R] >>",
+                "<< /FT /Tx /T (a) /Kids [5 0 R 6 0 R] >>",
+                "<< /Parent 4 0 R /Subtype /Widget /Rect [0 0 90 20] >>",
+                "<< /Parent 4 0 R /Kids [7 0 R] >>",
+                "<< /Parent 6 0 R /Subtype /Widget /Rect [0 30 90 50] >>",
+            ],
+            &[],
+        );
+        let out = fill_form(&files(pdf), &[("a", "x")], false, None).unwrap();
+        qpdf_check(&out);
+        assert_eq!(String::from_utf8_lossy(&out).matches("/V(x)").count(), 1);
+    }
+
+    #[test]
+    fn locking_redraws_appearances_that_are_not_forms() {
+        let content = "BT 2 5 Td (Jane) Tj ET";
+        let catalog = "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>";
+        let stream = format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        );
+        let pdf = build(
+            &[
+                catalog,
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Annots [4 0 R] >>",
+                "<< /FT /Tx /T (n) /V (Jane) /Subtype /Widget /Rect [0 0 90 20] /AP << /N 5 0 R >> >>",
+                &stream,
+            ],
+            &[],
+        );
+        let out = fill_form(&files(pdf), &[], true, None).unwrap();
+        qpdf_check(&out);
+        let text = String::from_utf8_lossy(&out);
+        // Drawn anew: the old stream isn't referenced by the overlay.
+        assert!(text.contains("/F0"));
+    }
+
+    #[test]
+    fn locking_leaves_out_screen_only_buttons() {
+        let pdf = custom(
+            "",
+            &[
+                "<< /FT /Btn /Ff 65536 /T (print) /Subtype /Widget /Rect [0 0 50 20] /AP << /N 6 0 R >> >>",
+                "<< /FT /Tx /T (a) /V (x) /Subtype /Widget /Rect [0 30 50 50] >>",
+            ],
+        );
+        let out = fill_form(&files(pdf), &[], true, None).unwrap();
+        qpdf_check(&out);
+        let text = String::from_utf8_lossy(&out);
+        assert!(
+            text.contains("/W0 Do") && !text.contains("/W1 Do"),
+            "only the answer"
+        );
+    }
+
+    #[test]
+    fn hidden_fields_need_no_font_to_lock() {
+        let pdf = files(custom(
+            "/NeedAppearances true",
+            &[
+                "<< /FT /Tx /T (h) /F 2 /V <FEFF0645> /Subtype /Widget /Rect [0 0 50 20] >>",
+                "<< /FT /Tx /T (a) /Subtype /Widget /Rect [0 30 50 50] >>",
+            ],
+        ));
+        assert_eq!(fill_font(&pdf, &[("a", "x")], true), Ok(None));
+        let out = fill_form(&pdf, &[("a", "x")], true, None).unwrap();
+        qpdf_check(&out);
     }
 
     #[test]
