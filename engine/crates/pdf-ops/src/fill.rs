@@ -84,7 +84,9 @@ pub struct Field {
 /// A field as read, with the objects filling it changes.
 struct Node<'a> {
     field: Field,
-    id: ObjectIdentifier,
+    /// The field the value goes on: the node's nearest dictionary with a
+    /// name, as an unnamed node with kids is the same field (§12.7.3.2).
+    value_id: ObjectIdentifier,
     dict: Dict<'a>,
     /// Export values of a choice field's options, by option.
     exports: Vec<String>,
@@ -271,7 +273,7 @@ pub fn fill_form(
             } else {
                 set.push((b"V", Some(Value::Str(encode_text(value)))));
             }
-            push(&mut entries, node.id, set);
+            push(&mut entries, node.value_id, set);
         }
         // A list box's selections show one after another.
         let shown = shown(f, value);
@@ -308,7 +310,11 @@ pub fn fill_form(
                     Some(raw.ok_or(Error::BadRequest)?)
                 };
                 let v = on.clone().unwrap_or_else(|| b"Off".to_vec());
-                push(&mut entries, node.id, vec![(b"V", Some(Value::Name(v)))]);
+                push(
+                    &mut entries,
+                    node.value_id,
+                    vec![(b"V", Some(Value::Name(v)))],
+                );
                 for ((id, widget), raw) in node.widgets.iter().zip(&node.on) {
                     let state = match (&on, raw) {
                         (Some(on), Some(raw)) if on == raw => on.clone(),
@@ -698,6 +704,9 @@ fn node<'a>(
     pages: &[(ObjectIdentifier, usize)],
 ) -> Option<Node<'a>> {
     let ft = owner(src, &dict, b"FT")?.get::<SrcName<'_>>(b"FT")?;
+    let value_id = owner(src, &dict, b"T")
+        .and_then(|named| named.obj_id())
+        .unwrap_or(id);
     let ff = flags(src, &dict);
     let kind = match ft.as_ref() {
         b"Tx" => FieldKind::Text,
@@ -830,7 +839,7 @@ fn node<'a>(
             max_len,
             widgets: placed,
         },
-        id,
+        value_id,
         dict,
         exports,
         widgets: kept,
@@ -1869,6 +1878,27 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn sets_the_value_on_the_named_field() {
+        let catalog = "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>";
+        let pdf = build(
+            &[
+                catalog,
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Annots [6 0 R] >>",
+                "<< /FT /Ch /T (c) /Opt [(A) (B)] /V (A) /Kids [5 0 R] >>",
+                "<< /Parent 4 0 R /Kids [6 0 R] >>",
+                "<< /Parent 5 0 R /Subtype /Widget /Rect [0 0 90 20] >>",
+            ],
+            &[],
+        );
+        let out = fill_form(&files(pdf.clone()), &[("c", "")], false, None).unwrap();
+        assert_eq!(form_fields(&files(out)).unwrap()[0].value, "");
+        let out = fill_form(&files(pdf), &[("c", "B")], false, None).unwrap();
+        qpdf_check(&out);
+        assert_eq!(form_fields(&files(out)).unwrap()[0].value, "B");
     }
 
     #[test]
