@@ -441,10 +441,13 @@ fn field_values(values: &str) -> Result<Vec<(&str, &str)>, JsError> {
         .collect())
 }
 
-/// The bundled font the values (as for `fill_form`) need, if any.
+/// The bundled font filling a file with `values` (as for `fill_form`)
+/// needs, if any: with `lock`, stored answers drawn anew count too.
 #[wasm_bindgen]
-pub fn fill_font(values: &str) -> Result<Option<String>, JsError> {
-    Ok(pdf_ops::fill_font(&field_values(values)?).map(str::to_owned))
+pub fn fill_font(data: Vec<u8>, values: &str, lock: bool) -> Result<Option<String>, JsError> {
+    pdf_ops::fill_font(&single(data), &field_values(values)?, lock)
+        .map(|font| font.map(str::to_owned))
+        .map_err(to_js)
 }
 
 /// Set form field values, given as `name\0value\0…`; with `lock`, draw them

@@ -504,13 +504,10 @@ const api = {
     await load();
     // Names and values as `fill_form` in engine/wasm/pdf reads them.
     const values = Object.entries(o.values).flat().join('\0');
-    const font = wasm.fill_font(values);
-    return wasm.fill_form(
-      new Uint8Array(file),
-      values,
-      o.lock,
-      font ? await fetchFont(font) : undefined,
-    );
+    // wasm-bindgen copies `data` in, so it can be passed twice.
+    const data = new Uint8Array(file);
+    const font = wasm.fill_font(data, values, o.lock);
+    return wasm.fill_form(data, values, o.lock, font ? await fetchFont(font) : undefined);
   },
 
   async watermark(file: ArrayBuffer, o: WatermarkOptions): Promise<Uint8Array> {

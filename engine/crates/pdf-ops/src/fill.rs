@@ -103,27 +103,113 @@ pub fn form_fields(file: &Files) -> Result<Vec<Field>, Error> {
     Ok(read(&src).into_iter().map(|n| n.field).collect())
 }
 
-/// The bundled font file the values need (see [`crate::stamp_font`]), or
-/// `None` when Helvetica can show them.
-pub fn fill_font(values: &[(&str, &str)]) -> Option<&'static str> {
-    let text: String = values
-        .iter()
-        .flat_map(|(_, v)| v.chars())
-        .filter(|c| !c.is_control())
-        .collect();
-    crate::stamp_font(&text, false)
+/// The bundled font file filling `file` with `values` needs (see
+/// [`crate::stamp_font`]), or `None` when Helvetica can show the text:
+/// the values, and with `lock` the stored answers locking draws anew.
+///
+/// Errors: as for [`fill_form`], but for the font.
+pub fn fill_font(
+    file: &Files,
+    values: &[(&str, &str)],
+    lock: bool,
+) -> Result<Option<&'static str>, Error> {
+    if file.is_empty() {
+        return Err(Error::NoInput);
+    }
+    let src = file.open(0)?;
+    let nodes = read(&src);
+    let plan = Plan::new(&src, &nodes, values, lock)?;
+    Ok(crate::stamp_font(&plan.text(), false))
+}
+
+/// What filling changes, and the text it draws.
+struct Plan<'n, 'a> {
+    changes: Vec<(&'n Node<'a>, &'n str)>,
+    /// Text and choice fields to draw, with the text: the new answers, and,
+    /// when locking, answers stored without an appearance that holds its
+    /// own resources (or whose appearances the form says are stale).
+    redraw: Vec<(&'n Node<'a>, &'n str)>,
+    /// How many of `redraw` are new answers.
+    changed: usize,
+}
+
+impl<'n, 'a> Plan<'n, 'a> {
+    fn new(
+        src: &'a Source,
+        nodes: &'n [Node<'a>],
+        values: &[(&'n str, &'n str)],
+        lock: bool,
+    ) -> Result<Self, Error> {
+        if nodes.is_empty() {
+            return Err(Error::NoForm);
+        }
+        let mut changes = Vec::with_capacity(values.len());
+        for &(name, value) in values {
+            // Fields of one name share a value (§12.7.3.2).
+            let before = changes.len();
+            changes.extend(
+                nodes
+                    .iter()
+                    .filter(|n| n.field.name == name)
+                    .map(|n| (n, value)),
+            );
+            if changes.len() == before {
+                return Err(Error::BadRequest);
+            }
+        }
+        let text_field = |n: &Node<'_>| matches!(n.field.kind, FieldKind::Text | FieldKind::Choice);
+        let mut redraw: Vec<_> = changes
+            .iter()
+            .copied()
+            .filter(|(n, _)| text_field(n))
+            .collect();
+        let changed = redraw.len();
+        if lock {
+            let need_appearances = acro_form(src)
+                .and_then(|f| f.get::<bool>(b"NeedAppearances"))
+                .unwrap_or(false);
+            for node in nodes {
+                let stale = need_appearances
+                    || node
+                        .widgets
+                        .iter()
+                        .any(|(_, w)| lockable_appearance(w, None).is_none());
+                let untouched = !changes.iter().any(|(n, _)| std::ptr::eq(*n, node));
+                if untouched && stale && !node.field.value.is_empty() && text_field(node) {
+                    redraw.push((node, node.field.value.as_str()));
+                }
+            }
+        }
+        Ok(Self {
+            changes,
+            redraw,
+            changed,
+        })
+    }
+
+    /// The text drawn, as the fonts see it: tabs are drawn as spaces.
+    fn text(&self) -> String {
+        self.redraw
+            .iter()
+            .flat_map(|(_, v)| v.chars())
+            .map(|c| if c == '\t' { ' ' } else { c })
+            .filter(|c| !c.is_control())
+            .collect()
+    }
 }
 
 /// Set form field values, given as fully qualified names with their new
 /// values: text, the option as shown, or a button's on state (empty for
-/// off). Text and choice fields get new appearances. With `lock`, every
-/// widget's appearance is drawn into its page and the form is removed, so
-/// the answers can't be changed and look the same in every viewer.
+/// off). Every field of a name takes its value. Text and choice fields get
+/// new appearances. With `lock`, every widget's appearance is drawn into
+/// its page and the form is removed, so the answers can't be changed and
+/// look the same in every viewer.
 ///
 /// Errors: [`Error::NoInput`], the file's open error, [`Error::NoForm`]
 /// for a document without fields, [`Error::BadRequest`] for a name no field
 /// has, a value a field can't take, or the font [`fill_font`] names
-/// missing, and [`Error::UnsupportedText`] for text the fonts can't show.
+/// missing, and [`Error::UnsupportedText`] for text the fonts can't show,
+/// stored answers that locking draws anew included.
 pub fn fill_form(
     file: &Files,
     values: &[(&str, &str)],
@@ -135,66 +221,18 @@ pub fn fill_form(
     }
     let src = file.open(0)?;
     let nodes = read(&src);
-    if nodes.is_empty() {
-        return Err(Error::NoForm);
-    }
-    let mut changes: Vec<(&Node<'_>, &str)> = Vec::with_capacity(values.len());
-    for &(name, value) in values {
-        let node = nodes
-            .iter()
-            .find(|n| n.field.name == name)
-            .ok_or(Error::BadRequest)?;
-        changes.push((node, value));
-    }
-    let defaults = Defaults::of(&src);
-    let need_appearances = acro_form(&src)
-        .and_then(|f| f.get::<bool>(b"NeedAppearances"))
-        .unwrap_or(false);
-    // Text to draw: the new answers, and, when locking, answers stored
-    // without an appearance (or whose appearances the form says are stale).
-    let mut redraw: Vec<(&Node<'_>, &str)> = Vec::new();
-    for &(node, value) in &changes {
-        if matches!(node.field.kind, FieldKind::Text | FieldKind::Choice) {
-            redraw.push((node, value));
-        }
-    }
-    let changed = redraw.len();
-    if lock {
-        for node in &nodes {
-            let stale = need_appearances
-                || node
-                    .widgets
-                    .iter()
-                    .any(|(_, w)| normal_appearance(w, None).is_none());
-            let untouched = !changes.iter().any(|(n, _)| std::ptr::eq(*n, node));
-            if untouched
-                && stale
-                && !node.field.value.is_empty()
-                && matches!(node.field.kind, FieldKind::Text | FieldKind::Choice)
-            {
-                redraw.push((node, &node.field.value));
-            }
-        }
-    }
-    let text_of = |list: &[(&Node<'_>, &str)]| -> String {
-        list.iter()
-            .flat_map(|(_, v)| v.chars())
-            .filter(|c| !c.is_control())
-            .collect()
-    };
-    let drawn = text_of(redraw.get(..changed).unwrap_or_default());
-    if pdf_font::scripts::needs_shaping(&drawn) {
+    let plan = Plan::new(&src, &nodes, values, lock)?;
+    let text = plan.text();
+    if pdf_font::scripts::needs_shaping(&text) {
         return Err(Error::UnsupportedText);
     }
-    // Stored answers the fonts can't show keep their old look.
-    let all = text_of(&redraw);
-    let face = match Face::for_text(&all, false, font) {
-        Ok(face) if !pdf_font::scripts::needs_shaping(&all) => face,
-        _ => {
-            redraw.truncate(changed);
-            Face::for_text(&drawn, false, font)?
-        }
-    };
+    let face = Face::for_text(&text, false, font)?;
+    let Plan {
+        changes,
+        redraw,
+        changed,
+    } = plan;
+    let defaults = Defaults::of(&src);
 
     let mut out = Output::sized_for(file.size(0));
     let fonts = Fonts::new(&mut out, &face);
@@ -311,7 +349,7 @@ pub fn fill_form(
                 let state = shown_state(&states, *id, widget);
                 if state.is_some()
                     && state == *raw
-                    && normal_appearance(widget, state.as_deref()).is_none()
+                    && lockable_appearance(widget, state.as_deref()).is_none()
                 {
                     let [x0, y0, x1, y1] = rect(widget);
                     let xobject = importer.output().alloc();
@@ -349,7 +387,7 @@ pub fn fill_form(
                     }
                     None => {
                         let state = shown_state(&states, id, &widget);
-                        if let Some(stream) = normal_appearance(&widget, state.as_deref()) {
+                        if let Some(stream) = lockable_appearance(&widget, state.as_deref()) {
                             let (matrix, bbox) = frame(stream.dict());
                             let xobject = importer.target(stream.obj_id());
                             drawn.push((xobject, place(matrix, bbox, at)));
@@ -669,12 +707,13 @@ fn node<'a>(
     let mut kept = Vec::with_capacity(widgets.len());
     let mut raw_on = Vec::with_capacity(widgets.len());
 
-    for (wid, widget) in widgets {
+    let radio = kind == FieldKind::Radio;
+    for (i, (wid, widget)) in widgets.into_iter().enumerate() {
         let Some(&(_, page)) = pages.iter().find(|p| p.0 == wid) else {
             continue;
         };
         let raw = matches!(kind, FieldKind::CheckBox | FieldKind::Radio)
-            .then(|| on_state(&widget, stored.as_deref()));
+            .then(|| on_state(&widget, stored.as_deref(), radio.then_some(i)));
         let on = raw.as_deref().map(name_text);
         if let Some(on) = &on {
             if !options.contains(on) {
@@ -710,9 +749,11 @@ fn node<'a>(
 }
 
 /// A button widget's on state, as stored: its normal appearance's state
-/// other than `Off`; without appearances, the state it or its field's value
-/// (`stored`) names, or the usual `Yes`.
-fn on_state(widget: &Dict<'_>, stored: Option<&[u8]>) -> Vec<u8> {
+/// other than `Off`; without appearances, the state its `/AS` or its check
+/// box's value (`stored`) names, or else `Yes` for a check box and the
+/// widget's position for a radio button (`radio`): each radio button needs
+/// a state of its own, and the field's value names one of them, not all.
+fn on_state(widget: &Dict<'_>, stored: Option<&[u8]>, radio: Option<usize>) -> Vec<u8> {
     let named = widget
         .get::<Dict<'_>>(b"AP")
         .and_then(|ap| ap.get::<Dict<'_>>(b"N"))
@@ -730,7 +771,10 @@ fn on_state(widget: &Dict<'_>, stored: Option<&[u8]>) -> Vec<u8> {
                 .map(|s| s.as_ref().to_vec())
                 .filter(|s| s != b"Off")
         })
-        .or_else(|| stored.filter(|s| *s != b"Off").map(<[u8]>::to_vec))
+        .or_else(|| match radio {
+            Some(i) => Some(i.to_string().into_bytes()),
+            None => stored.map(<[u8]>::to_vec).filter(|s| s != b"Off"),
+        })
         .unwrap_or_else(|| b"Yes".to_vec())
 }
 
@@ -764,6 +808,18 @@ fn normal_appearance<'a>(widget: &Dict<'a>, state: Option<&[u8]>) -> Option<Stre
         return Some(stream);
     }
     ap.get::<Dict<'_>>(b"N")?.get::<Stream<'_>>(state?)
+}
+
+/// A widget's normal appearance, as [`normal_appearance`], when it can be
+/// drawn without the form: one that sets a font needs resources of its own,
+/// as the form's default resources go with the form.
+fn lockable_appearance<'a>(widget: &Dict<'a>, state: Option<&[u8]>) -> Option<Stream<'a>> {
+    normal_appearance(widget, state).filter(|stream| {
+        stream.dict().contains_key(b"Resources")
+            || stream
+                .decoded()
+                .is_ok_and(|data| !Tokens(&data).any(|t| t == b"Tf"))
+    })
 }
 
 /// A form XObject's `/Matrix` and `/BBox`.
@@ -1251,8 +1307,11 @@ mod tests {
 
     #[test]
     fn non_latin_text_takes_the_bundled_font() {
-        assert_eq!(fill_font(&[("name", "Ada")]), None);
-        assert!(fill_font(&[("name", "Ада")]).is_some());
+        let pdf = files(form_pdf());
+        assert_eq!(fill_font(&pdf, &[("name", "Ada")], false), Ok(None));
+        assert!(fill_font(&pdf, &[("name", "Ада")], false)
+            .unwrap()
+            .is_some());
         let without = fill_form(&files(form_pdf()), &[("name", "Ада")], false, None);
         assert_eq!(without, Err(Error::BadRequest));
     }
@@ -1295,6 +1354,11 @@ mod tests {
     /// on, each a widget on the page), with the form dictionary `form`
     /// (`/Fields` added), and then a 12 × 12 appearance stream.
     fn custom(form: &str, fields: &[&str]) -> Vec<u8> {
+        custom_with(form, fields, "0 0 12 12 re f")
+    }
+
+    /// As [`custom`], with the appearance stream drawing `stream`.
+    fn custom_with(form: &str, fields: &[&str], stream: &str) -> Vec<u8> {
         let ids: Vec<String> = (4..4 + fields.len()).map(|i| format!("{i} 0 R")).collect();
         let ids = ids.join(" ");
         let catalog =
@@ -1307,7 +1371,7 @@ mod tests {
             page.as_str(),
         ];
         objects.extend_from_slice(fields);
-        build(&objects, &["0 0 12 12 re f"])
+        build(&objects, &[stream])
     }
 
     #[test]
@@ -1406,6 +1470,91 @@ mod tests {
         let out = fill_form(&files(pdf), &[], true, None).unwrap();
         qpdf_check(&out);
         assert!(String::from_utf8_lossy(&out).contains("(Jane Doe) Tj"));
+    }
+
+    fn liberation() -> Vec<u8> {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../web/src/platform/fonts/liberation-sans-regular-ext.woff");
+        std::fs::read(path).unwrap()
+    }
+
+    #[test]
+    fn locking_asks_for_the_font_of_stored_answers() {
+        let pdf = files(custom(
+            "/NeedAppearances true",
+            &[
+                "<< /FT /Tx /T (n) /V <FEFF041804320430043D> /Subtype /Widget /Rect [0 0 120 20] >>",
+                "<< /FT /Btn /T (ok) /Subtype /Widget /Rect [0 30 12 42] >>",
+            ],
+        ));
+        let values = [("ok", "Yes")];
+        assert_eq!(fill_font(&pdf, &values, false), Ok(None));
+        let font = fill_font(&pdf, &values, true).unwrap();
+        assert_eq!(font, Some("liberation-sans-regular-ext"));
+        // Without it, the answer would be lost: refused instead.
+        assert_eq!(fill_form(&pdf, &values, true, None), Err(Error::BadRequest));
+        let out = fill_form(&pdf, &values, true, Some(&liberation())).unwrap();
+        qpdf_check(&out);
+        assert!(String::from_utf8_lossy(&out).contains("/ToUnicode"));
+    }
+
+    #[test]
+    fn draws_tabs_as_spaces_for_the_font() {
+        let pdf = files(form_pdf());
+        let src = pdf.open(0).unwrap();
+        let nodes = read(&src);
+        let plan = Plan::new(&src, &nodes, &[("notes", "a\tb\nc")], false).unwrap();
+        assert_eq!(plan.text(), "a bc");
+    }
+
+    #[test]
+    fn fills_every_field_of_a_name() {
+        let pdf = custom(
+            "",
+            &[
+                "<< /FT /Tx /T (d) /Subtype /Widget /Rect [0 0 90 20] >>",
+                "<< /FT /Tx /T (d) /Subtype /Widget /Rect [0 30 90 50] >>",
+            ],
+        );
+        let out = fill_form(&files(pdf), &[("d", "2026-12-25")], false, None).unwrap();
+        let fields = form_fields(&files(out)).unwrap();
+        assert!(fields.iter().all(|f| f.value == "2026-12-25"));
+        assert_eq!(fields.len(), 2);
+    }
+
+    #[test]
+    fn radio_buttons_without_appearances_keep_apart() {
+        let pdf = custom(
+            "",
+            &[
+                "<< /FT /Btn /Ff 49152 /T (r) /V /A /Kids [5 0 R 6 0 R] >>",
+                "<< /Parent 4 0 R /Subtype /Widget /Rect [0 0 12 12] >>",
+                "<< /Parent 4 0 R /Subtype /Widget /Rect [20 0 32 12] >>",
+            ],
+        );
+        let fields = form_fields(&files(pdf.clone())).unwrap();
+        assert_eq!(fields[0].options, ["0", "1"]);
+        let out = fill_form(&files(pdf), &[("r", "1")], true, None).unwrap();
+        qpdf_check(&out);
+        // One dot: a filled circle path.
+        assert_eq!(String::from_utf8_lossy(&out).matches(" c\n").count(), 4);
+    }
+
+    #[test]
+    fn locking_redraws_appearances_that_need_the_form_fonts() {
+        let pdf = custom_with(
+            "/DR << /Font << /Helv << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>",
+            &["<< /FT /Tx /T (n) /V (Old answer) /Subtype /Widget /Rect [0 0 120 20] /AP << /N 5 0 R >> >>"],
+            "BT /Helv 10 Tf 2 5 Td (Old answer) Tj ET",
+        );
+        let out = fill_form(&files(pdf), &[], true, None).unwrap();
+        qpdf_check(&out);
+        let text = String::from_utf8_lossy(&out);
+        assert!(
+            text.contains("/F0 12 Tf") || text.contains("/F0"),
+            "drawn anew in its own font"
+        );
+        assert!(text.contains("(Old answer) Tj"));
     }
 
     #[test]
