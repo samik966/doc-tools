@@ -39,7 +39,7 @@ Option 2, with `harfrust` (the HarfBuzz project's Rust port) for shaping and `un
 **Shape engine** (`engine/crates/text-shape`, `engine/wasm/shape`):
 - Each line is split into runs of one direction by UAX #9, each run into pieces of one font, and each piece is shaped by harfrust with its direction and guessed script.
 - A piece the font can't shape fails with `bad_request` rather than leaving a gap.
-- The output (`pdf_font::lines`) is glyphs in visual order with positions in ems, plus the text each glyph stands for, and the list of fonts the glyphs come from. Candidates nothing was drawn from (often Liberation Sans, listed because some script fonts lack digits) are dropped: the PDF engine neither downloads nor embeds them. A glyph that the font's cmap gives to a character stands for that character wherever it's drawn. Two-part vowels count as the parts shaping splits them into (Bengali ো as ে and া; Thai ำ as ํ and า). A glyph named in an earlier cluster keeps that text. The rest of a cluster (conjuncts, ligatures, positional forms) goes to its first glyph neither owned nor named. So a glyph shared by several clusters maps the same way in each.
+- The output (`pdf_font::lines`) is glyphs in visual order with positions in ems, plus the text each glyph stands for, and the list of fonts the glyphs come from. Candidates nothing was drawn from (often Liberation Sans, listed because some script fonts lack digits) are dropped: the PDF engine neither downloads nor embeds them. A glyph that the font's cmap gives to a character stands for that character wherever it's drawn for it, and for nothing where it's drawn for another (Khmer's split vowels). The zero-width space glyphs that joiners and direction marks come out as aren't drawn. Two-part vowels count as the parts shaping splits them into (Bengali ো as ে and া; Thai ำ as ํ and า). A glyph named in an earlier cluster keeps that text. The rest of a cluster (conjuncts, ligatures, positional forms) goes to its first glyph neither owned nor named. So a glyph shared by several clusters maps the same way in each.
 
 **Feature chaining.** For text that `needs_shaping`, Page Numbers asks the PDF engine for each page's text (`page_texts`, the same `{n}` and `{total}` expansion the engine uses), has the shape engine shape those lines, and passes the result with the font names to `page_numbers`; Watermark does the same with one line. Other text takes the path of ADR 0020 unchanged.
 
@@ -51,7 +51,7 @@ Option 2, with `harfrust` (the HarfBuzz project's Rust port) for shaping and `un
 
 ## Consequences
 - **Size.**
-  - A first stamp in such a script downloads the shape engine (333 KB gzip, budget 340,000) and one or two fonts; the service worker keeps them for offline use.
+  - A first stamp in such a script downloads the shape engine (335 KB gzip, budget 340,000) and one or two fonts; the service worker keeps them for offline use.
   - Tools that don't stamp such text load nothing new.
   - The PDF engine grows from 190.4 to 198.6 KB gzip for the shaped path (line decoding, several subsets, glyph drawing, `ActualText`, PostScript names); its budget rises from 193,000 to 201,000.
 - **Copying.**

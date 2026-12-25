@@ -140,6 +140,26 @@ fn draws_spaces_the_script_font_lacks_from_the_fallback() {
 }
 
 #[test]
+fn never_names_a_glyph_with_a_character_not_in_the_text() {
+    // Khmer splits ើ and ៅ into a pre-base vowel and another vowel's glyph;
+    // joiners and direction marks are drawn with the space glyph.
+    for (names, text) in [
+        (&["khmer-regular"][..], "កើត ពៅ"),
+        (&["arabic-regular"][..], "پیش\u{200c}نویس ۱۲"),
+        (&["devanagari-regular"][..], "क्\u{200d}ष"),
+        (&["arabic-bold"][..], "مسودة\u{200f}"),
+    ] {
+        let lines = run(names, &[text]).unwrap();
+        let mut pool: Vec<char> = split_vowels(text).chars().collect();
+        for c in texts(&lines, &lines.lines[0]).concat().chars() {
+            let at = pool.iter().position(|&p| p == c);
+            assert!(at.is_some(), "{text}: {c:?} isn't in the text");
+            pool.remove(at.unwrap());
+        }
+    }
+}
+
+#[test]
 fn keeps_combining_marks_with_their_letter() {
     let names = ["arabic-regular", "liberation-sans-regular-ext"];
     assert_eq!(

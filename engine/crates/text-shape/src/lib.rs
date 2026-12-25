@@ -255,6 +255,16 @@ fn place(
             let Some(pos) = positions.get(i + k) else {
                 continue;
             };
+            // Joiners and direction marks come out as the space glyph with
+            // no advance: nothing to see, and drawn they'd copy as spaces.
+            let hidden = pos.x_advance == 0
+                && face
+                    .owners
+                    .get(&id)
+                    .is_some_and(|c| c.is_whitespace() && !text.contains(*c));
+            if hidden {
+                continue;
+            }
             line.glyphs.push(Glyph {
                 font,
                 id,
@@ -269,12 +279,14 @@ fn place(
 }
 
 /// The text each of a cluster's glyphs stands for. A glyph that the font's
-/// cmap gives to a character stands for that character, wherever it is
-/// drawn, and a glyph named in an earlier cluster keeps that text. Two-part vowels count as their parts, as shaping splits them:
-/// Bengali ো, drawn as ে and া, reads as those two, its canonical
-/// decomposition. The cluster's characters no such glyph stands for
-/// (conjuncts, ligatures, positional forms) go, in order, to its first
-/// glyph neither owned nor named; with none, `ActualText` alone carries them.
+/// cmap gives to a character stands for that character wherever it's drawn
+/// for it, and for nothing where it's drawn for another (the space glyph
+/// for a joiner); a glyph named in an earlier cluster keeps that text. Two-part
+/// vowels count as their parts, as shaping splits them: Bengali ো, drawn as
+/// ে and া, reads as those two, its canonical decomposition. The cluster's
+/// characters no such glyph stands for (conjuncts, ligatures, positional
+/// forms) go, in order, to its first glyph neither owned nor named; with
+/// none, `ActualText` alone carries them.
 fn cluster_text<'a>(
     owners: &BTreeMap<u16, char>,
     known: impl Fn(u16) -> Option<&'a str>,
@@ -291,8 +303,12 @@ fn cluster_text<'a>(
     let mut out = vec![String::new(); glyphs.len()];
     for (slot, &g) in out.iter_mut().zip(glyphs) {
         if let Some(&c) = owners.get(&g) {
-            take(&mut pool, c);
-            slot.push(c);
+            // A character's glyph drawn for another one (the space glyph
+            // for a joiner, Khmer's split vowels) stands for nothing here.
+            if pool.contains(&c) {
+                take(&mut pool, c);
+                slot.push(c);
+            }
         } else if let Some(t) = known(g) {
             // A ligature already named elsewhere keeps that text.
             if t.chars().all(|c| pool.contains(&c)) {
