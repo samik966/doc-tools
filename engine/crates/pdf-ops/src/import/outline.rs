@@ -72,6 +72,11 @@ impl<'a> NamedDests<'a> {
         }
     }
 
+    /// An object of the source.
+    pub(super) fn object(&self, id: ObjectIdentifier) -> Option<Object<'a>> {
+        self.src.xref().get::<Object<'a>>(id)
+    }
+
     /// The destination named so, or else under the other kind: some
     /// producers write a name for a string's destination, or the reverse.
     fn get(&self, kind: Kind, name: &[u8]) -> Option<&Array<'a>> {

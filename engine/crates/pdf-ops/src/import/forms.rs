@@ -197,6 +197,20 @@ pub(super) fn write_targets(
     fn one(obj: Obj<'_>, value: MaybeRef<Object<'_>>, ctx: &mut Ctx<'_>) {
         match value {
             MaybeRef::Ref(r) if ctx.rewrites.skip.contains(&r.into()) => obj.primitive(Str(b"")),
+            // A name may be an object of its own.
+            MaybeRef::Ref(r) => {
+                let name = match ctx.rewrites.dests.and_then(|d| d.object(r.into())) {
+                    Some(Object::String(name)) => renamed(name.as_bytes(), ctx),
+                    _ => None,
+                };
+                match name {
+                    Some(name) => {
+                        let name = seal(ctx.crypt.as_deref_mut(), &name);
+                        obj.primitive(Str(&name));
+                    }
+                    None => write_value(obj, MaybeRef::Ref(r), ctx),
+                }
+            }
             MaybeRef::NotRef(Object::String(name)) => match renamed(name.as_bytes(), ctx) {
                 Some(name) => {
                     let name = seal(ctx.crypt.as_deref_mut(), &name);
@@ -220,8 +234,8 @@ pub(super) fn write_targets(
 }
 
 /// A fully qualified field name whose top-level part was renamed, with
-/// its number added in the name's own encoding, or left out, as an empty
-/// name; other names stay as their bytes are.
+/// its number added in the name's own encoding, or that no kept field
+/// defines, as an empty name; other names stay as their bytes are.
 fn renamed(name: &[u8], ctx: &Ctx<'_>) -> Option<Vec<u8>> {
     let split = match name.strip_prefix(&[0xFE, 0xFF]) {
         Some(units) => units
@@ -232,18 +246,17 @@ fn renamed(name: &[u8], ctx: &Ctx<'_>) -> Option<Vec<u8>> {
     };
     let (top, rest) = name.split_at(split);
     let top_text = text(top);
-    let &(_, n) = ctx
-        .rewrites
-        .names
-        .iter()
-        .find(|(old, _)| *old == top_text)?;
-    // A field left out: a name no field has, as for a reference.
-    let Some(n) = n else {
-        return Some(Vec::new());
-    };
-    let mut out = numbered(top, n);
-    out.extend_from_slice(rest);
-    Some(out)
+    if let Some(&(_, n)) = ctx.rewrites.names.iter().find(|(old, _)| *old == top_text) {
+        let mut out = numbered(top, n);
+        out.extend_from_slice(rest);
+        return Some(out);
+    }
+    // A field left out, or never there: a name no field has, as for a
+    // reference, which can't meet another document's field.
+    match &ctx.rewrites.known {
+        Some(known) if !known.contains(&top_text) => Some(Vec::new()),
+        _ => None,
+    }
 }
 
 /// A default appearance string with renamed resources (`/F1` → `/F1_2`).
@@ -384,6 +397,8 @@ impl Importer<'_> {
     /// renames into their annotations.
     pub(super) fn gather_form(&mut self, pages: &[usize]) {
         let src = self.src;
+        // Until fields are kept, actions name none.
+        self.rewrites.known = Some(Vec::new());
         let Some(form) = src
             .xref()
             .get::<Dict<'_>>(src.xref().root_id())
@@ -417,7 +432,6 @@ impl Importer<'_> {
             walk(src, root, &placed, &mut kept, &mut seen, 0);
         }
         self.rewrites.skip.extend(seen.difference(&kept).copied());
-        let all_roots = roots.clone();
         roots.retain(|r| kept.contains(r));
         // A button field's export values match its widgets by position.
         for &id in &kept {
@@ -573,20 +587,11 @@ impl Importer<'_> {
             }
             put_edit(&mut self.rewrites, root, edit);
         }
-        // Actions may name fields left out, which no longer stand for them.
-        let gone: Vec<String> = all_roots
-            .iter()
-            .filter(|root| !kept.contains(root))
-            .filter_map(|&root| src.xref().get::<Dict<'_>>(root)?.get::<SrcString<'_>>(b"T"))
-            .map(|t| text(t.as_bytes()))
-            .filter(|name| !originals.contains(name))
-            .collect();
         self.rewrites.names = chosen
             .iter()
-            .filter(|(_, _, _, n)| n.is_some())
-            .map(|(old, _, _, n)| (old.clone(), *n))
-            .chain(gone.into_iter().map(|name| (name, None)))
+            .filter_map(|(old, _, _, n)| Some((old.clone(), (*n)?)))
             .collect();
+        self.rewrites.known = Some(originals);
         gathered
             .names
             .extend(chosen.into_iter().map(|(_, _, unique, _)| unique));
@@ -677,7 +682,7 @@ pub(super) fn write(out: &mut Output) -> Option<Ref> {
 mod tests {
     use super::*;
     use crate::test_util::{build, qpdf_check, stream};
-    use crate::{merge, split, Files};
+    use crate::{merge, rotate, split, Files};
 
     /// Pages 1 and 2 each hold a top-level field "date" (one value in the
     /// viewer), page 1 also "Имя" (UTF-16). The form's font is
@@ -848,7 +853,7 @@ mod tests {
         let text = String::from_utf8_lossy(&out);
         assert!(text.contains("(/Helv 8 Tf 0 g)") && text.contains("(/Helv_2 8 Tf 0 g)"));
         // Its reset and hide name the second copy's fields, in the names'
-        // own encoding; a name that wasn't renamed keeps its bytes.
+        // own encoding; "a b", which no field has, matches none.
         assert!(text.contains("(date.x)]") && text.contains("(date_2.x)]"));
         let utf16 = |units: &[u16]| -> Vec<u8> {
             [0xFE, 0xFF]
@@ -857,12 +862,45 @@ mod tests {
                 .collect()
         };
         let name = utf16(&[0x418, 0x43C, 0x44F, 0x2E, 0x78]);
-        let other = utf16(&[0x61, 0xA0, 0x62]);
-        assert_eq!(hidden(&out, 3), [name, other.clone()]);
+        assert_eq!(hidden(&out, 3), [name, Vec::new()]);
         assert_eq!(
             hidden(&out, 8),
-            [utf16(&[0x418, 0x43C, 0x44F, 0x5F, 0x32, 0x2E, 0x78]), other]
+            [
+                utf16(&[0x418, 0x43C, 0x44F, 0x5F, 0x32, 0x2E, 0x78]),
+                Vec::new()
+            ]
         );
+    }
+
+    #[test]
+    fn other_operations_keep_action_names_as_they_are() {
+        // "a b" (with U+00A0) would come out changed if read and written.
+        let out = rotate(&Files::from_vecs(vec![variants()]), &[1]).unwrap();
+        let other = [0xFE, 0xFF, 0, 0x61, 0, 0xA0, 0, 0x62].to_vec();
+        let name = [0xFE, 0xFF, 4, 0x18, 4, 0x3C, 4, 0x4F, 0, 0x2E, 0, 0x78].to_vec();
+        assert_eq!(hidden(&out, 3), [name, other]);
+    }
+
+    #[test]
+    fn follows_strings_that_are_objects_of_their_own() {
+        // The widget's /DA and the reset's field name are objects 6 and 7;
+        // the third file keeps no field, so its reset names none.
+        let doc = |annots: &str| {
+            build(&[
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DR << /Font << /Helv 5 0 R >> >> >> >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+                &format!("<< /Type /Page /Parent 2 0 R {annots}/AA << /O << /S /ResetForm /Fields [7 0 R] >> >> >>"),
+                "<< /Type /Annot /Subtype /Widget /FT /Tx /T (date) /DA 6 0 R /Rect [0 0 50 20] >>",
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+                "(/Helv 9 Tf 0 g)",
+                "(date)",
+            ])
+        };
+        let files = vec![doc("/Annots [4 0 R] "), doc("/Annots [4 0 R] "), doc("")];
+        let out = merge(&Files::from_vecs(files)).unwrap();
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("(/Helv_2 9 Tf 0 g)"));
+        assert!(text.contains("/Fields[(date_2)]") && text.contains("/Fields[()]"));
     }
 
     #[test]
@@ -898,8 +936,7 @@ mod tests {
         assert!(fields.is_empty() && fonts == ["Helv"]);
         let text = String::from_utf8_lossy(&parts[1]);
         assert!(!text.contains("(date)") && text.contains("/Fields[()()]"));
-        let other = [0xFE, 0xFF, 0, 0x61, 0, 0xA0, 0, 0x62].to_vec();
-        assert_eq!(hidden(&parts[1], 0), [Vec::new(), other]);
+        assert_eq!(hidden(&parts[1], 0), [Vec::<u8>::new(), Vec::new()]);
         let (fields, fonts) = form(&parts[2]);
         assert_eq!(
             fields,

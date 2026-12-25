@@ -311,8 +311,11 @@ struct Rewrites<'a> {
     /// drop them (form fields with no widget on a page written).
     skip: HashSet<ObjectIdentifier>,
     /// Top-level field names of this source, as text, written with a
-    /// number, or left out (none).
-    names: Vec<(String, Option<u32>)>,
+    /// number.
+    names: Vec<(String, u32)>,
+    /// When carrying forms, the top-level names this source's kept fields
+    /// define: an action's name for any other field matches none.
+    known: Option<Vec<String>>,
     /// Form fields written with changed entries, and their ids.
     edited: HashSet<ObjectIdentifier>,
     fields: Vec<(ObjectIdentifier, forms::Edit)>,
@@ -970,12 +973,18 @@ fn write_entries(
             }
             // A field's or free text's default appearance names a
             // default resource, which may be renamed.
-            MaybeRef::NotRef(Object::String(s))
+            // The string may be an object of its own.
+            MaybeRef::Ref(_) | MaybeRef::NotRef(Object::String(_))
                 if key.as_ref() == b"DA" && !ctx.rewrites.renamed.is_empty() =>
             {
-                let da = forms::rename(s.as_bytes(), &ctx.rewrites.renamed);
-                let da = seal(ctx.crypt.as_deref_mut(), &da);
-                out.pair(Name(b"DA"), Str(&da));
+                match dict.get::<SrcString<'_>>(b"DA") {
+                    Some(s) => {
+                        let da = forms::rename(s.as_bytes(), &ctx.rewrites.renamed);
+                        let da = seal(ctx.crypt.as_deref_mut(), &da);
+                        out.pair(Name(b"DA"), Str(&da));
+                    }
+                    None => write_value(out.insert(Name(b"DA")), value, ctx),
+                }
             }
             _ if named(key.as_ref()) => match outline::resolve(&value, ctx.rewrites) {
                 Some(dest) => {
