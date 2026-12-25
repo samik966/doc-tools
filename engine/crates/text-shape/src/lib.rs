@@ -382,9 +382,20 @@ fn choose_fonts(faces: &[Face], text: &str) -> Result<Vec<usize>, Error> {
     let first = |c: char| (0..faces.len()).find(|&f| has(f, c));
     let mut fonts = vec![usize::MAX; text.len()];
     // Letters first: their own script's font, or the first that has them.
+    let mut last = None;
     for (at, c) in text.char_indices() {
+        let previous = last.replace(at);
         if is_letter(c) {
-            let font = first(c).ok_or(Error::MissingGlyph(c))?;
+            // A trailing jamo after a syllable joins it: in another font, it
+            // would be drawn apart, so its syllable's font must have it.
+            let base = previous
+                .and_then(|p| fonts.get(p).copied())
+                .filter(|&f| f != usize::MAX);
+            let font = match base {
+                Some(base) if trailing_jamo(c) => has(base, c).then_some(base),
+                _ => first(c),
+            }
+            .ok_or(Error::MissingGlyph(c))?;
             if let Some(slot) = fonts.get_mut(at) {
                 *slot = font;
             }
@@ -478,10 +489,16 @@ fn mirror(c: char) -> Option<char> {
     })
 }
 
-/// Combining marks outside the scripts' own blocks (accents, mostly).
+/// Combining marks outside the scripts' own blocks: accents, mostly, and the
+/// ideographic and Hangul tone marks, which every CJK slice carries.
 fn combining(c: char) -> bool {
     pdf_font::scripts::shared_mark(c)
-        || matches!(u32::from(c), 0x300..=0x36F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
+        || matches!(u32::from(c), 0x300..=0x36F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0x302A..=0x302F | 0xFE20..=0xFE2F)
+}
+
+/// Hangul trailing consonants, which join the syllable before them.
+fn trailing_jamo(c: char) -> bool {
+    matches!(u32::from(c), 0x11A8..=0x11FF | 0xD7CB..=0xD7FB)
 }
 
 /// Default-ignorable format characters a font needn't have. Variation

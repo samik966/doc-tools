@@ -25,7 +25,8 @@ Option 2, and one font with `locl`.
 **Cutting.** `scripts/cut-cjk.py` cuts the SC face of Debian and Ubuntu's `fonts-noto-cjk` (1:20230817+repack1-3, Noto Sans CJK 2.004). It checks the source by SHA-256.
 - Each 128-code-point slice of the CJK ranges (`pdf_font::scripts::CJK`) that the font covers becomes `cjk-<style>-<slice>.woff`, regular and bold, with the slice number in hex. That is 708 slices per weight, 12 MB per weight in all. They average 17 KB, and Chinese slices are about 45 KB. The Hangul jamo slice is the largest, at 132 KB: it holds the positional forms that draw a decomposed syllable as one block.
 - The Hangul jamo (U+1100–11FF, Extended-A and -B and the tone marks U+302E–302F included) are one slice, and so are punctuation, the kana and their voiced sound marks (U+3000–30FF). Decomposed text, as macOS file names give it, then shapes in one font, which composes it.
-- Each slice also holds the space and the no-break space, like every script font.
+- Each slice also holds the space and the no-break space, like every script font, and the ideographic and Hangul tone marks (U+302A–302F), which are shaped with the character before them, in its font.
+- A trailing jamo after a precomposed syllable must be in that syllable's font, or the text is reported as unsupported; drawn in another font, it would stand apart.
 - Outlines are converted from CFF to TrueType quadratics, to within one font unit (fontTools `cu2qu`).
 - Hinting, vertical metrics and the layout features horizontal text doesn't use are dropped. `locl` and `ccmp` are kept, as are the Hangul jamo features.
 - Timestamps are fixed, so a cut is reproducible byte for byte.

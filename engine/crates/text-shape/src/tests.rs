@@ -368,3 +368,19 @@ fn keeps_a_variation_selector_with_its_ideograph() {
         ids(&names, &["葛"], None)
     );
 }
+
+#[test]
+fn keeps_tone_marks_and_trailing_jamo_with_their_syllable() {
+    let names = ["cjk-sample", "liberation-sans-regular-ext"];
+    // A Middle Korean tone mark after a syllable, a Mandarin one after a
+    // Han character, and a trailing jamo after a syllable: one font each.
+    for text in ["가\u{302e}", "骨\u{302b}", "아\u{11ab}"] {
+        let lines = run(&names, &[text]).unwrap();
+        assert!(lines.lines[0].glyphs.iter().all(|g| g.font == 0), "{text}");
+    }
+    // A syllable plus trailing jamo composes, as its precomposed form does.
+    assert_eq!(
+        ids(&names, &["아\u{11ab}"], None),
+        ids(&names, &["안"], None)
+    );
+}

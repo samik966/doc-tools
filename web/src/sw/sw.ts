@@ -162,7 +162,11 @@ self.addEventListener('fetch', (event) => {
  */
 async function cached(event: FetchEvent, path: string): Promise<Response> {
   const cache = await cacheFor(path);
-  const hit = await cache.match(scope + path);
+  // Any `assets/` file is looked up in the shared cache: the release before
+  // has its own files there, which this release doesn't list.
+  const hit =
+    (await cache.match(scope + path)) ??
+    (path.startsWith('assets/') ? await (await shared).match(scope + path) : undefined);
   if (hit) return hit;
   const response = await fetch(event.request);
   // Not a host's page served for a missing file.

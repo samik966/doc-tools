@@ -66,7 +66,7 @@ RANGES = [
     (0x1F200, 0x1F2FF),  # enclosed ideographic supplement
     (0x20000, 0x3FFFF),  # Extensions B and later
 ]
-SAMPLE = '骨草稿第页共机密葛ドラフトひらがなこご\u3099초안\u110e\u1169\u110b\u1161\u11ab、。（）１２３\u3000'
+SAMPLE = '가아骨草稿第页共机密葛ドラフトひらがなこご\u3099초안\u110e\u1169\u110b\u1161\u11ab、。（）１２３\u3000'
 # The features HarfBuzz applies to horizontal text by default (vertical
 # forms and optional styles would only add glyphs).
 FEATURES = ['ccmp', 'locl', 'rlig', 'liga', 'clig', 'calt', 'kern', 'mark', 'mkmk', 'ljmo', 'vjmo', 'tjmo']
@@ -123,8 +123,10 @@ def cut(job) -> str:
     options.drop_tables += ['DSIG', 'VORG', 'vhea', 'vmtx']
     subsetter = subset.Subsetter(options)
     # The space and the no-break space, which every script font has: the
-    # shape engine draws them in the font of the text beside them.
-    subsetter.populate(unicodes=[0x20, 0xA0, *chars])
+    # shape engine draws them in the font of the text beside them. And the
+    # ideographic and Hangul tone marks, which it shapes with the character
+    # before them, in that character's font.
+    subsetter.populate(unicodes=[0x20, 0xA0, *range(0x302A, 0x3030), *chars])
     subsetter.subset(font)
     to_glyf(font)
     font['head'].modified = font['head'].created
