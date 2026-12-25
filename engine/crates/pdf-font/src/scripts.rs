@@ -66,7 +66,7 @@ pub fn script(c: char) -> Option<&'static str> {
 }
 
 /// Chinese, Japanese and Korean: the ranges `scripts/cut-cjk.py` cuts from
-/// Noto Sans CJK, into one file per [`CJK_SLICE`] codepoints.
+/// Noto Sans CJK, into the files [`cjk_slice`] names.
 const CJK: &[(u32, u32)] = &[
     (0x1100, 0x11FF),
     (0x2E80, 0x2FFF),
@@ -83,8 +83,23 @@ const CJK: &[(u32, u32)] = &[
 ];
 
 /// Codepoints per CJK font file: a stamp downloads only the slices its
-/// characters fall in (about 65 KB each).
-pub const CJK_SLICE: u32 = 128;
+/// characters fall in (about 45 KB each for Chinese).
+const CJK_SLICE: u32 = 128;
+
+/// Characters that combine with each other, one slice each so decomposed
+/// text shapes in one font: the Hangul jamo, and punctuation with the kana
+/// and their voiced sound marks.
+const CJK_JOINED: &[(u32, u32)] = &[(0x1100, 0x11FF), (0x3000, 0x30FF)];
+
+/// The CJK font file `c` is in, as `scripts/cut-cjk.py` names it.
+pub fn cjk_slice(c: char) -> u32 {
+    let c = u32::from(c);
+    CJK_JOINED
+        .iter()
+        .find(|&&(start, end)| (start..=end).contains(&c))
+        .map_or(c, |&(start, _)| start)
+        / CJK_SLICE
+}
 
 /// Whether `c` is drawn from the Noto Sans CJK slices.
 pub fn cjk(c: char) -> bool {
@@ -111,7 +126,7 @@ pub fn fonts_for(text: &str, bold: bool) -> Vec<String> {
     let mut latin = false;
     for c in text.chars() {
         let file = if cjk(c) {
-            Some(format!("cjk-{style}-{:x}", u32::from(c) / CJK_SLICE))
+            Some(format!("cjk-{style}-{:x}", cjk_slice(c)))
         } else {
             script(c).map(|name| format!("{name}-{style}"))
         };
@@ -160,19 +175,26 @@ mod tests {
             ["bengali-bold", "liberation-sans-bold-ext"]
         );
         assert_eq!(fonts_for("गोपनीय मसौदा", true), ["devanagari-bold"]);
-        // CJK: a slice per 128 codepoints, in order of first use.
+        // CJK: a slice per 128 codepoints, in order of first use; the kana
+        // are one slice, as are the Hangul jamo.
         assert_eq!(
             fonts_for("第 3 页 ドラフト 초안", false),
             [
                 "cjk-regular-f6",
                 "cjk-regular-130",
-                "cjk-regular-61",
+                "cjk-regular-60",
                 "cjk-regular-19a",
                 "cjk-regular-18a",
                 "liberation-sans-regular-ext",
             ]
         );
         assert!(needs_shaping("草稿") && needs_shaping("ドラフト") && !needs_shaping("Draft"));
+        // Decomposed Hangul and kana with a voiced sound mark: one slice.
+        assert_eq!(
+            fonts_for("\u{110e}\u{1169}\u{11ab}", false),
+            ["cjk-regular-22"]
+        );
+        assert_eq!(fonts_for("\u{3053}\u{3099}", false), ["cjk-regular-60"]);
         // A shared Indic mark belongs to no script: it follows its letter.
         assert_eq!(script('\u{951}'), None);
         assert_eq!(

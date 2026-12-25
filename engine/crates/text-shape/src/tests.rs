@@ -339,3 +339,32 @@ fn shapes_cjk_with_latin_digits() {
     assert_eq!(texts(&lines, line).concat(), "第 3 页");
     assert_eq!(texts(&lines, &lines.lines[1]), ["骨"]);
 }
+
+#[test]
+fn composes_decomposed_hangul_and_kana_in_one_slice() {
+    // NFD, as macOS file names give it: composed in the font, as NFC is.
+    let names = ["cjk-sample"];
+    assert_eq!(
+        ids(&names, &["\u{110e}\u{1169}\u{110b}\u{1161}\u{11ab}"], None),
+        ids(&names, &["초안"], None)
+    );
+    assert_eq!(
+        ids(&names, &["\u{3053}\u{3099}"], None),
+        ids(&names, &["ご"], None)
+    );
+}
+
+#[test]
+fn keeps_a_variation_selector_with_its_ideograph() {
+    // The SC face has no variant for this sequence: the base form is drawn.
+    let names = ["cjk-sample", "liberation-sans-regular-ext"];
+    let lines = run(&names, &["葛\u{e0100}"]).unwrap();
+    let line = &lines.lines[0];
+    assert!(line.glyphs.iter().all(|g| g.font == 0));
+    // Copied back as typed, selector included.
+    assert_eq!(texts(&lines, line).concat(), "葛\u{e0100}");
+    assert_eq!(
+        ids(&names, &["葛\u{e0100}"], None),
+        ids(&names, &["葛"], None)
+    );
+}

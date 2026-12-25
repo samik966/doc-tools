@@ -8,10 +8,12 @@ is cut: every face holds every glyph, and the shape engine picks the
 regional forms (Japanese, Korean, Traditional Chinese, Hong Kong) through
 the `locl` feature by language.
 
-Each slice of 128 codepoints (`pdf_font::scripts::CJK_SLICE`) of the CJK
+Each slice of 128 codepoints (`pdf_font::scripts::cjk_slice`) of the CJK
 ranges the font covers becomes web/fonts-cjk/cjk-<style>-<slice>.woff, the
 slice in hex, regular and bold, so a stamp downloads only the slices its
-text uses. The outlines are
+text uses. The Hangul jamo and U+3000-30FF (punctuation, kana and the
+voiced sound marks) are one slice each, so decomposed text shapes in one
+font. The outlines are
 converted from CFF to TrueType (the engine embeds `glyf` fonts); hinting,
 vertical metrics and the layout features horizontal text doesn't use are
 dropped. Timestamps are fixed, so a cut is byte-for-byte reproducible and
@@ -43,6 +45,8 @@ SOURCES = {
 }
 FACE = 'Noto Sans CJK SC'
 SLICE = 128
+# Characters that combine with each other: one slice each.
+JOINED = [(0x1100, 0x11FF), (0x3000, 0x30FF)]
 # Must match `pdf_font::scripts::CJK`.
 RANGES = [
     (0x1100, 0x11FF),    # Hangul Jamo
@@ -58,10 +62,17 @@ RANGES = [
     (0x1F200, 0x1F2FF),  # enclosed ideographic supplement
     (0x20000, 0x3FFFF),  # Extensions B and later
 ]
-SAMPLE = '骨草稿第页共机密ドラフトひらがな초안、。（）１２３\u3000'
+SAMPLE = '骨草稿第页共机密葛ドラフトひらがなこご\u3099초안\u110e\u1169\u110b\u1161\u11ab、。（）１２３\u3000'
 # The features HarfBuzz applies to horizontal text by default (vertical
 # forms and optional styles would only add glyphs).
 FEATURES = ['ccmp', 'locl', 'rlig', 'liga', 'clig', 'calt', 'kern', 'mark', 'mkmk', 'ljmo', 'vjmo', 'tjmo']
+
+
+def slice_of(c: int) -> int:
+    for start, end in JOINED:
+        if start <= c <= end:
+            return start // SLICE
+    return c // SLICE
 
 
 def face(path: Path):
@@ -147,7 +158,7 @@ def main() -> None:
         slices: dict[int, list[int]] = {}
         for c in sorted(cmap):
             if any(start <= c <= end for start, end in RANGES):
-                slices.setdefault(c // SLICE, []).append(c)
+                slices.setdefault(slice_of(c), []).append(c)
         jobs += [(source, chars, out / f'cjk-{style}-{n:x}.woff') for n, chars in slices.items()]
     with ProcessPoolExecutor() as pool:
         for name in pool.map(cut, jobs, chunksize=4):

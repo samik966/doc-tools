@@ -484,9 +484,11 @@ fn combining(c: char) -> bool {
         || matches!(u32::from(c), 0x300..=0x36F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
 }
 
-/// Default-ignorable format characters a font needn't have.
+/// Default-ignorable format characters a font needn't have. Variation
+/// selectors among them stay with their base, whose font may have the
+/// variant (the CJK slices keep their ideographic variation sequences).
 fn ignorable(c: char) -> bool {
-    matches!(u32::from(c), 0x00AD | 0x034F | 0x061C | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0xFE00..=0xFE0F | 0xFEFF)
+    matches!(u32::from(c), 0x00AD | 0x034F | 0x061C | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0xFE00..=0xFE0F | 0xFEFF | 0xE0100..=0xE01EF)
 }
 
 #[cfg(test)]

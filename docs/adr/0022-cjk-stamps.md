@@ -23,7 +23,8 @@ For the regional forms:
 Option 2, and one font with `locl`.
 
 **Cutting.** `scripts/cut-cjk.py` cuts the SC face of Debian and Ubuntu's `fonts-noto-cjk` (1:20230817+repack1-3, Noto Sans CJK 2.004). It checks the source by SHA-256.
-- Each 128-code-point slice of the CJK ranges (`pdf_font::scripts::CJK`) that the font covers becomes `cjk-<style>-<slice>.woff`, regular and bold, with the slice number in hex. That is 711 slices per weight, 12 MB per weight in all. They average 17 KB; Chinese slices are about 45 KB and the largest is 83 KB.
+- Each 128-code-point slice of the CJK ranges (`pdf_font::scripts::CJK`) that the font covers becomes `cjk-<style>-<slice>.woff`, regular and bold, with the slice number in hex. That is 709 slices per weight, 12 MB per weight in all. They average 17 KB, and Chinese slices are about 45 KB. The Hangul jamo slice is the largest, at 132 KB: it holds the positional forms that draw a decomposed syllable as one block.
+- The Hangul jamo (U+1100–11FF) are one slice, and so are punctuation, the kana and their voiced sound marks (U+3000–30FF). Decomposed text, as macOS file names give it, then shapes in one font, which composes it.
 - Each slice also holds the space and the no-break space, like every script font.
 - Outlines are converted from CFF to TrueType quadratics, to within one font unit (fontTools `cu2qu`).
 - Hinting, vertical metrics and the layout features horizontal text doesn't use are dropped. `locl` and `ccmp` are kept, as are the Hangul jamo features.
@@ -31,10 +32,10 @@ Option 2, and one font with `locl`.
 
 The OFL reserves the name "Source" for Noto Sans CJK, which comes from Adobe's Source Han Sans. The cut files keep the name Noto Sans CJK SC, which doesn't use it.
 
-**Build.** The 1,422 slices (24 MB) aren't committed.
+**Build.** The 1,418 slices (24 MB) aren't committed.
 - CI cuts them in the web job. It caches them by the script and fontTools' pinned version. fontTools is installed into a virtual environment, pinned by hash. A cold cut takes about 3 minutes.
 - `vite/cjk-fonts.ts` emits the slices into one folder, `assets/cjk-<hash>/`, with the hash taken over all of them. It defines `__CJK_FONTS__` as that folder.
-- `platform/fonts.ts` builds a slice's URL from its name, so no list of 1,400 files ships in a script.
+- `platform/fonts.ts` builds a slice's URL from its name, so no list of 1,400 file names ships in a script.
 - A slice the font has nothing in isn't built. Its 404 counts as no font, and the text is reported as `unsupported_text`. A build without the slices (a local checkout that hasn't run the script) does the same.
 
 **Font choice.** `fonts_for` names each CJK character's slice, in order of first use.
@@ -56,3 +57,4 @@ The OFL reserves the name "Source" for Noto Sans CJK, which comes from Adobe's S
 - A cold CI run spends about 3 minutes cutting, and a cache hit spends none. A new `fonts-noto-cjk` on the runners fails the checksum until the script is updated.
 - Two workers fetch each slice (shape, then PDF); the second request is answered by the HTTP or service-worker cache.
 - Vertical writing isn't drawn: vertical forms and metrics are cut. Han characters outside the font's coverage, mostly rare ones in Extensions B and later, fail with `unsupported_text`.
+- Ideographic variation sequences: the SC face carries 25 of them, against the JP face's 14,787. Others draw the base character's standard form; the selector stays with its character and in the copied text.
