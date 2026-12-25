@@ -93,6 +93,8 @@ struct Node<'a> {
     /// and the field's value.
     on: Vec<Option<Vec<u8>>>,
     stored: Option<Vec<u8>>,
+    /// A password field: its text is stored but never drawn.
+    password: bool,
 }
 
 /// The form fields of a document, in the order of the form's field tree.
@@ -192,10 +194,12 @@ impl<'n, 'a> Plan<'n, 'a> {
         })
     }
 
-    /// The text drawn, as the fonts see it: tabs are drawn as spaces.
+    /// The text drawn, as the fonts see it: tabs are drawn as spaces, and
+    /// password fields draw none.
     fn text(&self) -> String {
         self.redraw
             .iter()
+            .filter(|(n, _)| !n.password)
             .flat_map(|(n, v)| shown(&n.field, v).chars().collect::<Vec<_>>())
             .map(|c| if c == '\t' { ' ' } else { c })
             .filter(|c| !c.is_control())
@@ -667,7 +671,9 @@ fn walk<'a>(
         let Some(kid) = src.xref().get::<Dict<'_>>(kid_id) else {
             continue;
         };
-        if kid.contains_key(b"T") {
+        // A kid without a name but with kids of its own is the same field
+        // (§12.7.3.2), with its widgets below.
+        if kid.contains_key(b"T") || kid.contains_key(b"Kids") {
             walk(src, kid_id, &name, pages, seen, nodes, depth + 1);
         } else if seen.insert(kid_id) {
             widgets.push((kid_id, kid));
@@ -710,10 +716,12 @@ fn node<'a>(
     let mut options = Vec::new();
     let mut exports = Vec::new();
     let value = match kind {
-        FieldKind::Text => v
-            .and_then(|d| d.get::<SrcString<'_>>(b"V"))
-            .map(|s| text_string(s.as_bytes()))
-            .unwrap_or_default(),
+        // A text field's value may be a text stream (§12.7.4.3).
+        FieldKind::Text => match v.and_then(|d| d.get::<Object<'_>>(b"V")) {
+            Some(Object::String(s)) => text_string(s.as_bytes()),
+            Some(Object::Stream(s)) => s.decoded().map(|d| text_string(&d)).unwrap_or_default(),
+            _ => String::new(),
+        },
         FieldKind::Choice => {
             let opt = owner(src, &dict, b"Opt").and_then(|d| d.get::<Array<'_>>(b"Opt"));
             for item in opt.iter().flat_map(|a| a.iter::<Object<'_>>()) {
@@ -828,6 +836,7 @@ fn node<'a>(
         widgets: kept,
         on: raw_on,
         stored,
+        password: kind == FieldKind::Text && ff & PASSWORD != 0,
     })
 }
 
@@ -892,30 +901,47 @@ fn normal_appearance<'a>(widget: &Dict<'a>, state: Option<&[u8]>) -> Option<Stre
 }
 
 /// A widget's normal appearance, as [`normal_appearance`], when it can be
-/// drawn without the form: one that sets a font needs resources of its own,
-/// as the form's default resources go with the form.
+/// drawn without the form: the resources it names must be its own, as the
+/// form's default resources go with the form.
 fn lockable_appearance<'a>(widget: &Dict<'a>, state: Option<&[u8]>) -> Option<Stream<'a>> {
     normal_appearance(widget, state).filter(|stream| {
-        stream.dict().contains_key(b"Resources")
-            || stream.decoded().is_ok_and(|data| !uses_resources(&data))
+        let resources = stream.dict().get::<Dict<'_>>(b"Resources");
+        stream
+            .decoded()
+            .is_ok_and(|data| !missing_resource(&data, resources.as_ref()))
     })
 }
 
-/// Whether content names a resource (§7.8.3): a font, XObject, graphics
-/// state, shading, colour space other than a device one, pattern or
-/// property list.
-fn uses_resources(content: &[u8]) -> bool {
-    let mut last: &[u8] = b"";
+/// Whether content names a resource (§7.8.3) that `resources` doesn't
+/// hold: a font, XObject, graphics state, shading, colour space other than
+/// a device one, pattern or property list.
+fn missing_resource(content: &[u8], resources: Option<&Dict<'_>>) -> bool {
+    let (mut last, mut last_name): (&[u8], &[u8]) = (b"", b"");
     for token in Tokens(content) {
         let named = last.starts_with(b"/");
-        let uses = match token {
-            b"Tf" | b"Do" | b"gs" | b"sh" => true,
-            b"cs" | b"CS" => named && !last.starts_with(b"/Device") && last != b"/Pattern",
-            b"scn" | b"SCN" | b"BDC" | b"DP" => named,
-            _ => false,
+        let (category, name): (&[u8], &[u8]) = match token {
+            // `/F1 9 Tf`: the name comes before the size.
+            b"Tf" => (b"Font", last_name),
+            b"Do" if named => (b"XObject", last),
+            b"gs" if named => (b"ExtGState", last),
+            b"sh" if named => (b"Shading", last),
+            b"cs" | b"CS" if named && !last.starts_with(b"/Device") && last != b"/Pattern" => {
+                (b"ColorSpace", last)
+            }
+            b"scn" | b"SCN" if named => (b"Pattern", last),
+            b"BDC" | b"DP" if named => (b"Properties", last),
+            _ => (b"", b""),
         };
-        if uses {
-            return true;
+        if !category.is_empty() {
+            let held = resources
+                .and_then(|r| r.get::<Dict<'_>>(category))
+                .is_some_and(|d| d.contains_key(name.get(1..).unwrap_or_default()));
+            if !held {
+                return true;
+            }
+        }
+        if token.starts_with(b"/") {
+            last_name = token;
         }
         last = token;
     }
@@ -1710,10 +1736,10 @@ mod tests {
             "/P0 scn",
             "/OC /MC0 BDC",
         ] {
-            assert!(uses_resources(content.as_bytes()), "{content}");
+            assert!(missing_resource(content.as_bytes(), None), "{content}");
         }
         for content in ["0 g 0 0 5 5 re f", "/DeviceRGB cs 1 0 0 scn", "/Tx BMC EMC"] {
-            assert!(!uses_resources(content.as_bytes()), "{content}");
+            assert!(!missing_resource(content.as_bytes(), None), "{content}");
         }
     }
 
@@ -1787,6 +1813,94 @@ mod tests {
                 "lock {lock}"
             );
         }
+    }
+
+    #[test]
+    fn locking_redraws_appearances_whose_resources_lack_the_font() {
+        // Object 5 is the appearance: its dictionary is built here, as
+        // `custom_with` writes a stream without resources.
+        let content = "BT /Helv 10 Tf 2 5 Td (Jane) Tj ET";
+        let catalog = "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>";
+        let stream = format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 90 20] /Resources << /ProcSet [/PDF /Text] >> /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        );
+        let pdf = build(
+            &[
+                catalog,
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Annots [4 0 R] >>",
+                "<< /FT /Tx /T (n) /V (Jane) /Subtype /Widget /Rect [0 0 90 20] /AP << /N 5 0 R >> >>",
+                &stream,
+            ],
+            &[],
+        );
+        let out = fill_form(&files(pdf), &[], true, None).unwrap();
+        qpdf_check(&out);
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.contains("/F0"), "drawn anew in a font of its own");
+        assert!(!text.contains("/Helv 10 Tf"));
+    }
+
+    #[test]
+    fn finds_widgets_below_an_unnamed_kid() {
+        let catalog = "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>";
+        let pdf = build(
+            &[
+                catalog,
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Annots [6 0 R 7 0 R] >>",
+                "<< /FT /Tx /T (addr) /Kids [5 0 R] >>",
+                "<< /Parent 4 0 R /Kids [6 0 R 7 0 R] >>",
+                "<< /Parent 5 0 R /Subtype /Widget /Rect [0 0 90 20] >>",
+                "<< /Parent 5 0 R /Subtype /Widget /Rect [0 30 90 50] >>",
+            ],
+            &[],
+        );
+        let fields = form_fields(&files(pdf.clone())).unwrap();
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].name, "addr");
+        assert_eq!(fields[0].widgets.len(), 2);
+        let out = fill_form(&files(pdf), &[("addr", "1 Main St")], false, None).unwrap();
+        qpdf_check(&out);
+        assert_eq!(
+            String::from_utf8_lossy(&out)
+                .matches("(1 Main St) Tj")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn reads_a_value_kept_as_a_stream() {
+        let value = "A long answer";
+        let catalog = "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /NeedAppearances true >> >>";
+        let stream = format!("<< /Length {} >>\nstream\n{value}\nendstream", value.len());
+        let pdf = build(
+            &[
+                catalog,
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Annots [4 0 R] >>",
+                "<< /FT /Tx /Ff 4096 /T (n) /V 5 0 R /Subtype /Widget /Rect [0 0 200 60] >>",
+                &stream,
+            ],
+            &[],
+        );
+        assert_eq!(form_fields(&files(pdf.clone())).unwrap()[0].value, value);
+        let out = fill_form(&files(pdf), &[], true, None).unwrap();
+        qpdf_check(&out);
+        assert!(String::from_utf8_lossy(&out).contains("(A long answer) Tj"));
+    }
+
+    #[test]
+    fn password_text_needs_no_font() {
+        let pdf = files(custom(
+            "",
+            &["<< /FT /Tx /Ff 8192 /T (p) /Subtype /Widget /Rect [0 0 90 20] >>"],
+        ));
+        assert_eq!(fill_font(&pdf, &[("p", "пароль")], false), Ok(None));
+        let out = fill_form(&pdf, &[("p", "كلمة")], false, None).unwrap();
+        qpdf_check(&out);
     }
 
     #[test]
