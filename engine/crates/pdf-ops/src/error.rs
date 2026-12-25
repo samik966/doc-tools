@@ -78,7 +78,7 @@ impl fmt::Display for Error {
             ),
             Self::UnsupportedText => write!(
                 f,
-                "The text has characters the bundled fonts can't show. Chinese, Japanese and Korean aren't supported yet."
+                "The text has characters the bundled fonts can't show."
             ),
             Self::BadRequest => write!(f, "Something went wrong. Reload the page and try again."),
             Self::PageOutOfRange { page, count } => write!(

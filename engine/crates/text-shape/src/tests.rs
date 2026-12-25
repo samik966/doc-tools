@@ -2,6 +2,10 @@
 use super::*;
 
 fn font(name: &str) -> Vec<u8> {
+    if name == "cjk-sample" {
+        let path = format!("{}/fixtures/cjk-sample.woff", env!("CARGO_MANIFEST_DIR"));
+        return std::fs::read(path).unwrap();
+    }
     let path = format!(
         "{}/../../../web/src/platform/fonts/{name}.woff",
         env!("CARGO_MANIFEST_DIR")
@@ -9,10 +13,22 @@ fn font(name: &str) -> Vec<u8> {
     std::fs::read(&path).unwrap()
 }
 
+/// The glyph ids of each line, shaped with a language.
+fn ids(names: &[&str], texts: &[&str], language: Option<&str>) -> Vec<Vec<u16>> {
+    let files: Vec<Vec<u8>> = names.iter().map(|n| font(n)).collect();
+    let refs: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    let (lines, _) = shape(&refs, texts, language).unwrap();
+    lines
+        .lines
+        .iter()
+        .map(|l| l.glyphs.iter().map(|g| g.id).collect())
+        .collect()
+}
+
 fn run(names: &[&str], texts: &[&str]) -> Result<Lines, Error> {
     let files: Vec<Vec<u8>> = names.iter().map(|n| font(n)).collect();
     let refs: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
-    shape(&refs, texts).map(|(lines, _)| lines)
+    shape(&refs, texts, None).map(|(lines, _)| lines)
 }
 
 /// The text each glyph of `line` stands for, left to right.
@@ -48,9 +64,9 @@ fn forms_conjuncts_and_keeps_digits_in_the_script_font() {
         font("devanagari-regular"),
         font("liberation-sans-regular-ext"),
     ];
-    let (_, used) = shape(&[&files[0], &files[1]], &["पृष्ठ 3"]).unwrap();
+    let (_, used) = shape(&[&files[0], &files[1]], &["पृष्ठ 3"], None).unwrap();
     assert_eq!(used, [0]);
-    let (mixed, used) = shape(&[&files[0], &files[1]], &["Page पृष्ठ"]).unwrap();
+    let (mixed, used) = shape(&[&files[0], &files[1]], &["Page पृष्ठ"], None).unwrap();
     assert_eq!(used, [0, 1]);
     assert_eq!(mixed.lines[0].glyphs[0].font, 1);
     assert!(line.width > 1.0);
@@ -216,7 +232,7 @@ fn keeps_shared_indic_marks_with_their_letter() {
     ] {
         let files: Vec<Vec<u8>> = names.iter().map(|n| font(n)).collect();
         let refs: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
-        let (lines, used) = shape(&refs, &[text]).unwrap();
+        let (lines, used) = shape(&refs, &[text], None).unwrap();
         assert_eq!(used, [0], "{text}: only the script font");
         assert!(lines.lines[0].glyphs.iter().all(|g| g.id != 0), "{text}");
     }
@@ -268,7 +284,7 @@ fn reports_a_character_no_font_has() {
         Error::MissingGlyph('中')
     );
     assert_eq!(
-        shape(&[b"not a font"], &["a"]).map(|_| ()),
+        shape(&[b"not a font"], &["a"], None).map(|_| ()),
         Err(Error::BadFont)
     );
 }
@@ -290,4 +306,36 @@ fn shapes_many_lines_with_shared_glyph_text() {
     keys.dedup();
     assert_eq!(keys.len(), all);
     assert_eq!(Lines::decode(&lines.encode()), Some(lines));
+}
+
+#[test]
+fn picks_regional_cjk_forms_by_language() {
+    let bone = |language| ids(&["cjk-sample"], &["骨"], language)[0][0];
+    let (chinese, japanese, traditional) = (bone(None), bone(Some("ja")), bone(Some("zh-TW")));
+    assert_eq!(bone(Some("zh-CN")), chinese);
+    assert!(chinese != japanese && japanese != traditional && chinese != traditional);
+    // Kana makes a line Japanese, Hangul Korean, whatever the hint.
+    let lines = ids(&["cjk-sample"], &["骨ドラフト", "骨 초안"], Some("zh-CN"));
+    assert_eq!(lines[0][0], japanese);
+    assert_eq!(lines[1][0], bone(Some("ko")));
+}
+
+#[test]
+fn applies_the_language_to_cjk_text_only() {
+    // Noto Sans Devanagari has Marathi forms: a browser's language mustn't
+    // switch them in text that isn't CJK.
+    let names = ["devanagari-regular"];
+    assert_eq!(ids(&names, &["शल"], Some("mr")), ids(&names, &["शल"], None));
+}
+
+#[test]
+fn shapes_cjk_with_latin_digits() {
+    let names = ["cjk-sample", "liberation-sans-regular-ext"];
+    let lines = run(&names, &["第 3 页", "骨"]).unwrap();
+    let line = &lines.lines[0];
+    let fonts: Vec<u8> = line.glyphs.iter().map(|g| g.font).collect();
+    // Spaces stay in the CJK font; the digit falls back.
+    assert_eq!(fonts, [0, 0, 1, 0, 0]);
+    assert_eq!(texts(&lines, line).concat(), "第 3 页");
+    assert_eq!(texts(&lines, &lines.lines[1]), ["骨"]);
 }

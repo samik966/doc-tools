@@ -107,7 +107,7 @@ export default function PageNumbers() {
               value={custom}
               maxLength={MAX_FORMAT}
               onChange={(e) => edit(setCustom)(e.currentTarget.value)}
-              hint="{n} is the page number, {total} the page count. Text in most scripts; not yet Chinese, Japanese or Korean."
+              hint="{n} is the page number, {total} the page count. Text in most scripts, Chinese, Japanese and Korean included."
               error={formatError}
             />
           )}

@@ -71,7 +71,7 @@ export default function WatermarkPdf() {
             value={text}
             maxLength={MAX_LENGTH}
             onChange={(e) => edit(setText)(e.currentTarget.value)}
-            hint="Letters in most scripts, digits and symbols; not yet Chinese, Japanese or Korean."
+            hint="Letters in most scripts, Chinese, Japanese and Korean included, digits and symbols."
           />
           <Choice label="Layout" value={layout} options={LAYOUTS} onChange={edit(setLayout)} />
           <Choice label="Opacity" value={opacity} options={OPACITIES} onChange={edit(setOpacity)} />

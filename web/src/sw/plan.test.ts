@@ -11,6 +11,7 @@ const build: Build = {
     'assets/pdf_bg-CCCC-CCC.wasm',
     'assets/render_bg-DDDDDDDD.wasm',
   ],
+  cjk: 'assets/cjk-NEWNEWNE/',
 };
 
 describe('stem', () => {
@@ -38,6 +39,19 @@ describe('plan', () => {
     expect(p.refresh).toEqual(['assets/pdf_bg-CCCC-CCC.wasm']);
   });
 
+  it('keeps stored CJK slices and fetches those used before from the new folder', () => {
+    const p = plan(build, [
+      'assets/cjk-NEWNEWNE/cjk-bold-9c.woff',
+      'assets/cjk-OLDOLDOL/cjk-bold-9c.woff',
+      'assets/cjk-OLDOLDOL/cjk-regular-2ab.woff',
+    ]);
+    expect(p.refresh).toEqual(['assets/cjk-NEWNEWNE/cjk-regular-2ab.woff']);
+    // A build with no slices refreshes none.
+    expect(plan({ ...build, cjk: '' }, ['assets/cjk-OLDOLDOL/cjk-bold-9c.woff']).refresh).toEqual(
+      [],
+    );
+  });
+
   it('leaves files never used to be fetched on demand', () => {
     expect(plan(build, ['assets/index-OLDOLDOL.js']).refresh).toEqual([]);
   });
@@ -56,6 +70,18 @@ describe('retire', () => {
       pages: ['page-0', 'page-x'],
       files: ['assets/a-00000000.js'],
     });
+  });
+
+  it("keeps its own and the previous release's CJK folders", () => {
+    const earlier = [
+      { name: 'page-1', release: { activated: 2, assets: [], cjk: 'assets/cjk-PREVPREV/' } },
+    ];
+    const stored = [
+      'assets/cjk-NEWNEWNE/cjk-bold-9c.woff',
+      'assets/cjk-PREVPREV/cjk-bold-9c.woff',
+      'assets/cjk-OLDOLDOL/cjk-bold-9c.woff',
+    ];
+    expect(retire(build, earlier, stored).files).toEqual(['assets/cjk-OLDOLDOL/cjk-bold-9c.woff']);
   });
 
   it('keeps only its own files on the first activation', () => {

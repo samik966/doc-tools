@@ -63,6 +63,24 @@ test('numbers pages in Arabic, shaped right to left', async ({ page }) => {
   expect(text.match(/\/ActualText/g)).toHaveLength(2);
 });
 
+test('numbers pages in Japanese, from one CJK slice', async ({ page }) => {
+  await page.goto('./#/page-numbers');
+  await opened(page, 'Add page numbers');
+  await page.locator('input[type=file]').setInputFiles(fixture('text-2p.pdf'));
+  await page.getByRole('radio', { name: 'Custom' }).check();
+  await page.getByLabel('Custom format').fill('{n} ページ');
+  await page.getByRole('button', { name: 'Add page numbers' }).click();
+  const result = page.getByRole('region', { name: 'Result' });
+  await expect(result).toContainText('text-2p-numbered.pdf');
+  const download = page.waitForEvent('download');
+  await result.getByRole('button', { name: 'Download' }).click();
+  const text = (await readFile(await (await download).path())).toString('latin1');
+  expect(text).toMatch(/\/BaseFont ?\/[A-Z]{6}\+NotoSansCJKsc-Regular/);
+  // Noto Sans CJK's slices have no Latin digits: they come from Liberation Sans.
+  expect(text).toMatch(/\/BaseFont ?\/[A-Z]{6}\+DTGrotesk\b/);
+  expect(text.match(/\/ActualText/g)).toHaveLength(2);
+});
+
 test('keeps Helvetica for custom text it can show', async ({ page }) => {
   await page.goto('./#/page-numbers');
   await opened(page, 'Add page numbers');

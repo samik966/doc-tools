@@ -65,14 +65,43 @@ pub fn script(c: char) -> Option<&'static str> {
         .map(|&(name, _)| name)
 }
 
+/// Chinese, Japanese and Korean: the ranges `scripts/cut-cjk.py` cuts from
+/// Noto Sans CJK, into one file per [`CJK_SLICE`] codepoints.
+const CJK: &[(u32, u32)] = &[
+    (0x1100, 0x11FF),
+    (0x2E80, 0x2FFF),
+    (0x3000, 0x33FF),
+    (0x3400, 0x4DBF),
+    (0x4E00, 0x9FFF),
+    (0xA960, 0xA97F),
+    (0xAC00, 0xD7FF),
+    (0xF900, 0xFAFF),
+    (0xFE30, 0xFE4F),
+    (0xFF00, 0xFFEF),
+    (0x1F200, 0x1F2FF),
+    (0x20000, 0x3FFFF),
+];
+
+/// Codepoints per CJK font file: a stamp downloads only the slices its
+/// characters fall in (about 65 KB each).
+pub const CJK_SLICE: u32 = 128;
+
+/// Whether `c` is drawn from the Noto Sans CJK slices.
+pub fn cjk(c: char) -> bool {
+    let c = u32::from(c);
+    CJK.iter().any(|&(start, end)| (start..=end).contains(&c))
+}
+
 /// Whether `text` needs the shape engine: it has a character of a script
-/// in [`SCRIPTS`].
+/// in [`SCRIPTS`], or Chinese, Japanese or Korean.
 pub fn needs_shaping(text: &str) -> bool {
-    text.chars().any(|c| script(c).is_some())
+    text.chars().any(|c| script(c).is_some() || cjk(c))
 }
 
 /// The font files for shaping `text`, by file name without `.woff`: the
-/// scripts' fonts in order of first use, then Liberation Sans when any other
+/// scripts' fonts and CJK slices (`cjk-<style>-<slice>`, the slice in hex;
+/// a slice the font has nothing in isn't built) in order of first use, then
+/// Liberation Sans when any other
 /// character (not a space) is present. The shape engine takes
 /// each character from the first file that has it, keeping digits and
 /// punctuation in the font of the text beside them.
@@ -81,9 +110,13 @@ pub fn fonts_for(text: &str, bold: bool) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     let mut latin = false;
     for c in text.chars() {
-        match script(c) {
-            Some(name) => {
-                let file = format!("{name}-{style}");
+        let file = if cjk(c) {
+            Some(format!("cjk-{style}-{:x}", u32::from(c) / CJK_SLICE))
+        } else {
+            script(c).map(|name| format!("{name}-{style}"))
+        };
+        match file {
+            Some(file) => {
                 if !names.contains(&file) {
                     names.push(file);
                 }
@@ -127,6 +160,19 @@ mod tests {
             ["bengali-bold", "liberation-sans-bold-ext"]
         );
         assert_eq!(fonts_for("गोपनीय मसौदा", true), ["devanagari-bold"]);
+        // CJK: a slice per 128 codepoints, in order of first use.
+        assert_eq!(
+            fonts_for("第 3 页 ドラフト 초안", false),
+            [
+                "cjk-regular-f6",
+                "cjk-regular-130",
+                "cjk-regular-61",
+                "cjk-regular-19a",
+                "cjk-regular-18a",
+                "liberation-sans-regular-ext",
+            ]
+        );
+        assert!(needs_shaping("草稿") && needs_shaping("ドラフト") && !needs_shaping("Draft"));
         // A shared Indic mark belongs to no script: it follows its letter.
         assert_eq!(script('\u{951}'), None);
         assert_eq!(
