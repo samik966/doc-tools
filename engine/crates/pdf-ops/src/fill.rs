@@ -22,6 +22,9 @@ const PADDING: f32 = 2.0;
 const AUTO_SIZE: f32 = 12.0;
 /// Line height of multiline text, per unit of font size.
 const LEADING: f32 = 1.15;
+/// The smallest automatic size of a multi-line field, as text smaller is
+/// hard to read.
+const MIN_SIZE: f32 = 4.0;
 
 /// What a field holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -674,18 +677,19 @@ fn screen_only_button(src: &Source, widget: &Dict<'_>) -> bool {
         && flags(src, widget) & PUSH_BUTTON != 0
 }
 
-/// Give `node`'s radio buttons without a named state numbers that `into`
-/// doesn't use, as each was numbered from 0 for its part of the group.
-fn renumber(into: &Node<'_>, node: &mut Node<'_>) {
+/// Give `node`'s radio buttons without a named state numbers that no
+/// button in `others` or in `node` uses, as each part of a group was
+/// numbered from 0.
+fn renumber(node: &mut Node<'_>, others: &[Vec<u8>]) {
     let mut next = 0usize;
-    for (i, (_, widget)) in node.widgets.iter().enumerate() {
-        if named_state(widget).is_some() {
-            continue;
-        }
-        let used = |name: &Vec<u8>| {
-            into.on.iter().flatten().any(|o| o == name)
-                || node
-                    .on
+    for i in 0..node.widgets.len() {
+        let fallback = node
+            .widgets
+            .get(i)
+            .is_some_and(|(_, w)| named_state(w).is_none());
+        let used = |on: &[Option<Vec<u8>>], name: &Vec<u8>| {
+            others.contains(name)
+                || on
                     .iter()
                     .enumerate()
                     .any(|(j, o)| j != i && o.as_ref() == Some(name))
@@ -693,13 +697,13 @@ fn renumber(into: &Node<'_>, node: &mut Node<'_>) {
         let Some(Some(state)) = node.on.get(i) else {
             continue;
         };
-        if !used(state) {
+        if !fallback || !used(&node.on, state) {
             continue;
         }
         let fresh = loop {
             let name = next.to_string().into_bytes();
             next += 1;
-            if !used(&name) {
+            if !used(&node.on, &name) {
                 break name;
             }
         };
@@ -707,13 +711,14 @@ fn renumber(into: &Node<'_>, node: &mut Node<'_>) {
         if let Some(w) = node.field.widgets.get_mut(i) {
             w.on = Some(text.clone());
         }
-        node.field
-            .options
-            .retain(|o| node.field.widgets.iter().any(|w| w.on.as_ref() == Some(o)));
-        node.field.options.push(text);
         if let Some(slot) = node.on.get_mut(i) {
             *slot = Some(fresh);
         }
+        let widgets = &node.field.widgets;
+        node.field
+            .options
+            .retain(|o| widgets.iter().any(|w| w.on.as_ref() == Some(o)));
+        node.field.options.push(text);
     }
 }
 
@@ -803,7 +808,11 @@ fn read(src: &Source) -> Vec<Node<'_>> {
             Some(m) => {
                 let mut node = node;
                 if m.field.kind == FieldKind::Radio {
-                    renumber(m, &mut node);
+                    // Each side's fallback numbers move off the other's states.
+                    let theirs: Vec<Vec<u8>> = m.on.iter().flatten().cloned().collect();
+                    renumber(&mut node, &theirs);
+                    let ours: Vec<Vec<u8>> = node.on.iter().flatten().cloned().collect();
+                    renumber(m, &ours);
                 }
                 for option in node.field.options {
                     if !m.field.options.contains(&option) {
@@ -1414,12 +1423,22 @@ impl Look {
             _ => PADDING,
         };
         if field.multiline {
+            let room = (w - 2.0 * PADDING).max(0.0);
+            // Automatic size: the largest, to 12 pt, whose lines fit the box
+            // (the last line needs only its own size, not the leading).
+            let fits = |size: f32| {
+                let lines = wrap(face, value, size, room).len().max(1) as f32;
+                size * (1.0 + (lines - 1.0) * LEADING) <= h - 2.0 * PADDING
+            };
             let size = if self.size > 0.0 {
                 self.size
             } else {
-                AUTO_SIZE
+                let mut size = AUTO_SIZE;
+                while size > MIN_SIZE && !fits(size) {
+                    size -= 0.5;
+                }
+                size
             };
-            let room = (w - 2.0 * PADDING).max(0.0);
             let mut y = h - PADDING - size;
             let mut out = Vec::new();
             for text in wrap(face, value, size, room) {
@@ -2490,6 +2509,44 @@ mod tests {
             .get::<Dict<'_>>(ObjectIdentifier::new(4, 0))
             .unwrap();
         assert!(!missing_resource(b"/Im0 Do", Some(&held)));
+    }
+
+    #[test]
+    fn numbers_fallbacks_off_named_states_in_later_parts() {
+        let pdf = page_with(
+            &[
+                "<< /FT /Btn /Ff 49152 /T (g) /Kids [5 0 R 6 0 R] >>",
+                "<< /Parent 4 0 R /Subtype /Widget /Rect [0 0 12 12] >>",
+                "<< /Parent 4 0 R /Kids [7 0 R] >>",
+                "<< /Parent 6 0 R /Subtype /Widget /Rect [20 0 32 12] /AP << /N << /0 8 0 R /Off 8 0 R >> >> >>",
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 12 12] /Length 0 >>\nstream\n\nendstream",
+            ],
+            "5 0 R 7 0 R",
+            "4 0 R",
+        );
+        let fields = form_fields(&files(pdf)).unwrap();
+        let mut on: Vec<_> = fields[0]
+            .widgets
+            .iter()
+            .map(|w| w.on.clone().unwrap())
+            .collect();
+        on.dedup();
+        assert_eq!(on.len(), 2, "{on:?}");
+        assert!(on.contains(&"0".to_string()));
+        assert_eq!(fields[0].options.len(), 2);
+    }
+
+    #[test]
+    fn shrinks_automatic_multiline_text_to_fit() {
+        let pdf = custom(
+            "/DA (/Helv 0 Tf 0 g)",
+            &["<< /FT /Tx /Ff 4096 /T (m) /Subtype /Widget /Rect [0 0 200 14] >>"],
+        );
+        let out = fill_form(&files(pdf), &[("m", "one\ntwo")], false, None).unwrap();
+        qpdf_check(&out);
+        let text = String::from_utf8_lossy(&out);
+        assert!(!text.contains(" 12 Tf"), "smaller than 12 pt");
+        assert_eq!(text.matches(") Tj").count(), 2, "both lines");
     }
 
     #[test]
