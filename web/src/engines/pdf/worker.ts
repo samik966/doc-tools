@@ -98,7 +98,10 @@ export interface FormField {
   /** Fully qualified name: names from the top field down, joined by `.`. */
   name: string;
   kind: 'text' | 'checkbox' | 'radio' | 'choice' | 'button' | 'signature';
-  /** Text, the chosen option as shown (one per line in a `multiSelect` list), or a button's on state ('' when off). */
+  /**
+   * Text, the chosen option as shown (one per line in a `multiSelect` list), or a button's on
+   * state ('' when off); `signed` for a signature field holding a signature, which a fill breaks.
+   */
   value: string;
   /** A choice field's options as shown; a check box's or radio group's on states. */
   options: string[];

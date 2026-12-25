@@ -67,7 +67,9 @@ pub struct Field {
     /// Fully qualified name: the names from the top field down, joined by `.`.
     pub name: String,
     pub kind: FieldKind,
-    /// Current value: text, the chosen option, or the on state ("" when off).
+    /// Current value: text, the chosen option, or the on state ("" when off);
+    /// for a signature field, `signed` when it holds a signature, which a
+    /// fill breaks, as the file is written anew.
     pub value: String,
     /// Options of a choice field, as shown; on states of a button.
     pub options: Vec<String>,
@@ -87,6 +89,9 @@ struct Node<'a> {
     /// The field the value goes on: the node's nearest dictionary with a
     /// name, as an unnamed node with kids is the same field (§12.7.3.2).
     value_id: ObjectIdentifier,
+    /// The node itself, when it isn't that field and holds a value of its
+    /// own, which would show instead of the new one.
+    own_value: Option<ObjectIdentifier>,
     dict: Dict<'a>,
     /// Export values of a choice field's options, by option.
     exports: Vec<String>,
@@ -276,6 +281,13 @@ pub fn fill_form(
                 set.push((b"V", Some(Value::Str(encode_text(value)))));
             }
             push(&mut entries, node.value_id, set);
+            if let Some(own) = node.own_value {
+                push(
+                    &mut entries,
+                    own,
+                    vec![(b"V", None), (b"RV", None), (b"I", None)],
+                );
+            }
         }
         // A list box's selections show one after another.
         let shown = shown(f, value);
@@ -317,6 +329,9 @@ pub fn fill_form(
                     node.value_id,
                     vec![(b"V", Some(Value::Name(v)))],
                 );
+                if let Some(own) = node.own_value {
+                    push(&mut entries, own, vec![(b"V", None)]);
+                }
                 for ((id, widget), raw) in node.widgets.iter().zip(&node.on) {
                     let state = match (&on, raw) {
                         (Some(on), Some(raw)) if on == raw => on.clone(),
@@ -431,13 +446,20 @@ pub fn fill_form(
         }
         importer.leave_out(widgets);
         importer.skip_catalog_entries(if pdfa {
-            &[b"AcroForm", b"Metadata", b"OutputIntents"]
+            &[
+                b"AcroForm",
+                b"NeedsRendering",
+                b"Metadata",
+                b"OutputIntents",
+            ]
         } else {
-            &[b"AcroForm"]
+            &[b"AcroForm", b"NeedsRendering"]
         });
     } else {
-        // An XFA form would show instead of the fields just filled.
-        if acro_form(&src).is_some_and(|f| f.contains_key(b"XFA")) {
+        // An XFA form would show instead of the fields just filled, and
+        // `/NeedsRendering` asks for one.
+        let xfa = acro_form(&src).is_some_and(|f| f.contains_key(b"XFA"));
+        if xfa {
             form_entries.push((b"XFA", None));
         }
         form_entries.dedup_by(|a, b| a.0 == b.0);
@@ -452,8 +474,13 @@ pub fn fill_form(
         for (id, set) in entries {
             importer.set_entries(id, set);
         }
-        if pdfa {
-            importer.skip_catalog_entries(&[b"Metadata", b"OutputIntents"]);
+        match (pdfa, xfa) {
+            (true, true) => {
+                importer.skip_catalog_entries(&[b"Metadata", b"OutputIntents", b"NeedsRendering"])
+            }
+            (true, false) => importer.skip_catalog_entries(&[b"Metadata", b"OutputIntents"]),
+            (false, true) => importer.skip_catalog_entries(&[b"NeedsRendering"]),
+            (false, false) => {}
         }
     }
     fonts.write(importer.output(), &face)?;
@@ -665,8 +692,18 @@ fn read(src: &Source) -> Vec<Node<'_>> {
         .iter()
         .flat_map(Array::raw_iter)
     {
+        // Fields are the roots (§12.7.3.1): a kid listed too is reached,
+        // with its full name, from its parent.
         if let MaybeRef::Ref(r) = field {
-            walk(src, r.into(), "", &pages, &mut seen, &mut nodes, 0);
+            let id = r.into();
+            if src
+                .xref()
+                .get::<Dict<'_>>(id)
+                .is_some_and(|d| d.contains_key(b"Parent"))
+            {
+                continue;
+            }
+            walk(src, id, "", &pages, &mut seen, &mut nodes, 0);
         }
     }
     nodes
@@ -793,7 +830,15 @@ fn node<'a>(
             .filter(|n| n.as_ref() != b"Off")
             .map(|n| name_text(n.as_ref()))
             .unwrap_or_default(),
-        FieldKind::Button | FieldKind::Signature => String::new(),
+        FieldKind::Button => String::new(),
+        // Filling rewrites the file, which breaks a signature it holds.
+        FieldKind::Signature => {
+            if v.is_some_and(|d| d.contains_key(b"V")) {
+                "signed".into()
+            } else {
+                String::new()
+            }
+        }
     };
     let max_len = owner(src, &dict, b"MaxLen")
         .and_then(|d| d.get::<Number>(b"MaxLen"))
@@ -864,6 +909,7 @@ fn node<'a>(
             widgets: placed,
         },
         value_id,
+        own_value: (value_id != id && dict.contains_key(b"V")).then_some(id),
         dict,
         exports,
         widgets: kept,
@@ -2004,6 +2050,81 @@ mod tests {
         assert_eq!(fill_font(&pdf, &[("a", "x")], true), Ok(None));
         let out = fill_form(&pdf, &[("a", "x")], true, None).unwrap();
         qpdf_check(&out);
+    }
+
+    #[test]
+    fn clears_a_value_below_the_named_field() {
+        let catalog = "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>";
+        let pdf = build(
+            &[
+                catalog,
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Annots [6 0 R] >>",
+                "<< /FT /Tx /T (addr) /Kids [5 0 R] >>",
+                "<< /Parent 4 0 R /V (old) /Kids [6 0 R] >>",
+                "<< /Parent 5 0 R /Subtype /Widget /Rect [0 0 90 20] >>",
+            ],
+            &[],
+        );
+        let out = fill_form(&files(pdf), &[("addr", "new")], false, None).unwrap();
+        qpdf_check(&out);
+        assert_eq!(form_fields(&files(out)).unwrap()[0].value, "new");
+    }
+
+    #[test]
+    fn walks_fields_from_their_roots() {
+        let catalog = "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 4 0 R] >> >>";
+        let pdf = build(
+            &[
+                catalog,
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Annots [5 0 R] >>",
+                "<< /FT /Tx /T (addr) /Kids [5 0 R] >>",
+                "<< /Parent 4 0 R /Subtype /Widget /Rect [0 0 90 20] >>",
+            ],
+            &[],
+        );
+        let fields = form_fields(&files(pdf)).unwrap();
+        assert_eq!(fields.len(), 1);
+        assert_eq!(fields[0].name, "addr");
+        assert_eq!(fields[0].widgets.len(), 1);
+    }
+
+    #[test]
+    fn marks_signed_fields() {
+        let pdf = custom(
+            "",
+            &[
+                "<< /FT /Sig /T (s) /V << /Type /Sig >> /Subtype /Widget /Rect [0 0 90 20] >>",
+                "<< /FT /Sig /T (t) /Subtype /Widget /Rect [0 30 90 50] >>",
+            ],
+        );
+        let fields = form_fields(&files(pdf)).unwrap();
+        assert_eq!(fields[0].value, "signed");
+        assert_eq!(fields[1].value, "");
+    }
+
+    #[test]
+    fn drops_needs_rendering_with_xfa() {
+        let catalog = "<< /Type /Catalog /Pages 2 0 R /NeedsRendering true /AcroForm << /Fields [4 0 R] /XFA [(x) 5 0 R] >> >>";
+        let pdf = build(
+            &[
+                catalog,
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Annots [4 0 R] >>",
+                "<< /FT /Tx /T (a) /Subtype /Widget /Rect [0 0 90 20] >>",
+                "<< /Length 0 >>\nstream\n\nendstream",
+            ],
+            &[],
+        );
+        for lock in [false, true] {
+            let out = fill_form(&files(pdf.clone()), &[("a", "x")], lock, None).unwrap();
+            qpdf_check(&out);
+            assert!(
+                !String::from_utf8_lossy(&out).contains("NeedsRendering"),
+                "lock {lock}"
+            );
+        }
     }
 
     #[test]
