@@ -12,7 +12,7 @@ Text stamps in scripts that need shaping use Noto Sans (SCRIPTS): one file per
 script and weight, <script>-<style>.woff, with that script's blocks and the
 digits and punctuation the font draws in its own style. Their layout tables
 (GSUB, GPOS, GDEF) are kept for the shape engine; hinting is dropped. The
-blocks must match `pdf_ops::stamp::SCRIPTS`; a Rust test checks each file.
+blocks must match `pdf_font::scripts::SCRIPTS`; a Rust test checks each file.
 
 Carlito and Liberation reserve their names under the OFL, so their cut
 files, being Modified Versions, are renamed (RENAMED). The engine names the

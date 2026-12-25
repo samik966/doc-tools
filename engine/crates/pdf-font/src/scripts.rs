@@ -6,7 +6,7 @@
 const DANDA: (u32, u32) = (0x0964, 0x0965);
 
 /// Script → its Unicode blocks. A character belongs to the first script
-/// whose blocks hold it; the Indic dandas to the script beside them.
+/// whose blocks hold it.
 pub const SCRIPTS: &[(&str, &[(u32, u32)])] = &[
     (
         "devanagari",
@@ -41,9 +41,14 @@ pub const SCRIPTS: &[(&str, &[(u32, u32)])] = &[
     ),
 ];
 
-/// The script a character needs a script font for, if any.
+/// The script a character needs a script font for, if any. The dandas,
+/// shared by the Indic scripts, have none: they take the font of the text
+/// beside them.
 pub fn script(c: char) -> Option<&'static str> {
     let c = u32::from(c);
+    if (DANDA.0..=DANDA.1).contains(&c) {
+        return None;
+    }
     SCRIPTS
         .iter()
         .find(|(_, blocks)| {
@@ -111,6 +116,7 @@ mod tests {
             ]
         );
         assert!(needs_shaping("ร่าง"));
+        assert_eq!(fonts_for("গোপনীয়।", true), ["bengali-bold"]);
         assert!(!needs_shaping("Страница 3"));
     }
 

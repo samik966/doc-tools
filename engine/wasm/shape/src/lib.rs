@@ -23,11 +23,19 @@ pub fn fonts_for(text: &str, bold: bool) -> Vec<String> {
     pdf_font::scripts::fonts_for(text, bold)
 }
 
+/// Shaped lines, in the format of `pdf_font::lines`, and the indices (in
+/// the fonts given) of the fonts their glyphs come from, which their font
+/// numbers index.
+#[wasm_bindgen(getter_with_clone)]
+pub struct Shaped {
+    pub lines: Vec<u8>,
+    pub fonts: Vec<u32>,
+}
+
 /// Shape each line of `text` (split at `\n`) with the fonts, given as one
-/// concatenated buffer plus each file's byte length. Returns the lines in
-/// the format of `pdf_font::lines`.
+/// concatenated buffer plus each file's byte length.
 #[wasm_bindgen]
-pub fn shape(fonts: Vec<u8>, lengths: Vec<u32>, text: &str) -> Result<Vec<u8>, JsError> {
+pub fn shape(fonts: Vec<u8>, lengths: Vec<u32>, text: &str) -> Result<Shaped, JsError> {
     let mut files = Vec::with_capacity(lengths.len());
     let mut rest = fonts.as_slice();
     for &len in &lengths {
@@ -38,7 +46,9 @@ pub fn shape(fonts: Vec<u8>, lengths: Vec<u32>, text: &str) -> Result<Vec<u8>, J
         rest = tail;
     }
     let lines: Vec<&str> = text.split('\n').collect();
-    text_shape::shape(&files, &lines)
-        .map(|l| l.encode())
-        .map_err(to_js)
+    let (lines, used) = text_shape::shape(&files, &lines).map_err(to_js)?;
+    Ok(Shaped {
+        lines: lines.encode(),
+        fonts: used.iter().map(|&i| i as u32).collect(), // usize is 32 bits on wasm32
+    })
 }

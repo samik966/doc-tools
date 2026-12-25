@@ -48,10 +48,12 @@ impl Lines {
         }
         out.extend_from_slice(&(self.text.len() as u32).to_le_bytes());
         for (font, glyph, text) in &self.text {
-            let bytes = text.as_bytes();
-            let bytes = bytes
-                .get(..bytes.len().min(usize::from(u16::MAX)))
-                .unwrap_or_default();
+            // Cut at a character boundary: a cluster this long is no real text.
+            let mut end = text.len().min(usize::from(u16::MAX));
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            let bytes = text.as_bytes().get(..end).unwrap_or_default();
             out.push(*font);
             out.extend_from_slice(&glyph.to_le_bytes());
             out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());

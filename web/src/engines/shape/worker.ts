@@ -23,9 +23,16 @@ const api = {
   async shape(lines: string[], bold: boolean): Promise<ShapedText> {
     await load();
     const text = lines.join('\n');
-    const fonts = wasm.fonts_for(text, bold);
-    const { data, lengths } = concat(await Promise.all(fonts.map(fetchFont)));
-    return { fonts, lines: wasm.shape(data, lengths, text) };
+    const candidates = wasm.fonts_for(text, bold);
+    const { data, lengths } = concat(await Promise.all(candidates.map(fetchFont)));
+    const shaped = wasm.shape(data, lengths, text);
+    try {
+      // Only the fonts drawn from: the PDF engine downloads and embeds these.
+      const fonts = Array.from(shaped.fonts, (i) => candidates[i] ?? '');
+      return { fonts, lines: shaped.lines };
+    } finally {
+      shaped.free();
+    }
   },
 };
 

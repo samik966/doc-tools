@@ -960,8 +960,9 @@ mod tests {
         let files: Vec<Vec<u8>> = names.iter().map(|n| bundled_font(n)).collect();
         let refs: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
         let lines: Vec<&str> = texts.iter().map(String::as_str).collect();
-        let lines = text_shape::shape(&refs, &lines).unwrap().encode();
-        (files, lines)
+        let (lines, used) = text_shape::shape(&refs, &lines).unwrap();
+        let files = used.iter().map(|&i| files[i].clone()).collect();
+        (files, lines.encode())
     }
 
     #[test]

@@ -12,7 +12,7 @@ fn font(name: &str) -> Vec<u8> {
 fn run(names: &[&str], texts: &[&str]) -> Result<Lines, Error> {
     let files: Vec<Vec<u8>> = names.iter().map(|n| font(n)).collect();
     let refs: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
-    shape(&refs, texts)
+    shape(&refs, texts).map(|(lines, _)| lines)
 }
 
 /// The text each glyph of `line` stands for, left to right.
@@ -43,6 +43,16 @@ fn forms_conjuncts_and_keeps_digits_in_the_script_font() {
         line.glyphs.iter().all(|g| g.font == 0),
         "the digit stays in the Devanagari font"
     );
+    // Liberation Sans, listed but not drawn from, isn't reported as used.
+    let files = [
+        font("devanagari-regular"),
+        font("liberation-sans-regular-ext"),
+    ];
+    let (_, used) = shape(&[&files[0], &files[1]], &["पृष्ठ 3"]).unwrap();
+    assert_eq!(used, [0]);
+    let (mixed, used) = shape(&[&files[0], &files[1]], &["Page पृष्ठ"]).unwrap();
+    assert_eq!(used, [0, 1]);
+    assert_eq!(mixed.lines[0].glyphs[0].font, 1);
     assert!(line.width > 1.0);
     assert!(line.glyphs.windows(2).all(|w| w[0].x <= w[1].x + 0.5));
     assert_eq!(texts(&lines, line).concat(), "पृष्ठ 3");
@@ -81,6 +91,8 @@ fn shapes_thai_marks_and_bengali_and_tamil() {
     for (name, text) in [
         ("thai-regular", "น้ำ"),
         ("thai-bold", "ฉบับร่าง"),
+        ("thai-bold", "สำเนา"),
+        ("bengali-regular", "গোপনীয়।"),
         ("bengali-bold", "পৃষ্ঠা"),
         ("tamil-regular", "பக்கம்"),
     ] {
@@ -91,11 +103,14 @@ fn shapes_thai_marks_and_bengali_and_tamil() {
             line.glyphs.iter().all(|g| g.id != 0),
             "{name}: no missing glyphs"
         );
-        assert_eq!(
-            texts(&lines, line).concat().chars().count(),
-            text.chars().count(),
-            "{name}"
-        );
+        // No character is lost from the per-glyph text. (A glyph shared by
+        // two clusters, as า in the decomposed ำ of สำเนา, can stand for a
+        // character in both: the line's ActualText is exact.)
+        let got = texts(&lines, line).concat();
+        assert!(text.chars().all(|c| got.contains(c)), "{name}: {got}");
+        if text == "ฉบับร่าง" {
+            assert_eq!(got, text);
+        }
     }
 }
 
@@ -109,7 +124,10 @@ fn reports_a_character_no_font_has() {
         .unwrap_err(),
         Error::MissingGlyph('中')
     );
-    assert_eq!(shape(&[b"not a font"], &["a"]).unwrap_err(), Error::BadFont);
+    assert_eq!(
+        shape(&[b"not a font"], &["a"]).map(|_| ()),
+        Err(Error::BadFont)
+    );
 }
 
 #[test]

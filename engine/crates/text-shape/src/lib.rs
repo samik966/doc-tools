@@ -30,8 +30,9 @@ struct Face {
 }
 
 /// Shape each of `texts` as one line with `fonts` (WOFF 1.0 or TrueType
-/// files), tried in order for each character.
-pub fn shape(fonts: &[&[u8]], texts: &[&str]) -> Result<Lines, Error> {
+/// files), tried in order for each character. Returns the lines, their
+/// glyphs indexing only the fonts used, and those fonts' indices in `fonts`.
+pub fn shape(fonts: &[&[u8]], texts: &[&str]) -> Result<(Lines, Vec<usize>), Error> {
     if fonts.len() > usize::from(u8::MAX) {
         return Err(Error::BadFont);
     }
@@ -51,7 +52,26 @@ pub fn shape(fonts: &[&[u8]], texts: &[&str]) -> Result<Lines, Error> {
         let line = shape_line(&faces, &shapers, text, &mut out.text, &mut seen)?;
         out.lines.push(line);
     }
-    Ok(out)
+    // Only the fonts drawn from: the others needn't be downloaded or embedded.
+    let mut used: Vec<usize> = out
+        .lines
+        .iter()
+        .flat_map(|l| &l.glyphs)
+        .map(|g| usize::from(g.font))
+        .collect();
+    used.sort_unstable();
+    used.dedup();
+    let index = |font: u8| {
+        used.binary_search(&usize::from(font))
+            .map_or(0, |i| i as u8)
+    };
+    for g in out.lines.iter_mut().flat_map(|l| &mut l.glyphs) {
+        g.font = index(g.font);
+    }
+    for entry in &mut out.text {
+        entry.0 = index(entry.0);
+    }
+    Ok((out, used))
 }
 
 fn shape_line(
@@ -80,7 +100,7 @@ fn shape_line(
                 };
                 place(
                     face, shaper, font as u8, piece, rtl, &mut line, entries, seen,
-                );
+                )?;
             }
         }
     }
@@ -88,6 +108,7 @@ fn shape_line(
 }
 
 /// Shape `piece` in one font and append its glyphs to `line`.
+/// [`Error::BadFont`] when the font can't shape it.
 #[allow(clippy::too_many_arguments)]
 fn place(
     face: &Face,
@@ -98,7 +119,7 @@ fn place(
     line: &mut Line,
     entries: &mut Vec<(u8, u16, String)>,
     seen: &mut BTreeSet<(u8, u16)>,
-) {
+) -> Result<(), Error> {
     let mut buffer = Buffer::new();
     buffer.push_str(piece);
     buffer.set_direction(if rtl {
@@ -107,9 +128,7 @@ fn place(
         Direction::LeftToRight
     });
     buffer.guess_segment_properties();
-    if harfrust::shape(shaper, &mut buffer, ShapeOptions::new()).is_err() {
-        return;
-    }
+    harfrust::shape(shaper, &mut buffer, ShapeOptions::new()).map_err(|_| Error::BadFont)?;
     let em = f32::from(face.outline.units_per_em.max(1));
     let infos = buffer.glyph_infos();
     let positions = buffer.glyph_positions();
@@ -143,7 +162,9 @@ fn place(
             .iter()
             .zip(cluster_text(&face.outline, &glyphs, text))
         {
-            if seen.insert((font, *id)) {
+            // The first text a glyph stands for is kept; a glyph standing
+            // for none here may stand for its character elsewhere.
+            if !text.is_empty() && seen.insert((font, *id)) {
                 entries.push((font, *id, text));
             }
         }
@@ -161,6 +182,7 @@ fn place(
         }
         i += n.max(1);
     }
+    Ok(())
 }
 
 /// The text each of a cluster's glyphs stands for: a glyph that is a
@@ -260,10 +282,10 @@ fn pieces(fonts: &[usize], text: &str, run: Range<usize>) -> Vec<(usize, Range<u
     out
 }
 
-/// Letters (and their scripts' marks) choose their font; everything else
-/// follows them. The dandas, shared by the Indic scripts, follow too.
+/// Letters (and their scripts' marks) choose their font; everything else,
+/// the Indic dandas included, follows them.
 fn is_letter(c: char) -> bool {
-    (script(c).is_some() && !matches!(c, '\u{964}' | '\u{965}')) || c.is_alphabetic()
+    script(c).is_some() || c.is_alphabetic()
 }
 
 /// Default-ignorable format characters a font needn't have.

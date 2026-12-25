@@ -57,6 +57,8 @@ test('numbers pages in Arabic, shaped right to left', async ({ page }) => {
   await result.getByRole('button', { name: 'Download' }).click();
   const text = (await readFile(await (await download).path())).toString('latin1');
   expect(text).toMatch(/\/BaseFont ?\/[A-Z]{6}\+NotoSansArabic-Regular/);
+  // Liberation Sans was a candidate for the digits, but the Arabic font has them.
+  expect(text).not.toContain('DTGrotesk');
   // Each page's line, in reading order, for copying.
   expect(text.match(/\/ActualText/g)).toHaveLength(2);
 });
