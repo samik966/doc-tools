@@ -208,13 +208,21 @@ fn draws_digits_in_the_font_of_the_letter_before_them() {
 
 #[test]
 fn keeps_shared_indic_marks_with_their_letter() {
-    // U+0951 is in Devanagari's block: after ক it isn't drawn on its own
-    // from the Devanagari font.
-    let names = ["bengali-regular", "devanagari-regular"];
-    let error = run(&names, &["ক\u{951}"]);
+    // U+0951 is in Devanagari's block, and the Bengali and Tamil fonts have
+    // it too: it's drawn on its letter, from that letter's font.
+    for (names, text) in [
+        (["bengali-regular", "devanagari-regular"], "ক\u{951}"),
+        (["tamil-regular", "devanagari-regular"], "க\u{951}"),
+    ] {
+        let files: Vec<Vec<u8>> = names.iter().map(|n| font(n)).collect();
+        let refs: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+        let (lines, used) = shape(&refs, &[text]).unwrap();
+        assert_eq!(used, [0], "{text}: only the script font");
+        assert!(lines.lines[0].glyphs.iter().all(|g| g.id != 0), "{text}");
+    }
+    // Oriya's font hasn't it: refused, not drawn on its own.
+    let error = run(&["oriya-regular", "devanagari-regular"], &["କ\u{951}"]);
     assert_eq!(error.unwrap_err(), Error::MissingGlyph('\u{951}'));
-    let lines = run(&["devanagari-regular"], &["क\u{951}"]).unwrap();
-    assert!(lines.lines[0].glyphs.iter().all(|g| g.font == 0));
 }
 
 #[test]

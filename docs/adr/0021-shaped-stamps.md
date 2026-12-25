@@ -26,7 +26,7 @@ The shapers measured (in `docs/DEPENDENCIES.md`):
 ## Decision
 Option 2, with `harfrust` (the HarfBuzz project's Rust port) for shaping and `unicode-bidi` for the Unicode Bidirectional Algorithm.
 
-**Fonts.** `scripts/cut-fonts.py` cuts Noto Sans, regular and bold, for 16 scripts into `web/src/platform/fonts/<script>-<style>.woff`. Each file keeps the script's blocks, the digits and punctuation the font draws, and the GSUB, GPOS and GDEF tables; hinting is dropped. Files are 8–69 KB. Noto reserves no font name under the OFL, so the cut files keep their names. Urdu uses Noto Sans Arabic (Naskh): a Nastaliq font is several times larger.
+**Fonts.** `scripts/cut-fonts.py` cuts Noto Sans, regular and bold, for 16 scripts into `web/src/platform/fonts/<script>-<style>.woff`. Each file keeps the script's blocks (for the Indic scripts, also the dandas and the stress and Vedic marks they share), the digits and punctuation the font draws, and the GSUB, GPOS and GDEF tables; hinting is dropped. Files are 8–69 KB. Noto reserves no font name under the OFL, so the cut files keep their names. Urdu uses Noto Sans Arabic (Naskh): a Nastaliq font is several times larger.
 
 **Font choice** (`pdf_font::scripts`):
 - `fonts_for(text, bold)` lists the script fonts the text needs, in order of first use, then Liberation Sans for any other letters.
