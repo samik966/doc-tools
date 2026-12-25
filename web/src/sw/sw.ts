@@ -165,6 +165,9 @@ async function cached(event: FetchEvent, path: string): Promise<Response> {
   const hit = await cache.match(scope + path);
   if (hit) return hit;
   const response = await fetch(event.request);
-  if (response.ok && isHashed(path)) event.waitUntil(cache.put(scope + path, response.clone()));
+  // Not a host's page served for a missing file.
+  const page = response.headers.get('Content-Type')?.startsWith('text/html');
+  if (response.ok && !page && isHashed(path))
+    event.waitUntil(cache.put(scope + path, response.clone()));
   return response;
 }

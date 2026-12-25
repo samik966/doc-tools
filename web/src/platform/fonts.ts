@@ -27,6 +27,10 @@ function fontUrl(name: string): string | undefined {
   return undefined;
 }
 
+/** WOFF 1.0's signature, `wOFF`: every bundled font is one. */
+const isWoff = (data: Uint8Array) =>
+  data[0] === 0x77 && data[1] === 0x4f && data[2] === 0x46 && data[3] === 0x46;
+
 /** A stalled download fails instead of holding the job (and the worker) open. */
 const FONT_TIMEOUT_MS = 30_000;
 
@@ -56,7 +60,9 @@ export function fetchOptionalFont(name: string): Promise<Uint8Array | undefined>
       .then(async (response) => {
         if (response.status === 404 && !Object.hasOwn(FONT_URLS, name)) return undefined;
         if (!response.ok) throw new Error(String(response.status));
-        return new Uint8Array(await response.arrayBuffer());
+        const data = new Uint8Array(await response.arrayBuffer());
+        // A host that answers a missing file with the page: no such font.
+        return isWoff(data) ? data : undefined;
       })
       .catch(() => {
         fonts.delete(name);

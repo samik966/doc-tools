@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import type { ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import type { Plugin } from 'vite';
 
@@ -16,6 +17,11 @@ const SOURCE = 'fonts-cjk';
  * The folder's files stay out of the service worker's file list
  * (`vite/offline.ts`): it stores those fetched, by the folder.
  */
+function notFound(res: ServerResponse): void {
+  res.statusCode = 404;
+  res.end();
+}
+
 export function cjkFonts(): Plugin {
   let files: string[] = [];
   let dir = '';
@@ -42,13 +48,18 @@ export function cjkFonts(): Plugin {
         if (!folder || !req.url?.startsWith(prefix)) return next();
         const name = req.url.slice(prefix.length);
         // A slice that wasn't built is a 404, as on the site: not the page.
-        if (!files.includes(name)) {
-          res.statusCode = 404;
-          res.end();
-          return;
-        }
+        if (!files.includes(name)) return notFound(res);
         res.setHeader('Content-Type', 'font/woff');
         res.end(readFileSync(join(dir, name)));
+      });
+    },
+    configurePreviewServer(server) {
+      const prefix = `${server.config.base}${folder}`;
+      server.middlewares.use((req, res, next) => {
+        const name = folder && req.url?.startsWith(prefix) ? req.url.slice(prefix.length) : '';
+        // Built slices are served from dist; others aren't the page either.
+        if (name && !files.includes(name)) return notFound(res);
+        next();
       });
     },
     buildStart() {

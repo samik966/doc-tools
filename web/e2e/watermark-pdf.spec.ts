@@ -85,3 +85,13 @@ test('explains scripts the bundled fonts cannot show', async ({ page }) => {
   await page.getByRole('button', { name: 'Add watermark' }).click();
   await expect(page.getByRole('alert')).toContainText("can't show");
 });
+
+test('explains a Chinese character with no slice built', async ({ page }) => {
+  await page.goto('./#/watermark-pdf');
+  await opened(page, 'Watermark PDF');
+  await page.locator('input[type=file]').setInputFiles(fixture('text-2p.pdf'));
+  // U+30000, in Extension G: Noto Sans CJK has nothing in its slice.
+  await page.getByLabel('Watermark text').fill('\u{30000}');
+  await page.getByRole('button', { name: 'Add watermark' }).click();
+  await expect(page.getByRole('alert')).toContainText("can't show");
+});
