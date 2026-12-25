@@ -674,6 +674,49 @@ fn screen_only_button(src: &Source, widget: &Dict<'_>) -> bool {
         && flags(src, widget) & PUSH_BUTTON != 0
 }
 
+/// Give `node`'s radio buttons without a named state numbers that `into`
+/// doesn't use, as each was numbered from 0 for its part of the group.
+fn renumber(into: &Node<'_>, node: &mut Node<'_>) {
+    let mut next = 0usize;
+    for (i, (_, widget)) in node.widgets.iter().enumerate() {
+        if named_state(widget).is_some() {
+            continue;
+        }
+        let used = |name: &Vec<u8>| {
+            into.on.iter().flatten().any(|o| o == name)
+                || node
+                    .on
+                    .iter()
+                    .enumerate()
+                    .any(|(j, o)| j != i && o.as_ref() == Some(name))
+        };
+        let Some(Some(state)) = node.on.get(i) else {
+            continue;
+        };
+        if !used(state) {
+            continue;
+        }
+        let fresh = loop {
+            let name = next.to_string().into_bytes();
+            next += 1;
+            if !used(&name) {
+                break name;
+            }
+        };
+        let text = name_text(&fresh);
+        if let Some(w) = node.field.widgets.get_mut(i) {
+            w.on = Some(text.clone());
+        }
+        node.field
+            .options
+            .retain(|o| node.field.widgets.iter().any(|w| w.on.as_ref() == Some(o)));
+        node.field.options.push(text);
+        if let Some(slot) = node.on.get_mut(i) {
+            *slot = Some(fresh);
+        }
+    }
+}
+
 /// Dictionaries from `id` up to (not including) `field` that hold a `/V`.
 fn below(src: &Source, id: ObjectIdentifier, field: ObjectIdentifier) -> Vec<ObjectIdentifier> {
     let mut found = Vec::new();
@@ -758,6 +801,10 @@ fn read(src: &Source) -> Vec<Node<'_>> {
     for node in nodes {
         match merged.iter_mut().find(|m| m.value_id == node.value_id) {
             Some(m) => {
+                let mut node = node;
+                if m.field.kind == FieldKind::Radio {
+                    renumber(m, &mut node);
+                }
                 for option in node.field.options {
                     if !m.field.options.contains(&option) {
                         m.field.options.push(option);
@@ -1117,7 +1164,12 @@ fn missing_resource_in(content: &[u8], resources: Option<&Dict<'_>>, depth: usiz
                 let inner = resources
                     .and_then(|r| r.get::<Dict<'_>>(b"XObject"))
                     .and_then(|d| d.get::<Stream<'_>>(name.get(1..).unwrap_or_default()));
-                if let Some(form) = inner.filter(|f| !f.dict().contains_key(b"Resources")) {
+                // A form, not an image, drawn with the resources it's in.
+                let inherits = |f: &Stream<'_>| {
+                    f.dict().get::<SrcName<'_>>(b"Subtype").as_deref() == Some(b"Form")
+                        && !f.dict().contains_key(b"Resources")
+                };
+                if let Some(form) = inner.filter(inherits) {
                     let nested = form.decoded().ok();
                     if depth >= 8
                         || nested
@@ -2396,6 +2448,48 @@ mod tests {
         };
         assert!(missing_resource(b"/FRM Do", Some(&held(4))));
         assert!(!missing_resource(b"/FRM Do", Some(&held(6))));
+    }
+
+    #[test]
+    fn numbers_split_radio_buttons_apart() {
+        let pdf = page_with(
+            &[
+                "<< /FT /Btn /Ff 49152 /T (g) /Kids [5 0 R 6 0 R] >>",
+                "<< /Parent 4 0 R /Subtype /Widget /Rect [0 0 12 12] >>",
+                "<< /Parent 4 0 R /Kids [7 0 R] >>",
+                "<< /Parent 6 0 R /Subtype /Widget /Rect [20 0 32 12] >>",
+            ],
+            "5 0 R 7 0 R",
+            "4 0 R",
+        );
+        let fields = form_fields(&files(pdf.clone())).unwrap();
+        assert_eq!(fields[0].options.len(), 2);
+        let first = fields[0].options[0].clone();
+        let out = fill_form(&files(pdf), &[("g", &first)], true, None).unwrap();
+        qpdf_check(&out);
+        assert_eq!(
+            String::from_utf8_lossy(&out).matches(" c\n").count(),
+            4,
+            "one dot"
+        );
+    }
+
+    #[test]
+    fn images_need_no_resources_of_their_own() {
+        let pdf = files(page_with(
+            &[
+                "<< /XObject << /Im0 5 0 R >> >>",
+                "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 9 >>\nstream\n/F1 9 Tf\nendstream",
+            ],
+            "",
+            "",
+        ));
+        let src = pdf.open(0).unwrap();
+        let held = src
+            .xref()
+            .get::<Dict<'_>>(ObjectIdentifier::new(4, 0))
+            .unwrap();
+        assert!(!missing_resource(b"/Im0 Do", Some(&held)));
     }
 
     #[test]
