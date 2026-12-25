@@ -1,0 +1,1136 @@
+//! Filling interactive forms (ISO 32000-1 §12.7): list a document's
+//! fields, set their values with new appearances, and optionally lock them
+//! by drawing each widget's appearance into its page and removing the form.
+
+use crate::content::{number, Tokens};
+use crate::import::{text_string, Entry, Value};
+use crate::stamp::{draw_text, Face, Fonts, Show, Text};
+use crate::{Error, Files, Geometry, Output, PageSpec};
+use hayro_syntax::object::{
+    Array, Dict, MaybeRef, Name as SrcName, Number, Object, ObjectIdentifier, Stream,
+    String as SrcString,
+};
+use hayro_syntax::Pdf as Source;
+use pdf_writer::{Content, Name, Rect, Ref};
+use std::collections::HashSet;
+
+/// Deepest field nesting read.
+const MAX_DEPTH: usize = 32;
+/// Space between a field's border and its text, in form units.
+const PADDING: f32 = 2.0;
+/// Size of text in fields whose `/DA` asks for automatic size, at most.
+const AUTO_SIZE: f32 = 12.0;
+/// Line height of multiline text, per unit of font size.
+const LEADING: f32 = 1.15;
+
+/// What a field holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldKind {
+    Text,
+    CheckBox,
+    Radio,
+    /// A list box or, with [`Field::combo`], a drop-down.
+    Choice,
+    /// A push button: no value.
+    Button,
+    /// A digital signature field: filled by signing, not here.
+    Signature,
+}
+
+impl FieldKind {
+    /// Name used across the wasm boundary.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::CheckBox => "checkbox",
+            Self::Radio => "radio",
+            Self::Choice => "choice",
+            Self::Button => "button",
+            Self::Signature => "signature",
+        }
+    }
+}
+
+/// A widget: where a field shows on a page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Widget {
+    pub page: usize,
+    /// `/Rect` in the page's default user space: x0, y0, x1, y1.
+    pub rect: [f32; 4],
+    /// For a check box or radio button, the state it shows when on.
+    pub on: Option<String>,
+}
+
+/// A form field with a value of its own (a terminal field, §12.7.3.1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Field {
+    /// Fully qualified name: the names from the top field down, joined by `.`.
+    pub name: String,
+    pub kind: FieldKind,
+    /// Current value: text, the chosen option, or the on state ("" when off).
+    pub value: String,
+    /// Options of a choice field, as shown; on states of a button.
+    pub options: Vec<String>,
+    pub read_only: bool,
+    pub multiline: bool,
+    pub combo: bool,
+    /// Most characters a text field takes; 0 for no limit.
+    pub max_len: u32,
+    pub widgets: Vec<Widget>,
+}
+
+/// A field as read, with the objects filling it changes.
+struct Node<'a> {
+    field: Field,
+    id: ObjectIdentifier,
+    dict: Dict<'a>,
+    /// Export values of a choice field's options, by option.
+    exports: Vec<String>,
+    widgets: Vec<(ObjectIdentifier, Dict<'a>)>,
+}
+
+/// The form fields of a document, in the order of the form's field tree.
+/// Empty for a document without a form.
+///
+/// Errors: [`Error::NoInput`] and the file's open error.
+pub fn form_fields(file: &Files) -> Result<Vec<Field>, Error> {
+    if file.is_empty() {
+        return Err(Error::NoInput);
+    }
+    let src = file.open(0)?;
+    Ok(read(&src).into_iter().map(|n| n.field).collect())
+}
+
+/// The bundled font file the values need (see [`crate::stamp_font`]), or
+/// `None` when Helvetica can show them.
+pub fn fill_font(values: &[(&str, &str)]) -> Option<&'static str> {
+    let text: String = values
+        .iter()
+        .flat_map(|(_, v)| v.chars())
+        .filter(|c| !c.is_control())
+        .collect();
+    crate::stamp_font(&text, false)
+}
+
+/// Set form field values, given as fully qualified names with their new
+/// values: text, the option as shown, or a button's on state (empty for
+/// off). Text and choice fields get new appearances. With `lock`, every
+/// widget's appearance is drawn into its page and the form is removed, so
+/// the answers can't be changed and look the same in every viewer.
+///
+/// Errors: [`Error::NoInput`], the file's open error, [`Error::NoForm`]
+/// for a document without fields, [`Error::BadRequest`] for a name no field
+/// has, a value a field can't take, or the font [`fill_font`] names
+/// missing, and [`Error::UnsupportedText`] for text the fonts can't show.
+pub fn fill_form(
+    file: &Files,
+    values: &[(&str, &str)],
+    lock: bool,
+    font: Option<&[u8]>,
+) -> Result<Vec<u8>, Error> {
+    if file.is_empty() {
+        return Err(Error::NoInput);
+    }
+    let src = file.open(0)?;
+    let nodes = read(&src);
+    if nodes.is_empty() {
+        return Err(Error::NoForm);
+    }
+    let mut changes = Vec::with_capacity(values.len());
+    for &(name, value) in values {
+        let node = nodes
+            .iter()
+            .find(|n| n.field.name == name)
+            .ok_or(Error::BadRequest)?;
+        changes.push((node, value));
+    }
+    let drawn: String = changes
+        .iter()
+        .filter(|(n, _)| matches!(n.field.kind, FieldKind::Text | FieldKind::Choice))
+        .flat_map(|(_, v)| v.chars())
+        .filter(|c| !c.is_control())
+        .collect();
+    if pdf_font::scripts::needs_shaping(&drawn) {
+        return Err(Error::UnsupportedText);
+    }
+    let face = Face::for_text(&drawn, false, font)?;
+
+    let mut out = Output::sized_for(file.size(0));
+    let fonts = Fonts::new(&mut out, &face);
+    let defaults = Defaults::of(&src);
+    // Widget → its new normal appearance and box, for locking.
+    let mut appearances: Vec<(ObjectIdentifier, Ref, [f32; 6], [f32; 4])> = Vec::new();
+    // Object → entries it's written with.
+    let mut entries: Vec<(ObjectIdentifier, Vec<Entry>)> = Vec::new();
+    // Widget → the state it shows, for buttons.
+    let mut states: Vec<(ObjectIdentifier, Vec<u8>)> = Vec::new();
+    let mut importer = out.importer(&src);
+
+    for &(node, value) in &changes {
+        let f = &node.field;
+        if f.read_only {
+            return Err(Error::BadRequest);
+        }
+        match f.kind {
+            FieldKind::Text | FieldKind::Choice => {
+                let (stored, shown) = if f.kind == FieldKind::Choice {
+                    let at = f
+                        .options
+                        .iter()
+                        .position(|o| o == value)
+                        .filter(|_| !value.is_empty());
+                    match at {
+                        Some(i) => (node.exports.get(i).map_or(value, String::as_str), value),
+                        // A drop-down that takes typed text (`Edit`) keeps it.
+                        None if f.combo && flags(&src, &node.dict) & EDIT != 0 => (value, value),
+                        None if value.is_empty() => ("", ""),
+                        None => return Err(Error::BadRequest),
+                    }
+                } else {
+                    (value, value)
+                };
+                if f.max_len > 0 && value.chars().count() > f.max_len as usize {
+                    return Err(Error::BadRequest);
+                }
+                let mut set: Vec<Entry> = vec![(b"V", Some(Value::Str(encode_text(stored))))];
+                if f.kind == FieldKind::Choice {
+                    set.push((b"I", None));
+                }
+                push(&mut entries, node.id, set);
+                for (id, widget) in &node.widgets {
+                    let look = Look::of(&src, &node.dict, widget, &defaults);
+                    let xobject = importer.output().alloc();
+                    let bbox = look.write(importer.output(), xobject, &face, &fonts, f, shown);
+                    push(
+                        &mut entries,
+                        *id,
+                        vec![(b"AP", Some(Value::Appearance(xobject)))],
+                    );
+                    appearances.push((*id, xobject, look.matrix, bbox));
+                }
+            }
+            FieldKind::CheckBox | FieldKind::Radio => {
+                let on = !value.is_empty() && value != "Off";
+                if on && !f.options.iter().any(|o| o == value) {
+                    return Err(Error::BadRequest);
+                }
+                let v = if on { value } else { "Off" };
+                push(
+                    &mut entries,
+                    node.id,
+                    vec![(b"V", Some(Value::Name(v.as_bytes().to_vec())))],
+                );
+                for ((id, _), w) in node.widgets.iter().zip(&node.field.widgets) {
+                    let state = if on && w.on.as_deref() == Some(value) {
+                        value
+                    } else {
+                        "Off"
+                    };
+                    let state = state.as_bytes().to_vec();
+                    push(
+                        &mut entries,
+                        *id,
+                        vec![(b"AS", Some(Value::Name(state.clone())))],
+                    );
+                    states.push((*id, state));
+                }
+            }
+            FieldKind::Button | FieldKind::Signature => return Err(Error::BadRequest),
+        }
+    }
+
+    let count = src.pages().len();
+    let mut specs: Vec<PageSpec> = (0..count).map(PageSpec::from).collect();
+    if lock {
+        let mut placed: Vec<Vec<(Ref, [f32; 6])>> = vec![Vec::new(); count];
+        let mut widgets = Vec::new();
+        for node in &nodes {
+            for ((id, dict), w) in node.widgets.iter().zip(&node.field.widgets) {
+                widgets.push(*id);
+                if hidden(dict) {
+                    continue;
+                }
+                let drawn = match appearances.iter().find(|a| a.0 == *id) {
+                    Some(&(_, xobject, matrix, bbox)) => {
+                        Some((xobject, place(matrix, bbox, w.rect)))
+                    }
+                    None => {
+                        let state = states
+                            .iter()
+                            .find(|s| s.0 == *id)
+                            .map(|s| s.1.clone())
+                            .or_else(|| {
+                                dict.get::<SrcName<'_>>(b"AS").map(|s| s.as_ref().to_vec())
+                            });
+                        normal_appearance(dict, state.as_deref()).map(|stream| {
+                            let (matrix, bbox) = frame(stream.dict());
+                            let xobject = importer.target(stream.obj_id());
+                            (xobject, place(matrix, bbox, w.rect))
+                        })
+                    }
+                };
+                if let (Some(d), Some(page)) = (drawn, placed.get_mut(w.page)) {
+                    page.push(d);
+                }
+            }
+        }
+        for (spec, page) in specs.iter_mut().zip(&placed) {
+            if page.is_empty() {
+                continue;
+            }
+            let Some(g) = Geometry::of(&src, *spec) else {
+                continue;
+            };
+            let mut content = Content::new();
+            for (i, (_, m)) in page.iter().enumerate() {
+                content.save_state();
+                content.transform(*m);
+                content.x_object(Name(format!("W{i}").as_bytes()));
+                content.restore_state();
+            }
+            let content = content.finish();
+            let overlay = importer.output().alloc();
+            let mut form = importer.output().writer().form_xobject(overlay, &content);
+            form.bbox(Rect::new(g.x0, g.y0, g.x1, g.y1));
+            let mut resources = form.resources();
+            let mut x_objects = resources.x_objects();
+            for (i, (xobject, _)) in page.iter().enumerate() {
+                x_objects.pair(Name(format!("W{i}").as_bytes()), *xobject);
+            }
+            drop(x_objects);
+            drop(resources);
+            drop(form);
+            spec.overlay = Some(overlay);
+        }
+        importer.leave_out(widgets);
+        importer.skip_catalog_entries(&[b"AcroForm"]);
+    } else {
+        // An XFA form would show instead of the fields just filled.
+        if let Some(form) = acro_form(&src).filter(|f| f.contains_key(b"XFA")) {
+            match form.obj_id() {
+                Some(id) => push(&mut entries, id, vec![(b"XFA", None)]),
+                None => importer.set_form_entries(vec![(b"XFA", None)]),
+            }
+        }
+        for (id, set) in entries {
+            importer.set_entries(id, set);
+        }
+    }
+    fonts.write(importer.output(), &face)?;
+    importer.catalog();
+    importer.pages(&specs);
+    importer.finish();
+    Ok(out.finish())
+}
+
+/// Add `set` to the entries `id` is written with: a field and its only
+/// widget can be one object.
+fn push(entries: &mut Vec<(ObjectIdentifier, Vec<Entry>)>, id: ObjectIdentifier, set: Vec<Entry>) {
+    match entries.iter_mut().find(|(object, _)| *object == id) {
+        Some((_, existing)) => existing.extend(set),
+        None => entries.push((id, set)),
+    }
+}
+
+/// Field flags (§12.7.3.1, §12.7.4).
+const READ_ONLY: u32 = 1;
+const MULTILINE: u32 = 1 << 12;
+const PASSWORD: u32 = 1 << 13;
+const RADIO: u32 = 1 << 15;
+const PUSH_BUTTON: u32 = 1 << 16;
+const COMBO: u32 = 1 << 17;
+const EDIT: u32 = 1 << 18;
+const COMB: u32 = 1 << 24;
+
+/// The catalog's interactive form dictionary.
+fn acro_form<'a>(src: &'a Source) -> Option<Dict<'a>> {
+    src.xref()
+        .get::<Dict<'_>>(src.xref().root_id())?
+        .get::<Dict<'_>>(b"AcroForm")
+}
+
+/// The field or ancestor that holds `key` (inheritable entries, §12.7.3.1).
+fn owner<'a>(src: &'a Source, field: &Dict<'a>, key: &[u8]) -> Option<Dict<'a>> {
+    let mut field = field.clone();
+    for _ in 0..MAX_DEPTH {
+        if field.contains_key(key) {
+            return Some(field);
+        }
+        field = src
+            .xref()
+            .get::<Dict<'_>>(field.get_ref(b"Parent")?.into())?;
+    }
+    None
+}
+
+fn flags(src: &Source, field: &Dict<'_>) -> u32 {
+    owner(src, field, b"Ff")
+        .and_then(|d| d.get::<Number>(b"Ff"))
+        .map_or(0, |n| n.as_f64() as i64 as u32)
+}
+
+/// Whether a widget isn't shown (annotation flags Hidden or NoView).
+fn hidden(widget: &Dict<'_>) -> bool {
+    widget
+        .get::<Number>(b"F")
+        .is_some_and(|n| (n.as_f64() as i64) & (2 | 32) != 0)
+}
+
+/// Every terminal field of the form with its widgets.
+fn read(src: &Source) -> Vec<Node<'_>> {
+    let Some(form) = acro_form(src) else {
+        return Vec::new();
+    };
+    // Widget → page, from the pages' annotation lists.
+    let mut pages: Vec<(ObjectIdentifier, usize)> = Vec::new();
+    for (index, page) in src.pages().iter().enumerate() {
+        for annot in page
+            .raw()
+            .get::<Array<'_>>(b"Annots")
+            .iter()
+            .flat_map(Array::raw_iter)
+        {
+            if let MaybeRef::Ref(r) = annot {
+                pages.push((r.into(), index));
+            }
+        }
+    }
+    let mut nodes = Vec::new();
+    let mut seen = HashSet::new();
+    for field in form
+        .get::<Array<'_>>(b"Fields")
+        .iter()
+        .flat_map(Array::raw_iter)
+    {
+        if let MaybeRef::Ref(r) = field {
+            walk(src, r.into(), "", &pages, &mut seen, &mut nodes, 0);
+        }
+    }
+    nodes
+}
+
+fn walk<'a>(
+    src: &'a Source,
+    id: ObjectIdentifier,
+    parent: &str,
+    pages: &[(ObjectIdentifier, usize)],
+    seen: &mut HashSet<ObjectIdentifier>,
+    nodes: &mut Vec<Node<'a>>,
+    depth: usize,
+) {
+    if depth > MAX_DEPTH || !seen.insert(id) {
+        return;
+    }
+    let Some(dict) = src.xref().get::<Dict<'_>>(id) else {
+        return;
+    };
+    let name = match dict.get::<SrcString<'_>>(b"T") {
+        Some(t) if parent.is_empty() => text_string(t.as_bytes()),
+        Some(t) => format!("{parent}.{}", text_string(t.as_bytes())),
+        None => parent.to_owned(),
+    };
+    // Kids with a name are fields; kids without are this field's widgets.
+    let mut widgets = Vec::new();
+    let kids = dict.get::<Array<'_>>(b"Kids");
+    for kid in kids.iter().flat_map(Array::raw_iter) {
+        let MaybeRef::Ref(r) = kid else { continue };
+        let kid_id = ObjectIdentifier::from(r);
+        let Some(kid) = src.xref().get::<Dict<'_>>(kid_id) else {
+            continue;
+        };
+        if kid.contains_key(b"T") {
+            walk(src, kid_id, &name, pages, seen, nodes, depth + 1);
+        } else if seen.insert(kid_id) {
+            widgets.push((kid_id, kid));
+        }
+    }
+    if kids.is_none() {
+        widgets.push((id, dict.clone()));
+    } else if widgets.is_empty() {
+        return;
+    }
+    if let Some(node) = node(src, id, dict, name, widgets, pages) {
+        nodes.push(node);
+    }
+}
+
+fn node<'a>(
+    src: &'a Source,
+    id: ObjectIdentifier,
+    dict: Dict<'a>,
+    name: String,
+    widgets: Vec<(ObjectIdentifier, Dict<'a>)>,
+    pages: &[(ObjectIdentifier, usize)],
+) -> Option<Node<'a>> {
+    let ft = owner(src, &dict, b"FT")?.get::<SrcName<'_>>(b"FT")?;
+    let ff = flags(src, &dict);
+    let kind = match ft.as_ref() {
+        b"Tx" => FieldKind::Text,
+        b"Ch" => FieldKind::Choice,
+        b"Sig" => FieldKind::Signature,
+        b"Btn" if ff & PUSH_BUTTON != 0 => FieldKind::Button,
+        b"Btn" if ff & RADIO != 0 => FieldKind::Radio,
+        b"Btn" => FieldKind::CheckBox,
+        _ => return None,
+    };
+    let v = owner(src, &dict, b"V");
+    let mut options = Vec::new();
+    let mut exports = Vec::new();
+    let value = match kind {
+        FieldKind::Text => v
+            .and_then(|d| d.get::<SrcString<'_>>(b"V"))
+            .map(|s| text_string(s.as_bytes()))
+            .unwrap_or_default(),
+        FieldKind::Choice => {
+            let opt = owner(src, &dict, b"Opt").and_then(|d| d.get::<Array<'_>>(b"Opt"));
+            for item in opt.iter().flat_map(|a| a.iter::<Object<'_>>()) {
+                let (export, shown) = match item {
+                    Object::String(s) => (s.clone(), s),
+                    Object::Array(pair) => {
+                        let mut it = pair.iter::<SrcString<'_>>();
+                        let export = it.next()?;
+                        (export.clone(), it.next().unwrap_or(export))
+                    }
+                    _ => continue,
+                };
+                exports.push(text_string(export.as_bytes()));
+                options.push(text_string(shown.as_bytes()));
+            }
+            let current = v.and_then(|d| match d.get::<Object<'_>>(b"V")? {
+                Object::String(s) => Some(text_string(s.as_bytes())),
+                Object::Array(a) => a
+                    .iter::<SrcString<'_>>()
+                    .next()
+                    .map(|s| text_string(s.as_bytes())),
+                _ => None,
+            });
+            current
+                .map(|c| match exports.iter().position(|e| *e == c) {
+                    Some(i) => options.get(i).cloned().unwrap_or(c),
+                    None => c,
+                })
+                .unwrap_or_default()
+        }
+        FieldKind::CheckBox | FieldKind::Radio => v
+            .and_then(|d| d.get::<SrcName<'_>>(b"V"))
+            .map(|n| String::from_utf8_lossy(n.as_ref()).into_owned())
+            .filter(|n| n != "Off")
+            .unwrap_or_default(),
+        FieldKind::Button | FieldKind::Signature => String::new(),
+    };
+    let max_len = owner(src, &dict, b"MaxLen")
+        .and_then(|d| d.get::<Number>(b"MaxLen"))
+        .map_or(0, |n| n.as_f64().max(0.0) as u32);
+    let mut placed = Vec::with_capacity(widgets.len());
+    let mut kept = Vec::with_capacity(widgets.len());
+    for (wid, widget) in widgets {
+        let Some(&(_, page)) = pages.iter().find(|p| p.0 == wid) else {
+            continue;
+        };
+        let on = matches!(kind, FieldKind::CheckBox | FieldKind::Radio)
+            .then(|| on_state(&widget))
+            .flatten();
+        if let Some(on) = &on {
+            if !options.contains(on) {
+                options.push(on.clone());
+            }
+        }
+        placed.push(Widget {
+            page,
+            rect: rect(&widget),
+            on,
+        });
+        kept.push((wid, widget));
+    }
+    Some(Node {
+        field: Field {
+            name,
+            kind,
+            value,
+            options,
+            read_only: ff & READ_ONLY != 0,
+            multiline: kind == FieldKind::Text && ff & MULTILINE != 0,
+            combo: kind == FieldKind::Choice && ff & COMBO != 0,
+            max_len,
+            widgets: placed,
+        },
+        id,
+        dict,
+        exports,
+        widgets: kept,
+    })
+}
+
+/// A button widget's on state: its normal appearance's state other than `Off`.
+fn on_state(widget: &Dict<'_>) -> Option<String> {
+    let states = widget.get::<Dict<'_>>(b"AP")?.get::<Dict<'_>>(b"N")?;
+    let on = states
+        .keys()
+        .find(|k| k.as_ref() != b"Off")
+        .map(|k| String::from_utf8_lossy(k.as_ref()).into_owned());
+    on
+}
+
+/// Numbers of an array, normalised as a rectangle: x0, y0, x1, y1.
+fn rect_of(array: Option<Array<'_>>) -> Option<[f32; 4]> {
+    let n: Vec<f32> = array?.iter::<Number>().map(|n| n.as_f32()).collect();
+    match n.as_slice() {
+        &[a, b, c, d] if [a, b, c, d].iter().all(|v| v.is_finite()) => {
+            Some([a.min(c), b.min(d), a.max(c), b.max(d)])
+        }
+        _ => None,
+    }
+}
+
+fn rect(widget: &Dict<'_>) -> [f32; 4] {
+    rect_of(widget.get::<Array<'_>>(b"Rect")).unwrap_or_default()
+}
+
+/// A widget's normal appearance stream, for `state` when it has several.
+fn normal_appearance<'a>(widget: &Dict<'a>, state: Option<&[u8]>) -> Option<Stream<'a>> {
+    let ap = widget.get::<Dict<'_>>(b"AP")?;
+    if let Some(stream) = ap.get::<Stream<'_>>(b"N") {
+        return Some(stream);
+    }
+    ap.get::<Dict<'_>>(b"N")?.get::<Stream<'_>>(state?)
+}
+
+/// A form XObject's `/Matrix` and `/BBox`.
+fn frame(form: &Dict<'_>) -> ([f32; 6], [f32; 4]) {
+    let matrix: Vec<f32> = form
+        .get::<Array<'_>>(b"Matrix")
+        .iter()
+        .flat_map(|a| a.iter::<Number>())
+        .map(|n| n.as_f32())
+        .collect();
+    let matrix = match matrix.as_slice() {
+        &[a, b, c, d, e, f] => [a, b, c, d, e, f],
+        _ => IDENTITY,
+    };
+    (
+        matrix,
+        rect_of(form.get::<Array<'_>>(b"BBox")).unwrap_or_default(),
+    )
+}
+
+const IDENTITY: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+/// The matrix drawing an appearance of `matrix` and `bbox` into `rect`
+/// (§12.5.5, algorithm 8.1): the box, transformed, is scaled and moved onto
+/// the rectangle; the appearance's own matrix is applied by `Do`.
+fn place(matrix: [f32; 6], bbox: [f32; 4], rect: [f32; 4]) -> [f32; 6] {
+    let [a, b, c, d, e, f] = matrix;
+    let corners = [
+        (bbox[0], bbox[1]),
+        (bbox[2], bbox[1]),
+        (bbox[0], bbox[3]),
+        (bbox[2], bbox[3]),
+    ]
+    .map(|(x, y)| (a * x + c * y + e, b * x + d * y + f));
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for (x, y) in corners {
+        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+    }
+    let scale = |to: f32, from: f32| if from > 0.0 { to / from } else { 1.0 };
+    let sx = scale(rect[2] - rect[0], x1 - x0);
+    let sy = scale(rect[3] - rect[1], y1 - y0);
+    [sx, 0.0, 0.0, sy, rect[0] - x0 * sx, rect[1] - y0 * sy]
+}
+
+/// Text as a PDF text string: PDFDocEncoding where ASCII, else UTF-16BE.
+fn encode_text(text: &str) -> Vec<u8> {
+    if text.is_ascii() {
+        return text.as_bytes().to_vec();
+    }
+    let mut out = vec![0xFE, 0xFF];
+    out.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
+    out
+}
+
+/// The form-level defaults (`/DA`, `/Q`) fields inherit last.
+struct Defaults {
+    appearance: Vec<u8>,
+    quadding: i64,
+}
+
+impl Defaults {
+    fn of(src: &Source) -> Self {
+        let form = acro_form(src);
+        Self {
+            appearance: form
+                .as_ref()
+                .and_then(|f| f.get::<SrcString<'_>>(b"DA"))
+                .map(|s| s.as_bytes().to_vec())
+                .unwrap_or_default(),
+            quadding: form
+                .and_then(|f| f.get::<Number>(b"Q"))
+                .map_or(0, |n| n.as_f64() as i64),
+        }
+    }
+}
+
+/// How a widget's text is drawn.
+struct Look {
+    /// Font size; 0 to fit.
+    size: f32,
+    /// Fill colour operands: 1 (gray), 3 (RGB) or 4 (CMYK) numbers.
+    color: Vec<f32>,
+    quadding: i64,
+    /// Width and height of the widget, as its text runs.
+    width: f32,
+    height: f32,
+    /// The appearance's `/Matrix`, turning the text with the widget (`/MK /R`).
+    matrix: [f32; 6],
+    flags: u32,
+    /// Background and border colours (`/MK /BG`, `/BC`), and border width.
+    background: Vec<f32>,
+    border: Vec<f32>,
+    border_width: f32,
+}
+
+impl Look {
+    fn of(src: &Source, field: &Dict<'_>, widget: &Dict<'_>, defaults: &Defaults) -> Self {
+        let da = owner(src, widget, b"DA")
+            .and_then(|d| d.get::<SrcString<'_>>(b"DA"))
+            .map(|s| s.as_bytes().to_vec())
+            .unwrap_or_else(|| defaults.appearance.clone());
+        let (size, color) = parse_appearance(&da);
+        let quadding = owner(src, widget, b"Q")
+            .and_then(|d| d.get::<Number>(b"Q"))
+            .map_or(defaults.quadding, |n| n.as_f64() as i64);
+        let [x0, y0, x1, y1] = rect(widget);
+        let (w, h) = (x1 - x0, y1 - y0);
+        let mk = widget.get::<Dict<'_>>(b"MK");
+        let colour = |key: &[u8]| -> Vec<f32> {
+            mk.as_ref()
+                .and_then(|mk| mk.get::<Array<'_>>(key))
+                .map(|a| {
+                    a.iter::<Number>()
+                        .map(|n| n.as_f32().clamp(0.0, 1.0))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let border_width = widget
+            .get::<Dict<'_>>(b"BS")
+            .and_then(|bs| bs.get::<Number>(b"W"))
+            .map_or(1.0, |n| n.as_f32())
+            .clamp(0.0, 12.0);
+        let turn = mk
+            .as_ref()
+            .and_then(|mk| mk.get::<Number>(b"R"))
+            .map_or(0, |n| (n.as_f64() as i64).rem_euclid(360));
+        let (width, height, matrix) = match turn {
+            90 => (h, w, [0.0, 1.0, -1.0, 0.0, 0.0, 0.0]),
+            180 => (w, h, [-1.0, 0.0, 0.0, -1.0, 0.0, 0.0]),
+            270 => (h, w, [0.0, -1.0, 1.0, 0.0, 0.0, 0.0]),
+            _ => (w, h, IDENTITY),
+        };
+        Self {
+            size,
+            color,
+            quadding,
+            width,
+            height,
+            matrix,
+            flags: flags(src, field),
+            background: colour(b"BG"),
+            border: colour(b"BC"),
+            border_width,
+        }
+    }
+
+    /// Write the appearance of `value` as form XObject `id`; returns its box.
+    fn write(
+        &self,
+        out: &mut Output,
+        id: Ref,
+        face: &Face,
+        fonts: &Fonts,
+        field: &Field,
+        value: &str,
+    ) -> [f32; 4] {
+        let (w, h) = (self.width.max(0.0), self.height.max(0.0));
+        let mut content = Content::new();
+        if set_colour(&mut content, &self.background, false) {
+            content.rect(0.0, 0.0, w, h).fill_nonzero();
+        }
+        let b = self.border_width;
+        if b > 0.0 && set_colour(&mut content, &self.border, true) {
+            content.set_line_width(b);
+            content
+                .rect(b / 2.0, b / 2.0, (w - b).max(0.0), (h - b).max(0.0))
+                .stroke();
+        }
+        content.begin_marked_content(Name(b"Tx"));
+        if self.flags & PASSWORD == 0 && !value.is_empty() {
+            content.save_state();
+            content
+                .rect(1.0, 1.0, (w - 2.0).max(0.0), (h - 2.0).max(0.0))
+                .clip_nonzero()
+                .end_path();
+            if !set_colour(&mut content, &self.color, false) {
+                content.set_fill_gray(0.0);
+            }
+            for text in self.layout(face, field, value) {
+                draw_text(&mut content, &text);
+            }
+            content.restore_state();
+        }
+        content.end_marked_content();
+        let content = content.finish();
+        let bbox = [0.0, 0.0, w, h];
+        let mut form = out.writer().form_xobject(id, &content);
+        form.bbox(Rect::new(0.0, 0.0, w, h));
+        if self.matrix != IDENTITY {
+            form.matrix(self.matrix);
+        }
+        let mut resources = form.resources();
+        let mut fs = resources.fonts();
+        for (i, font) in fonts.names.iter().enumerate() {
+            fs.pair(Name(format!("F{i}").as_bytes()), *font);
+        }
+        bbox
+    }
+
+    /// The lines of `value`, placed in the widget.
+    fn layout(&self, face: &Face, field: &Field, value: &str) -> Vec<Text> {
+        let (w, h) = (self.width, self.height);
+        let cap = face.cap_height();
+        let line = |text: &str, size: f32, x: f32, y: f32| Text {
+            show: Show::Codes(face.encode(text)),
+            size,
+            gray: 0.0,
+            matrix: [1.0, 0.0, 0.0, 1.0, x, y],
+        };
+        let x_for = |width: f32| match self.quadding {
+            1 => (w - width) / 2.0,
+            2 => w - PADDING - width,
+            _ => PADDING,
+        };
+        if field.multiline {
+            let size = if self.size > 0.0 {
+                self.size
+            } else {
+                AUTO_SIZE
+            };
+            let room = (w - 2.0 * PADDING).max(0.0);
+            let mut y = h - PADDING - size;
+            let mut out = Vec::new();
+            for text in wrap(face, value, size, room) {
+                if y < -size {
+                    break;
+                }
+                out.push(line(&text, size, x_for(face.width(&text) * size), y));
+                y -= size * LEADING;
+            }
+            return out;
+        }
+        let value: String = value.chars().filter(|c| !c.is_control()).collect();
+        let unit = face.width(&value);
+        let comb = self.flags & COMB != 0 && field.max_len > 0;
+        let size = if self.size > 0.0 {
+            self.size
+        } else {
+            let fit_height = (h - 2.0 * PADDING) / LEADING;
+            let fit_width = if unit > 0.0 && !comb {
+                (w - 2.0 * PADDING) / unit
+            } else {
+                f32::MAX
+            };
+            fit_height.min(fit_width).clamp(1.0, AUTO_SIZE)
+        };
+        // Centred on the cap height, as viewers draw single-line fields.
+        let y = (h - cap * size) / 2.0;
+        if comb {
+            let cell = w / field.max_len as f32;
+            return value
+                .chars()
+                .enumerate()
+                .map(|(i, c)| {
+                    let s = c.to_string();
+                    let x = cell * i as f32 + (cell - face.width(&s) * size) / 2.0;
+                    line(&s, size, x, y)
+                })
+                .collect();
+        }
+        vec![line(&value, size, x_for(unit * size), y)]
+    }
+}
+
+/// Set the fill or stroke colour to `colour`'s 1, 3 or 4 components;
+/// `false` for none (transparent, `/MK` §12.5.6.19).
+fn set_colour(content: &mut Content, colour: &[f32], stroke: bool) -> bool {
+    match (colour, stroke) {
+        (&[g], false) => content.set_fill_gray(g),
+        (&[g], true) => content.set_stroke_gray(g),
+        (&[r, g, b], false) => content.set_fill_rgb(r, g, b),
+        (&[r, g, b], true) => content.set_stroke_rgb(r, g, b),
+        (&[c, m, y, k], false) => content.set_fill_cmyk(c, m, y, k),
+        (&[c, m, y, k], true) => content.set_stroke_cmyk(c, m, y, k),
+        _ => return false,
+    };
+    true
+}
+
+/// `text` broken into lines no wider than `room` at `size`: at its line
+/// breaks, then between words, then inside a word too long for a line.
+fn wrap(face: &Face, text: &str, size: f32, room: f32) -> Vec<String> {
+    let fits = |s: &str| face.width(s) * size <= room;
+    let mut lines = Vec::new();
+    for paragraph in text.split(['\n', '\r']) {
+        let mut current = String::new();
+        for word in paragraph.split(' ') {
+            let joined = if current.is_empty() {
+                word.to_owned()
+            } else {
+                format!("{current} {word}")
+            };
+            if fits(&joined) {
+                current = joined;
+                continue;
+            }
+            if !current.is_empty() {
+                lines.push(std::mem::take(&mut current));
+            }
+            for c in word.chars() {
+                current.push(c);
+                if !fits(&current) && current.chars().count() > 1 {
+                    current.pop();
+                    lines.push(std::mem::replace(&mut current, c.to_string()));
+                }
+            }
+        }
+        lines.push(current);
+    }
+    lines
+}
+
+/// Font size and fill colour of a default appearance string (`/DA`,
+/// §12.7.3.3): the operands of its last `Tf`, and of `g`, `rg` or `k`.
+fn parse_appearance(da: &[u8]) -> (f32, Vec<f32>) {
+    let (mut size, mut color) = (0.0, vec![0.0]);
+    let mut operands: Vec<f32> = Vec::new();
+    for token in Tokens(da) {
+        if let Some(n) = number(token) {
+            operands.push(n);
+            continue;
+        }
+        let want = match token {
+            b"Tf" => 1,
+            b"g" => 1,
+            b"rg" => 3,
+            b"k" => 4,
+            _ => 0,
+        };
+        if want > 0 && operands.len() >= want {
+            let last = operands.split_off(operands.len() - want);
+            if token == b"Tf" {
+                size = last
+                    .first()
+                    .copied()
+                    .filter(|s| s.is_finite() && *s >= 0.0)
+                    .unwrap_or(0.0);
+            } else if last.iter().all(|v| v.is_finite()) {
+                color = last.iter().map(|v| v.clamp(0.0, 1.0)).collect();
+            }
+        }
+        if !token.starts_with(b"/") {
+            operands.clear();
+        }
+    }
+    (size, color)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_util::qpdf_check;
+
+    /// A one-page form: a text field, a check box, a radio group of two, a
+    /// drop-down, and a multiline field, as a generator would write it.
+    fn form_pdf() -> Vec<u8> {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R 9 0 R 10 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 11 0 R >> >> >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Annots [4 0 R 5 0 R 7 0 R 8 0 R 9 0 R 10 0 R] >>",
+            "<< /FT /Tx /T (name) /Type /Annot /Subtype /Widget /Rect [10 350 210 370] /P 3 0 R /DA (/Helv 10 Tf 0 0 1 rg) /MaxLen 30 >>",
+            "<< /FT /Btn /T (agree) /V /Off /AS /Off /Type /Annot /Subtype /Widget /Rect [10 320 22 332] /P 3 0 R /AP << /N << /Yes 12 0 R /Off 13 0 R >> >> >>",
+            "<< /FT /Btn /Ff 49152 /T (size) /V /S /Kids [7 0 R 8 0 R] >>",
+            "<< /Parent 6 0 R /Type /Annot /Subtype /Widget /Rect [10 290 22 302] /AS /S /AP << /N << /S 12 0 R /Off 13 0 R >> >> >>",
+            "<< /Parent 6 0 R /Type /Annot /Subtype /Widget /Rect [40 290 52 302] /AS /Off /AP << /N << /L 12 0 R /Off 13 0 R >> >> >>",
+            "<< /FT /Ch /Ff 131072 /T (country) /Opt [[(in) (India)] [(fr) (France)]] /V (in) /Type /Annot /Subtype /Widget /Rect [10 250 210 270] >>",
+            "<< /FT /Tx /Ff 4096 /T (notes) /Type /Annot /Subtype /Widget /Rect [10 100 210 200] /F 4 >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        ];
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend(format!("{} 0 obj\n{body}\nendobj\n", i + 1).bytes());
+        }
+        for (i, data) in ["0 0 1 rg 0 0 12 12 re f", ""].iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend(
+                format!(
+                    "{} 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 12 12] /Length {} >>\nstream\n{data}\nendstream\nendobj\n",
+                    i + 12,
+                    data.len()
+                )
+                .bytes(),
+            );
+        }
+        let xref = pdf.len();
+        pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).bytes());
+        for o in &offsets {
+            pdf.extend(format!("{o:010} 00000 n \n").bytes());
+        }
+        pdf.extend(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                offsets.len() + 1
+            )
+            .bytes(),
+        );
+        pdf
+    }
+
+    fn files(pdf: Vec<u8>) -> Files {
+        Files::from_vecs(vec![pdf])
+    }
+
+    #[test]
+    fn lists_fields() {
+        let fields = form_fields(&files(form_pdf())).unwrap();
+        let names: Vec<_> = fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["name", "agree", "size", "country", "notes"]);
+        let size = &fields[2];
+        assert_eq!(size.kind, FieldKind::Radio);
+        assert_eq!(size.value, "S");
+        assert_eq!(size.options, ["S", "L"]);
+        assert_eq!(size.widgets.len(), 2);
+        assert_eq!(size.widgets[1].rect, [40.0, 290.0, 52.0, 302.0]);
+        let country = &fields[3];
+        assert!(country.combo);
+        assert_eq!(country.value, "India");
+        assert_eq!(country.options, ["India", "France"]);
+        assert_eq!(fields[0].max_len, 30);
+        assert!(fields[4].multiline);
+        assert_eq!(fields[1].value, "");
+    }
+
+    #[test]
+    fn no_form_lists_nothing() {
+        let pdf = crate::test_util::fixture("text-2p.pdf");
+        assert!(form_fields(&files(pdf.clone())).unwrap().is_empty());
+        assert_eq!(fill_form(&files(pdf), &[], false, None), Err(Error::NoForm));
+    }
+
+    fn fill(values: &[(&str, &str)], lock: bool) -> Vec<u8> {
+        let out = fill_form(&files(form_pdf()), values, lock, None).unwrap();
+        qpdf_check(&out);
+        out
+    }
+
+    const VALUES: [(&str, &str); 5] = [
+        ("name", "Ada Lovelace"),
+        ("agree", "Yes"),
+        ("size", "L"),
+        ("country", "France"),
+        (
+            "notes",
+            "First line\nA second line long enough to wrap inside the box",
+        ),
+    ];
+
+    #[test]
+    fn fills_and_reads_back() {
+        let out = fill(&VALUES, false);
+        let fields = form_fields(&files(out)).unwrap();
+        let values: Vec<_> = fields.iter().map(|f| f.value.as_str()).collect();
+        assert_eq!(values, ["Ada Lovelace", "Yes", "L", "France", VALUES[4].1]);
+    }
+
+    #[test]
+    fn sets_states_and_appearances() {
+        let out = fill(&VALUES, false);
+        let text = String::from_utf8_lossy(&out);
+        assert!(
+            text.contains("/V/fr") || text.contains("/V(fr)"),
+            "export value stored"
+        );
+        assert!(text.contains("(Ada Lovelace) Tj"));
+        assert!(text.contains("0 0 1 rg"), "the field's colour");
+        assert_eq!(text.matches("/AS/L").count(), 1);
+        assert_eq!(text.matches("/AS/Yes").count(), 1);
+    }
+
+    #[test]
+    fn non_latin_text_takes_the_bundled_font() {
+        assert_eq!(fill_font(&[("name", "Ada")]), None);
+        assert!(fill_font(&[("name", "Ада")]).is_some());
+        let without = fill_form(&files(form_pdf()), &[("name", "Ада")], false, None);
+        assert_eq!(without, Err(Error::BadRequest));
+    }
+
+    #[test]
+    fn locks_answers_into_pages() {
+        let out = fill(&VALUES, true);
+        assert!(form_fields(&files(out.clone())).unwrap().is_empty());
+        let text = String::from_utf8_lossy(&out);
+        assert!(!text.contains("/AcroForm"));
+        assert!(!text.contains("/Widget"));
+        assert!(text.contains("(Ada Lovelace) Tj"));
+        assert!(text.contains("/W0 Do"));
+    }
+
+    #[test]
+    fn rejects_bad_values() {
+        let pdf = files(form_pdf());
+        for values in [
+            [("missing", "x")],
+            [("agree", "Maybe")],
+            [("country", "Spain")],
+            [("name", "x".repeat(31).leak() as &str)],
+        ] {
+            assert_eq!(
+                fill_form(&pdf, &values, false, None),
+                Err(Error::BadRequest)
+            );
+        }
+    }
+
+    #[test]
+    fn clears_a_check_box() {
+        let out = fill(&[("agree", "Yes")], false);
+        let out = fill_form(&files(out), &[("agree", "")], false, None).unwrap();
+        assert_eq!(form_fields(&files(out)).unwrap()[1].value, "");
+    }
+
+    #[test]
+    fn reads_default_appearance() {
+        assert_eq!(parse_appearance(b"/Helv 0 Tf 0 g"), (0.0, vec![0.0]));
+        assert_eq!(
+            parse_appearance(b"0.5 0 1 rg /F1 9.5 Tf"),
+            (9.5, vec![0.5, 0.0, 1.0])
+        );
+        assert_eq!(parse_appearance(b"/F1 Tf"), (0.0, vec![0.0]));
+    }
+
+    #[test]
+    fn places_appearance_on_rect() {
+        let m = place(
+            IDENTITY,
+            [0.0, 0.0, 10.0, 20.0],
+            [100.0, 200.0, 120.0, 210.0],
+        );
+        assert_eq!(m, [2.0, 0.0, 0.0, 0.5, 100.0, 200.0]);
+        // Turned a quarter: the box's 10 × 20 becomes 20 × 10.
+        let m = place(
+            [0.0, 1.0, -1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 10.0, 20.0],
+            [0.0, 0.0, 20.0, 10.0],
+        );
+        assert_eq!(m, [1.0, 0.0, 0.0, 1.0, 20.0, 0.0]);
+    }
+}

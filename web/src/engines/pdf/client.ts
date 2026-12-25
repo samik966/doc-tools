@@ -8,6 +8,8 @@ import { type CallOptions, createWorkerClient } from '@/platform/worker-rpc';
 import type {
   CompressResult,
   Encryption,
+  FillOptions,
+  FormField,
   OrganizedPage,
   PageLayout,
   PageNumberOptions,
@@ -22,6 +24,8 @@ import type {
 export type {
   CompressResult,
   Encryption,
+  FillOptions,
+  FormField,
   OrganizedPage,
   PageLayout,
   PageNumberOptions,
@@ -131,6 +135,23 @@ export function pageTexts(
   count: number,
 ): Promise<string[]> {
   return client.call('pageTexts', [template, start, firstPage, count]);
+}
+
+/** The form fields of a PDF; empty when it has no form. The buffer is transferred. */
+export function formFields(file: ArrayBuffer, call?: CallOptions): Promise<FormField[]> {
+  return client.call('formFields', [file], [file], call);
+}
+
+/**
+ * Fill form fields by name. With `lock`, the answers are drawn into the pages
+ * and the form is removed, so they can't be changed. The buffer is transferred.
+ */
+export function fillForm(
+  file: ArrayBuffer,
+  options: FillOptions,
+  call?: CallOptions,
+): Promise<Uint8Array> {
+  return client.call('fillForm', [file, options], [file], call);
 }
 
 /** Add a semi-transparent text watermark to every page. The buffer is transferred. */

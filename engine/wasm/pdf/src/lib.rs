@@ -358,3 +358,104 @@ pub fn images_to_pdf(
     let paper = (width > 0.0 && height > 0.0).then_some((width, height));
     pdf_ops::images_to_pdf(&images, pdf_ops::Layout { paper, margin }).map_err(to_js)
 }
+
+/// The form fields of a file as JSON, read by `formFields` in
+/// `web/src/engines/pdf/worker.ts`: an array of `{name, kind, value,
+/// options, readOnly, multiline, combo, maxLen, widgets: [{page, rect, on}]}`.
+#[wasm_bindgen]
+pub fn form_fields(data: Vec<u8>) -> Result<String, JsError> {
+    use std::fmt::Write;
+    let fields = pdf_ops::form_fields(&single(data)).map_err(to_js)?;
+    let mut out = String::from("[");
+    for (i, f) in fields.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"name\":");
+        json_string(&mut out, &f.name);
+        let _ = write!(out, ",\"kind\":\"{}\",\"value\":", f.kind.code());
+        json_string(&mut out, &f.value);
+        out.push_str(",\"options\":[");
+        for (j, o) in f.options.iter().enumerate() {
+            if j > 0 {
+                out.push(',');
+            }
+            json_string(&mut out, o);
+        }
+        let _ = write!(
+            out,
+            "],\"readOnly\":{},\"multiline\":{},\"combo\":{},\"maxLen\":{},\"widgets\":[",
+            f.read_only, f.multiline, f.combo, f.max_len
+        );
+        for (j, w) in f.widgets.iter().enumerate() {
+            if j > 0 {
+                out.push(',');
+            }
+            let [x0, y0, x1, y1] = w.rect;
+            let _ = write!(
+                out,
+                "{{\"page\":{},\"rect\":[{x0},{y0},{x1},{y1}],\"on\":",
+                w.page
+            );
+            match &w.on {
+                Some(on) => json_string(&mut out, on),
+                None => out.push_str("null"),
+            }
+            out.push('}');
+        }
+        out.push_str("]}");
+    }
+    out.push(']');
+    Ok(out)
+}
+
+/// `text` as a JSON string literal.
+fn json_string(out: &mut String, text: &str) {
+    use std::fmt::Write;
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if u32::from(c) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// Field names and values, given as `name\0value\0name\0value…`.
+fn field_values(values: &str) -> Result<Vec<(&str, &str)>, JsError> {
+    if values.is_empty() {
+        return Ok(Vec::new());
+    }
+    let parts: Vec<&str> = values.split('\0').collect();
+    if parts.len() % 2 != 0 {
+        return Err(to_js(Error::BadRequest));
+    }
+    Ok(parts
+        .chunks_exact(2)
+        .filter_map(|p| Some((*p.first()?, *p.get(1)?)))
+        .collect())
+}
+
+/// The bundled font the values (as for `fill_form`) need, if any.
+#[wasm_bindgen]
+pub fn fill_font(values: &str) -> Result<Option<String>, JsError> {
+    Ok(pdf_ops::fill_font(&field_values(values)?).map(str::to_owned))
+}
+
+/// Set form field values, given as `name\0value\0…`; with `lock`, draw them
+/// into the pages and remove the form. `font` is the file `fill_font` names.
+#[wasm_bindgen]
+pub fn fill_form(
+    data: Vec<u8>,
+    values: &str,
+    lock: bool,
+    font: Option<Vec<u8>>,
+) -> Result<Vec<u8>, JsError> {
+    let values = field_values(values)?;
+    pdf_ops::fill_form(&single(data), &values, lock, font.as_deref()).map_err(to_js)
+}

@@ -109,7 +109,7 @@ pub fn stamp_font(text: &str, bold: bool) -> Option<&'static str> {
 }
 
 /// The font a stamp is drawn in.
-enum Face {
+pub(crate) enum Face {
     /// A standard font: nothing embedded, text in WinAnsi.
     Standard(Font),
     /// An embedded TrueType font, subset to the characters a stamp can draw,
@@ -130,7 +130,7 @@ enum Face {
     },
 }
 
-struct ShapedFont {
+pub(crate) struct ShapedFont {
     font: pdf_font::Font,
     subset: pdf_font::Subset,
     /// Glyph (in `font`) → the text it was shaped from, for `ToUnicode`.
@@ -142,7 +142,7 @@ impl Face {
     /// to `text`'s characters: `text` holds every character the stamp draws.
     /// [`Error::UnsupportedText`] when neither has every character, and
     /// [`Error::BadRequest`] when the file [`stamp_font`] names is missing.
-    fn for_text(text: &str, bold: bool, file: Option<&[u8]>) -> Result<Face, Error> {
+    pub(crate) fn for_text(text: &str, bold: bool, file: Option<&[u8]>) -> Result<Face, Error> {
         if encode(text).is_some() {
             return Ok(Face::Standard(if bold {
                 Font::HelveticaBold
@@ -222,7 +222,7 @@ impl Face {
     }
 
     /// Width of `text` at size 1, in text space units.
-    fn width(&self, text: &str) -> f32 {
+    pub(crate) fn width(&self, text: &str) -> f32 {
         match self {
             Face::Shaped { .. } => 0.0,
             Face::Standard(font) => encode(text).map_or(0.0, |t| font.width(&t)),
@@ -238,7 +238,7 @@ impl Face {
     }
 
     /// Capital height per unit of font size.
-    fn cap_height(&self) -> f32 {
+    pub(crate) fn cap_height(&self) -> f32 {
         match self {
             Face::Standard(_) => CAP_HEIGHT,
             Face::Embedded { font, .. } => {
@@ -262,7 +262,7 @@ impl Face {
     }
 
     /// `text` as the font's character codes.
-    fn encode(&self, text: &str) -> Vec<u8> {
+    pub(crate) fn encode(&self, text: &str) -> Vec<u8> {
         match self {
             Face::Standard(_) => encode(text).unwrap_or_default(),
             Face::Shaped { .. } => Vec::new(),
@@ -433,17 +433,17 @@ fn valid_size(size: f32) -> bool {
 
 /// One line of text in the page's displayed space (origin at the
 /// bottom-left of the visible area as shown, after `/Rotate`).
-struct Text {
-    show: Show,
-    size: f32,
-    gray: f32,
+pub(crate) struct Text {
+    pub(crate) show: Show,
+    pub(crate) size: f32,
+    pub(crate) gray: f32,
     /// Text matrix: where the baseline starts, and its direction.
-    matrix: [f32; 6],
+    pub(crate) matrix: [f32; 6],
 }
 
 /// What a stamp draws.
 #[derive(Clone)]
-enum Show {
+pub(crate) enum Show {
     /// Character codes in the face's one font.
     Codes(Vec<u8>),
     /// A shaped line: font index, subset glyph id and offset from the line's
@@ -473,17 +473,8 @@ where
     let src = file.open(0)?;
     let count = src.pages().len();
     let mut out = Output::sized_for(file.size(0));
-    // A standard font is one object; an embedded one, five.
-    let refs: Vec<pdf_font::Refs> = match face {
-        Face::Standard(_) => Vec::new(),
-        _ => (0..face.font_count())
-            .map(|_| pdf_font::Refs::new(|| out.alloc()))
-            .collect(),
-    };
-    let font_refs: Vec<pdf_writer::Ref> = match face {
-        Face::Standard(_) => vec![out.alloc()],
-        _ => refs.iter().map(|r| r.type0).collect(),
-    };
+    let fonts = Fonts::new(&mut out, face);
+    let font_refs = fonts.names.clone();
     let state = (opacity < 1.0).then(|| {
         let id = out.alloc();
         out.writer().ext_graphics(id).non_stroking_alpha(opacity);
@@ -536,45 +527,7 @@ where
     if !stamped {
         return Err(Error::NoPages);
     }
-    match face {
-        Face::Standard(font) => {
-            let font_ref = *font_refs.first().ok_or(Error::BadRequest)?;
-            out.writer()
-                .type1_font(font_ref)
-                .base_font(Name(font.base_name()))
-                .encoding_predefined(Name(b"WinAnsiEncoding"));
-        }
-        Face::Embedded {
-            font,
-            bold,
-            subset,
-            text,
-        } => {
-            let style = pdf_font::Style {
-                name: if *bold {
-                    "DTGrotesk-Bold"
-                } else {
-                    "DTGrotesk-Regular"
-                },
-                // Beyond the Adobe standard Latin set: glyphs are addressed by id.
-                flags: FontFlags::SYMBOLIC,
-                stem_v: if *bold { 140.0 } else { 80.0 },
-            };
-            let refs = *refs.first().ok_or(Error::BadRequest)?;
-            pdf_font::write(out.writer(), refs, font, &style, subset, text);
-        }
-        Face::Shaped { fonts, bold, .. } => {
-            for (i, (f, &refs)) in fonts.iter().zip(&refs).enumerate() {
-                let name = f.font.postscript_name().unwrap_or_else(|| font_name(i));
-                let style = pdf_font::Style {
-                    name: &name,
-                    flags: FontFlags::SYMBOLIC,
-                    stem_v: if *bold { 140.0 } else { 80.0 },
-                };
-                pdf_font::write(out.writer(), refs, &f.font, &style, &f.subset, &f.text);
-            }
-        }
-    }
+    fonts.write(&mut out, face)?;
     let mut importer = out.importer(&src);
     importer.catalog();
     if declares_pdfa(&src) {
@@ -587,10 +540,78 @@ where
     Ok(out.finish())
 }
 
+/// The objects of a face's fonts: one for a standard font, five per
+/// embedded one.
+pub(crate) struct Fonts {
+    refs: Vec<pdf_font::Refs>,
+    /// The font dictionaries, named `F0`, `F1`… in resources.
+    pub(crate) names: Vec<pdf_writer::Ref>,
+}
+
+impl Fonts {
+    pub(crate) fn new(out: &mut Output, face: &Face) -> Self {
+        let refs: Vec<pdf_font::Refs> = match face {
+            Face::Standard(_) => Vec::new(),
+            _ => (0..face.font_count())
+                .map(|_| pdf_font::Refs::new(|| out.alloc()))
+                .collect(),
+        };
+        let names = match face {
+            Face::Standard(_) => vec![out.alloc()],
+            _ => refs.iter().map(|r| r.type0).collect(),
+        };
+        Self { refs, names }
+    }
+
+    /// Write the fonts, subset to what the face was made for.
+    pub(crate) fn write(&self, out: &mut Output, face: &Face) -> Result<(), Error> {
+        match face {
+            Face::Standard(font) => {
+                let font_ref = *self.names.first().ok_or(Error::BadRequest)?;
+                out.writer()
+                    .type1_font(font_ref)
+                    .base_font(Name(font.base_name()))
+                    .encoding_predefined(Name(b"WinAnsiEncoding"));
+            }
+            Face::Embedded {
+                font,
+                bold,
+                subset,
+                text,
+            } => {
+                let style = pdf_font::Style {
+                    name: if *bold {
+                        "DTGrotesk-Bold"
+                    } else {
+                        "DTGrotesk-Regular"
+                    },
+                    // Beyond the Adobe standard Latin set: glyphs are addressed by id.
+                    flags: FontFlags::SYMBOLIC,
+                    stem_v: if *bold { 140.0 } else { 80.0 },
+                };
+                let refs = *self.refs.first().ok_or(Error::BadRequest)?;
+                pdf_font::write(out.writer(), refs, font, &style, subset, text);
+            }
+            Face::Shaped { fonts, bold, .. } => {
+                for (i, (f, &refs)) in fonts.iter().zip(&self.refs).enumerate() {
+                    let name = f.font.postscript_name().unwrap_or_else(|| font_name(i));
+                    let style = pdf_font::Style {
+                        name: &name,
+                        flags: FontFlags::SYMBOLIC,
+                        stem_v: if *bold { 140.0 } else { 80.0 },
+                    };
+                    pdf_font::write(out.writer(), refs, &f.font, &style, &f.subset, &f.text);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Draw `text`: codes in font 0 as one string; a shaped line glyph by glyph,
 /// each placed by its own text matrix, inside a span whose `ActualText` is
 /// the line's text, so it copies whole and in reading order.
-fn draw_text(content: &mut Content, text: &Text) {
+pub(crate) fn draw_text(content: &mut Content, text: &Text) {
     match &text.show {
         Show::Codes(bytes) => {
             content.begin_text();
