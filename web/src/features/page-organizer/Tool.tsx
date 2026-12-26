@@ -78,11 +78,11 @@ export default function PageOrganizer() {
     [dispatch],
   );
 
-  // Only the rows near the viewport are rendered, each card placed in its
-  // row and column: 5100 pages lay out as a few dozen. The dragged card and
+  // Only the rows near the viewport are rendered, each card placed at its
+  // row's and column's offset: 5100 pages lay out as a few dozen. The dragged card and
   // the focused one stay rendered wherever they are.
   const grid = useRef<HTMLOListElement>(null);
-  const { columns, row, gap } = useGrid(grid, doc !== undefined && list.length > 0);
+  const { columns, column, row, gap } = useGrid(grid, doc !== undefined && list.length > 0);
   const rows = Math.ceil(list.length / columns);
   const ends = useMemo(
     // None until a card is measured: rows of no height would all be near.
@@ -172,7 +172,7 @@ export default function PageOrganizer() {
           ref={grid}
           className={styles.grid}
           aria-label="Pages"
-          style={row ? { gridTemplateRows: `repeat(${rows}, minmax(${row}px, auto))` } : undefined}
+          style={{ height: row ? rows * (row + gap) - gap : undefined }}
         >
           {list.map((card, at) => {
             if ((at < shownFrom || at >= shownTo) && !held.has(card.index)) return null;
@@ -181,8 +181,9 @@ export default function PageOrganizer() {
               <PageCard
                 key={card.index}
                 count={list.length}
-                row={Math.floor(at / columns) + 1}
-                column={(at % columns) + 1}
+                top={Math.floor(at / columns) * (row + gap)}
+                left={(at % columns) * (column + gap)}
+                width={column}
                 card={card}
                 at={at}
                 last={at === list.length - 1}

@@ -5,8 +5,9 @@
   border: 1px dashed transparent;
   border-radius: var(--radius);
   cursor: grab;
-  /* Its own height, measured for the grid's rows. */
-  align-self: start;
+  /* Placed by the layout (useGrid) at its own height. */
+  position: absolute;
+  box-sizing: border-box;
 }
 .number {
   /* One line, so every card has the height measured for the grid's rows. */

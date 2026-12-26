@@ -78,8 +78,8 @@ export function useNearRows(
       removeEventListener('resize', soon);
     };
   }, [list]);
-  // A new layout may move the list's top (a document opening above it).
-  // biome-ignore lint/correctness/useExhaustiveDependencies: measured again when the rows change.
+  // Measured again after each render: the list may have just appeared (a
+  // document opening), or moved with the layout. Unchanged, it renders nothing.
   useLayoutEffect(() => {
     const element = list.current;
     if (!element) return;
@@ -87,6 +87,6 @@ export function useNearRows(
     setView((was) =>
       was && was.top === top && was.height === innerHeight ? was : { top, height: innerHeight },
     );
-  }, [list, ends]);
+  });
   return view ? near(view, ends, margin) : { first: 0, last: -1 };
 }
