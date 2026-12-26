@@ -93,6 +93,36 @@ export interface WatermarkOptions {
   shaped?: ShapedStamp;
 }
 
+/** A form field with a value of its own, as `form_fields` in `engine/wasm/pdf` lists it. */
+export interface FormField {
+  /** Fully qualified name: names from the top field down, joined by `.`. */
+  name: string;
+  kind: 'text' | 'checkbox' | 'radio' | 'choice' | 'button' | 'signature';
+  /**
+   * Text, the chosen option as shown (one per line in a `multiSelect` list), or a button's on
+   * state ('' when off); `signed` for a signature field holding a signature, which a fill breaks.
+   */
+  value: string;
+  /** A choice field's options as shown; a check box's or radio group's on states. */
+  options: string[];
+  readOnly: boolean;
+  multiline: boolean;
+  /** A choice field shown as a drop-down rather than a list. */
+  combo: boolean;
+  /** A list box that takes several options: `value` (and a new value) has one per line. */
+  multiSelect: boolean;
+  /** Most characters a text field takes; 0 for no limit. */
+  maxLen: number;
+  /** Where the field shows: 0-based page, `[x0, y0, x1, y1]` in PDF points, and a button's on state. */
+  widgets: { page: number; rect: [number, number, number, number]; on: string | null }[];
+}
+
+/** New values by field name; with `lock`, answers become part of the pages and the form goes. */
+export interface FillOptions {
+  values: Record<string, string>;
+  lock: boolean;
+}
+
 /** The shape engine's output: lines encoded as in `pdf_font::lines`, and its fonts by name. */
 export interface ShapedStamp {
   fonts: string[];
@@ -468,6 +498,25 @@ const api = {
       allow,
       crypto.getRandomValues(new Uint8Array(32)),
     );
+  },
+
+  async formFields(file: ArrayBuffer): Promise<FormField[]> {
+    await load();
+    return JSON.parse(wasm.form_fields(new Uint8Array(file))) as FormField[];
+  },
+
+  async fillForm(file: ArrayBuffer, o: FillOptions): Promise<Uint8Array> {
+    await load();
+    // Names and values as `fill_form` in engine/wasm/pdf reads them.
+    // NUL separates them, so none may hold one (the engine drops them from names).
+    const values = Object.entries(o.values)
+      .flat()
+      .map((s) => s.replaceAll('\0', ''))
+      .join('\0');
+    // wasm-bindgen copies `data` in, so it can be passed twice.
+    const data = new Uint8Array(file);
+    const font = wasm.fill_font(data, values, o.lock);
+    return wasm.fill_form(data, values, o.lock, font ? await fetchFont(font) : undefined);
   },
 
   async watermark(file: ArrayBuffer, o: WatermarkOptions): Promise<Uint8Array> {

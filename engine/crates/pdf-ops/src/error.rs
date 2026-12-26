@@ -24,6 +24,8 @@ pub enum Error {
     InvalidImage { index: usize },
     /// Stamp text has characters neither Helvetica nor the bundled font has.
     UnsupportedText,
+    /// The document has no form fields to fill.
+    NoForm,
     /// The caller's arguments don't fit together (a bug, not a user mistake).
     BadRequest,
 }
@@ -42,6 +44,7 @@ impl Error {
             Self::PageOutOfRange { .. } => "page_out_of_range",
             Self::InvalidImage { .. } => "invalid_image",
             Self::UnsupportedText => "unsupported_text",
+            Self::NoForm => "no_form",
             Self::BadRequest => "bad_request",
         }
     }
@@ -80,6 +83,7 @@ impl fmt::Display for Error {
                 f,
                 "The text has characters the bundled fonts can't show."
             ),
+            Self::NoForm => write!(f, "This PDF has no form fields to fill."),
             Self::BadRequest => write!(f, "Something went wrong. Reload the page and try again."),
             Self::PageOutOfRange { page, count } => write!(
                 f,

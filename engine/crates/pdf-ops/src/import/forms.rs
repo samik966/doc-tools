@@ -134,7 +134,7 @@ const PDF_DOC: &str = "\u{2D8}\u{2C7}\u{2C6}\u{2D9}\u{2DD}\u{2DB}\u{2DA}\u{2DC}\
 
 /// A text string's characters (§7.9.2.2): UTF-16BE or UTF-8 after a byte
 /// order mark, else PDFDocEncoding.
-fn text(bytes: &[u8]) -> String {
+pub(crate) fn text(bytes: &[u8]) -> String {
     if let Some(utf16) = bytes.strip_prefix(&[0xFE, 0xFF]) {
         let units = utf16
             .chunks_exact(2)

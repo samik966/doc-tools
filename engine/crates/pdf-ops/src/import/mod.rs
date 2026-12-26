@@ -14,6 +14,8 @@
 mod forms;
 mod outline;
 
+pub(crate) use forms::text as text_string;
+
 use crate::content::Tokens;
 use crate::crypt::Crypt;
 use crate::input::trailer;
@@ -325,6 +327,70 @@ struct Rewrites<'a> {
     /// Named destinations, written as the explicit destination they name:
     /// the output has no name tree of its own.
     dests: Option<&'a NamedDests<'a>>,
+    /// Objects written with entries set or removed (filling a form), and
+    /// the same for the catalog's `/AcroForm` when it is direct.
+    entries: Vec<(ObjectIdentifier, Vec<Entry>)>,
+    form_entries: Vec<Entry>,
+}
+
+/// An entry an object is written with: its key, and its new value, or none
+/// to leave it out.
+pub(crate) type Entry = (&'static [u8], Option<Value>);
+
+/// A value set by an [`Entry`].
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Value {
+    Name(Vec<u8>),
+    /// Text, encrypted with the output.
+    Str(Vec<u8>),
+    Strs(Vec<Vec<u8>>),
+    Ints(Vec<i32>),
+    Refs(Vec<Ref>),
+    Bool(bool),
+    /// An appearance dictionary with this normal appearance.
+    Appearance(Ref),
+}
+
+impl Value {
+    fn write(&self, obj: Obj<'_>, ctx: &mut Ctx<'_>) {
+        match self {
+            Value::Name(name) => obj.primitive(Name(name)),
+            Value::Str(text) => obj.primitive(Str(&seal(ctx.crypt.as_deref_mut(), text))),
+            Value::Strs(texts) => {
+                let mut array = obj.array();
+                for text in texts {
+                    array.item(Str(&seal(ctx.crypt.as_deref_mut(), text)));
+                }
+            }
+            Value::Ints(ints) => {
+                obj.array().items(ints.iter().copied());
+            }
+            Value::Refs(refs) => {
+                obj.array().items(refs.iter().copied());
+            }
+            Value::Bool(b) => obj.primitive(*b),
+            Value::Appearance(r) => {
+                obj.dict().pair(Name(b"N"), *r);
+            }
+        }
+    }
+}
+
+/// `dict`'s entries with `entries` set or removed in their place.
+fn write_with(
+    out: &mut pdf_writer::Dict<'_>,
+    dict: &Dict<'_>,
+    entries: &[Entry],
+    ctx: &mut Ctx<'_>,
+) {
+    write_entries(out, dict, ctx, &|key| {
+        entries.iter().any(|(k, _)| *k == key)
+    });
+    for (key, value) in entries {
+        if let Some(value) = value {
+            value.write(out.insert(Name(key)), ctx);
+        }
+    }
 }
 
 impl<'a> Importer<'a> {
@@ -372,6 +438,43 @@ impl<'a> Importer<'a> {
         self.carry = true;
         self.form_pending = true;
         self.rewrites.dests = Some(dests);
+    }
+
+    /// Write object `id` with `entries` set or removed. Call before pages.
+    pub(crate) fn set_entries(&mut self, id: ObjectIdentifier, entries: Vec<Entry>) {
+        self.rewrites.edited.insert(id);
+        self.rewrites.entries.push((id, entries));
+    }
+
+    /// The same for the catalog's `/AcroForm`, when it isn't an object of
+    /// its own.
+    pub(crate) fn set_form_entries(&mut self, entries: Vec<Entry>) {
+        self.rewrites.form_entries = entries;
+    }
+
+    /// Leave these objects out: references to them become null, and pages'
+    /// `/Annots` and fields' `/Kids` drop them. Call before pages.
+    pub(crate) fn leave_out(&mut self, ids: impl IntoIterator<Item = ObjectIdentifier>) {
+        self.rewrites.skip.extend(ids);
+    }
+
+    /// The output reference of source object `id`, which is copied.
+    pub(crate) fn target(&mut self, id: ObjectIdentifier) -> Ref {
+        let Output { next, .. } = &mut *self.out;
+        let mut ctx = Ctx {
+            map: &mut self.map,
+            queue: &mut self.queue,
+            source_pages: &self.source_pages,
+            next,
+            crypt: None,
+            rewrites: &self.rewrites,
+        };
+        ctx.target(id)
+    }
+
+    /// The output, for writing new objects between [`Importer::target`]s.
+    pub(crate) fn output(&mut self) -> &mut Output {
+        self.out
     }
 
     /// Leave these entries out when copying the catalog, e.g. claims about
@@ -499,7 +602,20 @@ impl<'a> Importer<'a> {
             {
                 continue;
             }
-            write_value(out.insert(Name(key.as_ref())), value, &mut ctx);
+            match value {
+                MaybeRef::NotRef(Object::Dict(form))
+                    if key.as_ref() == b"AcroForm" && !self.rewrites.form_entries.is_empty() =>
+                {
+                    let entries = &self.rewrites.form_entries;
+                    write_with(
+                        &mut out.insert(Name(b"AcroForm")).dict(),
+                        &form,
+                        entries,
+                        &mut ctx,
+                    );
+                }
+                value => write_value(out.insert(Name(key.as_ref())), value, &mut ctx),
+            }
         }
         *catalog_written = true;
     }
@@ -565,6 +681,20 @@ impl<'a> Importer<'a> {
                 // Rewritten above. B (article beads) points into threads we don't copy.
                 b"Type" | b"Parent" | b"Rotate" | b"B" => {}
                 b"Contents" | b"Resources" if overlay.is_some() => {}
+                // Annotations left out (a locked form's widgets) leave the list.
+                b"Annots" if !self.rewrites.skip.is_empty() => {
+                    let mut out = dict.insert(Name(b"Annots")).array();
+                    for annot in raw
+                        .get::<Array<'_>>(b"Annots")
+                        .iter()
+                        .flat_map(Array::raw_iter)
+                    {
+                        if !matches!(&annot, MaybeRef::Ref(r) if self.rewrites.skip.contains(&(*r).into()))
+                        {
+                            write_value(out.push(), annot, &mut ctx);
+                        }
+                    }
+                }
                 _ => write_value(dict.insert(Name(key.as_ref())), value, &mut ctx),
             }
         }
@@ -794,21 +924,6 @@ fn write_indirect(
             }
             write_filters(&mut out, dict, ctx);
         }
-        Object::Dict(dict) if ctx.rewrites.edited.contains(&id) => {
-            let rewrites = ctx.rewrites;
-            let mut out = pdf.indirect(target).dict();
-            let edit = rewrites
-                .fields
-                .iter()
-                .find(|(field, _)| *field == id)
-                .map(|(_, e)| e);
-            write_entries(&mut out, &dict, ctx, &|key| {
-                edit.is_some_and(|e| e.replaces(key))
-            });
-            if let Some(edit) = edit {
-                edit.write(&mut out, &dict, ctx);
-            }
-        }
         // Reached through a stray reference: never drag in another page tree.
         Object::Dict(dict)
             if matches!(
@@ -817,6 +932,25 @@ fn write_indirect(
             ) =>
         {
             pdf.indirect(target).primitive(Null);
+        }
+        Object::Dict(dict) if ctx.rewrites.edited.contains(&id) => {
+            let rewrites = ctx.rewrites;
+            let mut out = pdf.indirect(target).dict();
+            let edit = rewrites
+                .fields
+                .iter()
+                .find(|(field, _)| *field == id)
+                .map(|(_, e)| e);
+            if let Some((_, entries)) = rewrites.entries.iter().find(|(object, _)| *object == id) {
+                write_with(&mut out, &dict, entries, ctx);
+            } else {
+                write_entries(&mut out, &dict, ctx, &|key| {
+                    edit.is_some_and(|e| e.replaces(key))
+                });
+                if let Some(edit) = edit {
+                    edit.write(&mut out, &dict, ctx);
+                }
+            }
         }
         other => write_direct(pdf.indirect(target), &other, ctx),
     }
