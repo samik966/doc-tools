@@ -31,14 +31,10 @@ const load = loadOnce(async () => {
   return { wasm, memory };
 });
 
-/** Set once the module has trapped (out of memory): its state can't be trusted. */
-let broken = false;
-
 type Wasm = Awaited<ReturnType<typeof load>>['wasm'];
 type Result = ReturnType<Wasm['reduce_png']>;
 
 async function run(call: (wasm: Wasm) => Result): Promise<Reduction> {
-  if (broken) return { status: 'skipped' };
   let wasm: Wasm;
   try {
     ({ wasm } = await load());
@@ -51,9 +47,10 @@ async function run(call: (wasm: Wasm) => Result): Promise<Reduction> {
   try {
     result = call(wasm);
   } catch (error) {
-    // A reported error ("<code>: …") leaves the module usable; a trap (out
-    // of memory) doesn't, so it isn't called again in this worker.
-    if (!(error instanceof Error && /^[a-z_]+: /.test(error.message))) broken = true;
+    // A reported error ("<code>: …") leaves the module usable: not reduced.
+    // A trap (out of memory) doesn't: it ends the worker (worker-rpc's
+    // fatal), so a batch on several workers goes on with one, afresh.
+    if (error instanceof WebAssembly.RuntimeError) throw error;
     return { status: 'skipped' };
   }
   try {
