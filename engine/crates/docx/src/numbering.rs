@@ -285,8 +285,14 @@ impl Numbering {
         a.levels.get(usize::from(level))?.as_ref()
     }
 
-    /// Count a paragraph in list `num_id` at `level` and return its label.
-    pub fn next(&mut self, num_id: &str, level: u8) -> Option<Label> {
+    /// Count a paragraph in list `num_id` at `level` and return its label,
+    /// with the template's own characters (not the numbers) through `literal`.
+    pub fn next(
+        &mut self,
+        num_id: &str,
+        level: u8,
+        literal: impl Fn(char) -> char,
+    ) -> Option<Label> {
         // What the count needs of each level, copied out so the counters can
         // be updated while the definitions stay borrowed nowhere.
         let mut defs = [(1u32, Format::Number(NumberFormat::Decimal), None::<u32>); LEVELS];
@@ -352,7 +358,7 @@ impl Numbering {
                     };
                     text.push_str(&format_number(n, format));
                 }
-                _ => text.push(ch),
+                _ => text.push(literal(ch)),
             }
         }
         Some(Label { text, suffix })
@@ -398,7 +404,7 @@ mod tests {
     fn labels(n: &mut Numbering, items: &[(&str, u8)]) -> Vec<String> {
         items
             .iter()
-            .map(|&(id, level)| n.next(id, level).unwrap().text)
+            .map(|&(id, level)| n.next(id, level, |c| c).unwrap().text)
             .collect()
     }
 
@@ -412,7 +418,7 @@ mod tests {
             ),
             ["1.", "1.a)", "1.b)", "i.", "2.", "2.a)"]
         );
-        assert_eq!(n.next("1", 2).unwrap().suffix, Suffix::Space);
+        assert_eq!(n.next("1", 2, |c| c).unwrap().suffix, Suffix::Space);
         assert_eq!(n.level("1", 0).unwrap().para.indent_left, Some(36.0));
     }
 
@@ -428,8 +434,8 @@ mod tests {
     #[test]
     fn keeps_bullet_text_as_written() {
         let mut n = numbering(OUTLINE);
-        assert_eq!(n.next("3", 0).unwrap().text, "\u{F0B7}");
-        assert!(n.next("9", 0).is_none());
+        assert_eq!(n.next("3", 0, |c| c).unwrap().text, "\u{F0B7}");
+        assert!(n.next("9", 0, |c| c).is_none());
     }
 
     #[test]
@@ -439,7 +445,7 @@ mod tests {
                 r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="2"/><w:numFmt w:val="{format}"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#
             );
             let mut n = numbering(&body);
-            let label = n.next("1", 0).unwrap().text;
+            let label = n.next("1", 0, |c| c).unwrap().text;
             let unsupported = n
                 .abstracts
                 .values()
