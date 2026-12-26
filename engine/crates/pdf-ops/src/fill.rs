@@ -4,13 +4,14 @@
 
 use crate::content::{number, Tokens};
 use crate::import::{text_string, Entry, Value};
-use crate::stamp::{draw_text, Face, Fonts, Show, Text};
+use crate::stamp::{draw_text, Face, Fonts, Shaped, Show, Text};
 use crate::{Error, Files, Geometry, Output, PageSpec};
 use hayro_syntax::object::{
     Array, Dict, MaybeRef, Name as SrcName, Number, Object, ObjectIdentifier, Stream,
     String as SrcString,
 };
 use hayro_syntax::Pdf as Source;
+use pdf_font::lines::Lines;
 use pdf_writer::{Content, Name, Rect, Ref};
 use std::collections::HashSet;
 
@@ -249,6 +250,53 @@ impl<'n, 'a> Plan<'n, 'a> {
         })
     }
 
+    /// The texts whose widths lay out shaped answers ([`fill_pieces`]):
+    /// each answer's paragraphs, as laid out, their words, alone and with
+    /// the space after them, and the clusters of words that may break
+    /// ([`breakable`]); a single-line answer's comb [`cells`] too; and a
+    /// space. Sorted, once each.
+    fn pieces(&self) -> Vec<String> {
+        // Kept sorted as it grows: a sort would cost more engine code.
+        let mut pieces: Vec<String> = Vec::new();
+        let mut add = |piece: &str| {
+            if let Err(at) = pieces.binary_search_by(|p| p.as_str().cmp(piece)) {
+                if !piece.is_empty() {
+                    pieces.insert(at, piece.to_owned());
+                }
+            }
+        };
+        add(" ");
+        for (node, value) in self.redraw.iter().filter(|(n, _)| !n.password) {
+            let shown = shown(&node.field, value);
+            let paragraphs = if node.field.multiline {
+                paragraphs(&shown)
+            } else {
+                vec![single_line(&shown)]
+            };
+            if !node.field.multiline && breakable(&shown) {
+                cells(&single_line(&shown), true)
+                    .into_iter()
+                    .for_each(&mut add);
+            }
+            for paragraph in paragraphs {
+                let mut words = paragraph.split(' ').peekable();
+                while let Some(word) = words.next() {
+                    add(word);
+                    // With the space after it, in the word's font, as a line
+                    // shapes it.
+                    if words.peek().is_some() {
+                        add(&format!("{word} "));
+                    }
+                    if breakable(word) {
+                        clusters(word).into_iter().for_each(&mut add);
+                    }
+                }
+                add(&paragraph);
+            }
+        }
+        pieces
+    }
+
     /// The text drawn, as the fonts see it: tabs are drawn as spaces, and
     /// password fields draw none.
     fn text(&self) -> String {
@@ -259,6 +307,141 @@ impl<'n, 'a> Plan<'n, 'a> {
             .map(|c| if c == '\t' { ' ' } else { c })
             .filter(|c| !c.is_control())
             .collect()
+    }
+}
+
+/// Shaped answers for [`fill_form_shaped`]: the texts [`fill_pieces`]
+/// lists, shaped, and the lines [`fill_lines`] lists, shaped, with the
+/// fonts they were shaped with (`None` when it lists none).
+pub struct ShapedAnswers<'a> {
+    pub pieces: &'a [u8],
+    pub lines: Option<Shaped<'a>>,
+}
+
+/// For answers in scripts that need shaping ([`crate::needs_shaping`]): the
+/// texts the shape engine measures, one line each, for [`fill_lines`]; none
+/// when [`fill_form`] can draw the answers itself. Arguments and errors as
+/// for [`fill_form`].
+pub fn fill_pieces(
+    file: &Files,
+    values: &[(&str, &str)],
+    lock: bool,
+) -> Result<Vec<String>, Error> {
+    if file.is_empty() {
+        return Err(Error::NoInput);
+    }
+    let src = file.open(0)?;
+    let nodes = read(&src);
+    let plan = Plan::new(&src, &nodes, values, lock)?;
+    if !pdf_font::scripts::needs_shaping(&plan.text()) {
+        return Ok(Vec::new());
+    }
+    Ok(plan.pieces())
+}
+
+/// The lines filling draws, in order, laid out with `pieces` ([`fill_pieces`],
+/// shaped): what the shape engine shapes for [`fill_form_shaped`].
+/// [`Error::BadRequest`] for `pieces` that don't match.
+pub fn fill_lines(
+    file: &Files,
+    values: &[(&str, &str)],
+    lock: bool,
+    pieces: &[u8],
+) -> Result<Vec<String>, Error> {
+    if file.is_empty() {
+        return Err(Error::NoInput);
+    }
+    let src = file.open(0)?;
+    let nodes = read(&src);
+    let plan = Plan::new(&src, &nodes, values, lock)?;
+    let measure = Measure::of(&plan, pieces)?;
+    let defaults = Defaults::of(&src);
+    let mut lines = Vec::new();
+    for &(node, value) in &plan.redraw {
+        let shown = shown(&node.field, value);
+        for (_, widget) in &node.widgets {
+            let look = Look::of(&src, &node.dict, widget, &defaults);
+            lines.extend(
+                look.lines(&measure, &node.field, &shown)
+                    .into_iter()
+                    .map(|l| l.text),
+            );
+        }
+    }
+    Ok(lines)
+}
+
+/// [`fill_form`] for answers in scripts that need shaping, drawn as
+/// `answers` holds them. [`Error::BadRequest`] for `answers` that don't
+/// match the values.
+pub fn fill_form_shaped(
+    file: &Files,
+    values: &[(&str, &str)],
+    lock: bool,
+    answers: &ShapedAnswers<'_>,
+) -> Result<Vec<u8>, Error> {
+    fill(file, values, lock, None, Some(answers))
+}
+
+/// How answers are measured: by the face, or, for shaped answers, by the
+/// widths of their shaped paragraphs and words.
+enum Measure<'f> {
+    Face(&'f Face),
+    /// Texts, sorted, with their widths.
+    Shaped {
+        texts: Vec<String>,
+        widths: Vec<f32>,
+    },
+}
+
+impl Measure<'_> {
+    fn of(plan: &Plan<'_, '_>, pieces: &[u8]) -> Result<Measure<'static>, Error> {
+        let texts = plan.pieces();
+        let shaped = Lines::decode(pieces).ok_or(Error::BadRequest)?;
+        if shaped.lines.len() != texts.len() {
+            return Err(Error::BadRequest);
+        }
+        Ok(Measure::Shaped {
+            texts,
+            widths: shaped.lines.iter().map(|l| l.width).collect(),
+        })
+    }
+
+    /// Width of `text` at size 1: a paragraph or word as shaped, other text
+    /// as its words, each with the space after it, and a word broken as its
+    /// clusters.
+    fn width(&self, text: &str) -> f32 {
+        match self {
+            Measure::Face(face) => face.width(text),
+            Measure::Shaped { texts, widths, .. } => {
+                let get = |t: &str| {
+                    let at = texts.binary_search_by(|p| p.as_str().cmp(t)).ok();
+                    at.and_then(|i| widths.get(i).copied())
+                };
+                // A word as listed, or broken: its clusters.
+                let word = |w: &str| {
+                    get(w).unwrap_or_else(|| {
+                        clusters(w).into_iter().map(|c| get(c).unwrap_or(0.0)).sum()
+                    })
+                };
+                get(text).unwrap_or_else(|| {
+                    let space = get(" ").unwrap_or(0.0);
+                    let mut words = text.split(' ').peekable();
+                    let mut width = 0.0;
+                    while let Some(w) = words.next() {
+                        width += match words.peek() {
+                            Some(_) => get(&format!("{w} ")).unwrap_or_else(|| word(w) + space),
+                            None => word(w),
+                        };
+                    }
+                    width
+                })
+            }
+        }
+    }
+
+    fn shaped(&self) -> bool {
+        matches!(self, Measure::Shaped { .. })
     }
 }
 
@@ -280,17 +463,43 @@ pub fn fill_form(
     lock: bool,
     font: Option<&[u8]>,
 ) -> Result<Vec<u8>, Error> {
+    fill(file, values, lock, font, None)
+}
+
+fn fill(
+    file: &Files,
+    values: &[(&str, &str)],
+    lock: bool,
+    font: Option<&[u8]>,
+    answers: Option<&ShapedAnswers<'_>>,
+) -> Result<Vec<u8>, Error> {
     if file.is_empty() {
         return Err(Error::NoInput);
     }
     let src = file.open(0)?;
     let nodes = read(&src);
     let plan = Plan::new(&src, &nodes, values, lock)?;
-    let text = plan.text();
-    if pdf_font::scripts::needs_shaping(&text) {
-        return Err(Error::UnsupportedText);
-    }
-    let face = Face::for_text(&text, false, font)?;
+    let (face, measured) = match answers {
+        Some(answers) => {
+            let none = Lines::default().encode();
+            let lines = answers.lines.unwrap_or(Shaped {
+                fonts: &[],
+                lines: &none,
+            });
+            let face = Face::shaped(&lines, false)?;
+            (face, Some(Measure::of(&plan, answers.pieces)?))
+        }
+        None => {
+            let text = plan.text();
+            if pdf_font::scripts::needs_shaping(&text) {
+                return Err(Error::UnsupportedText);
+            }
+            (Face::for_text(&text, false, font)?, None)
+        }
+    };
+    let measure = measured.unwrap_or(Measure::Face(&face));
+    // The next shaped line to draw.
+    let mut next = 0;
     let Plan {
         changes,
         redraw,
@@ -340,7 +549,8 @@ pub fn fill_form(
         for (id, widget) in &node.widgets {
             let look = Look::of(&src, &node.dict, widget, &defaults);
             let xobject = importer.output().alloc();
-            let bbox = look.write(importer.output(), xobject, &face, &fonts, f, &shown);
+            let lines = look.lines(&measure, f, &shown);
+            let bbox = look.write(importer.output(), xobject, &face, &fonts, lines, &mut next)?;
             push(
                 &mut entries,
                 *id,
@@ -564,6 +774,11 @@ pub fn fill_form(
     // Locked, they still matter to widgets kept as annotations (`/AS`).
     for (id, set) in entries {
         importer.set_entries(id, set);
+    }
+    if let Face::Shaped { lines, .. } = &face {
+        if lines.lines.len() != next {
+            return Err(Error::BadRequest);
+        }
     }
     fonts.write(importer.output(), &face)?;
     importer.catalog();
@@ -1427,16 +1642,17 @@ impl Look {
         }
     }
 
-    /// Write the appearance of `value` as form XObject `id`; returns its box.
+    /// Write the appearance of `lines` as form XObject `id`; returns its
+    /// box. Shaped lines are drawn from `next` on.
     fn write(
         &self,
         out: &mut Output,
         id: Ref,
         face: &Face,
         fonts: &Fonts,
-        field: &Field,
-        value: &str,
-    ) -> [f32; 4] {
+        lines: Vec<Line>,
+        next: &mut usize,
+    ) -> Result<[f32; 4], Error> {
         let (w, h) = (self.width.max(0.0), self.height.max(0.0));
         let mut content = Content::new();
         if set_colour(&mut content, &self.background, false) {
@@ -1450,7 +1666,7 @@ impl Look {
                 .stroke();
         }
         content.begin_marked_content(Name(b"Tx"));
-        if self.flags & PASSWORD == 0 && !value.is_empty() {
+        if !lines.is_empty() {
             content.save_state();
             content
                 .rect(1.0, 1.0, (w - 2.0).max(0.0), (h - 2.0).max(0.0))
@@ -1459,7 +1675,29 @@ impl Look {
             if !set_colour(&mut content, &self.color, false) {
                 content.set_fill_gray(0.0);
             }
-            for text in self.layout(face, field, value) {
+            // One baseline for the widget's cells: the font of its first.
+            let cap = face.line_cap_height(*next);
+            for line in lines {
+                let (show, width) = match face {
+                    Face::Shaped { .. } => {
+                        let shaped = face.shaped_line(*next, line.text)?;
+                        *next += 1;
+                        shaped
+                    }
+                    _ => {
+                        let width = face.width(&line.text);
+                        (Show::Codes(face.encode(&line.text)), width)
+                    }
+                };
+                let x = line.x.unwrap_or_else(|| self.x_for(width * line.size));
+                // Centred on the cap height, as viewers draw single-line fields.
+                let y = line.y.unwrap_or((self.height - cap * line.size) / 2.0);
+                let text = Text {
+                    show,
+                    size: line.size,
+                    gray: 0.0,
+                    matrix: [1.0, 0.0, 0.0, 1.0, x, y],
+                };
                 draw_text(&mut content, &text);
             }
             content.restore_state();
@@ -1477,31 +1715,44 @@ impl Look {
         for (i, font) in fonts.names.iter().enumerate() {
             fs.pair(Name(format!("F{i}").as_bytes()), *font);
         }
-        bbox
+        Ok(bbox)
     }
 
-    /// The lines of `value`, placed in the widget.
-    fn layout(&self, face: &Face, field: &Field, value: &str) -> Vec<Text> {
-        let (w, h) = (self.width, self.height);
-        let cap = face.cap_height();
-        let line = |text: &str, size: f32, x: f32, y: f32| Text {
-            show: Show::Codes(face.encode(text)),
-            size,
-            gray: 0.0,
-            matrix: [1.0, 0.0, 0.0, 1.0, x, y],
-        };
-        let x_for = |width: f32| match self.quadding {
-            1 => (w - width) / 2.0,
-            2 => w - PADDING - width,
+    /// Where a line `width` wide starts, by `/Q`.
+    fn x_for(&self, width: f32) -> f32 {
+        match self.quadding {
+            1 => (self.width - width) / 2.0,
+            2 => self.width - PADDING - width,
             _ => PADDING,
+        }
+    }
+
+    /// The lines of `value` drawn in the widget: none for a password field.
+    /// Shaped text is broken inside words only where [`breakable`]; a comb
+    /// field draws its [`cells`], or, shaped and not [`breakable`], one
+    /// line, as its letters join.
+    fn lines(&self, measure: &Measure<'_>, field: &Field, value: &str) -> Vec<Line> {
+        if self.flags & PASSWORD != 0 || value.is_empty() {
+            return Vec::new();
+        }
+        let (w, h) = (self.width, self.height);
+        let line = |text: String, size: f32, y: Option<f32>| Line {
+            text,
+            size,
+            x: None,
+            y,
         };
+        let mut out = Vec::new();
         if field.multiline {
             let room = (w - 2.0 * PADDING).max(0.0);
             // Automatic size: the largest, to 12 pt, whose lines fit the box
-            // (the last line needs only its own size, not the leading).
+            // (the last line needs only its own size, not the leading), each
+            // as wide as it (a word that can't break may be wider).
             let fits = |size: f32| {
-                let lines = wrap(face, value, size, room).len().max(1) as f32;
-                size * (1.0 + (lines - 1.0) * LEADING) <= h - 2.0 * PADDING
+                let lines = wrap(measure, value, size, room);
+                let count = lines.len().max(1) as f32;
+                size * (1.0 + (count - 1.0) * LEADING) <= h - 2.0 * PADDING
+                    && lines.iter().all(|l| measure.width(l) * size <= room)
             };
             let size = if self.size > 0.0 {
                 self.size
@@ -1513,46 +1764,59 @@ impl Look {
                 size
             };
             let mut y = h - PADDING - size;
-            let mut out = Vec::new();
-            for text in wrap(face, value, size, room) {
+            for text in wrap(measure, value, size, room) {
                 if y < -size {
                     break;
                 }
-                out.push(line(&text, size, x_for(face.width(&text) * size), y));
+                out.push(line(text, size, Some(y)));
                 y -= size * LEADING;
             }
-            return out;
-        }
-        let value: String = value.chars().filter(|c| !c.is_control()).collect();
-        let unit = face.width(&value);
-        let comb = self.flags & COMB != 0 && field.max_len > 0;
-        let size = if self.size > 0.0 {
-            self.size
         } else {
-            let fit_height = (h - 2.0 * PADDING) / LEADING;
-            let fit_width = if unit > 0.0 && !comb {
-                (w - 2.0 * PADDING) / unit
+            let value = single_line(value);
+            let unit = measure.width(&value);
+            // Letters that join can't be split into cells.
+            let joined = measure.shaped() && !breakable(&value);
+            let comb = self.flags & COMB != 0 && field.max_len > 0 && !joined;
+            let size = if self.size > 0.0 {
+                self.size
             } else {
-                f32::MAX
+                let fit_height = (h - 2.0 * PADDING) / LEADING;
+                let fit_width = if unit > 0.0 && !comb {
+                    (w - 2.0 * PADDING) / unit
+                } else {
+                    f32::MAX
+                };
+                fit_height.min(fit_width).clamp(1.0, AUTO_SIZE)
             };
-            fit_height.min(fit_width).clamp(1.0, AUTO_SIZE)
-        };
-        // Centred on the cap height, as viewers draw single-line fields.
-        let y = (h - cap * size) / 2.0;
-        if comb {
-            let cell = w / field.max_len as f32;
-            return value
-                .chars()
-                .enumerate()
-                .map(|(i, c)| {
-                    let s = c.to_string();
-                    let x = cell * i as f32 + (cell - face.width(&s) * size) / 2.0;
-                    line(&s, size, x, y)
-                })
-                .collect();
+            if comb {
+                let cell = w / field.max_len as f32;
+                for (i, c) in cells(&value, measure.shaped()).into_iter().enumerate() {
+                    let s = c.to_owned();
+                    let x = cell * i as f32 + (cell - measure.width(&s) * size) / 2.0;
+                    out.push(Line {
+                        x: Some(x),
+                        ..line(s, size, None)
+                    });
+                }
+            } else {
+                out.push(line(value, size, None));
+            }
         }
-        vec![line(&value, size, x_for(unit * size), y)]
+        // Nothing to draw, nor to shape.
+        out.retain(|l| !l.text.trim().is_empty());
+        out
     }
+}
+
+/// A line of an answer, placed in its widget: `x` is set for comb cells,
+/// and otherwise follows `/Q` once the line's width is known; without `y`,
+/// a single line (or comb cell) is centred on the cap height of the font
+/// the widget's first line is drawn in.
+struct Line {
+    text: String,
+    size: f32,
+    x: Option<f32>,
+    y: Option<f32>,
 }
 
 /// Set the fill or stroke colour to `colour`'s 1, 3 or 4 components;
@@ -1570,18 +1834,33 @@ fn set_colour(content: &mut Content, colour: &[f32], stroke: bool) -> bool {
     true
 }
 
+/// The paragraphs of multiline `text`: split at its line breaks (`\r\n`
+/// counts as one), with tabs as spaces and other control characters left
+/// out.
+fn paragraphs(text: &str) -> Vec<String> {
+    text.replace("\r\n", "\n")
+        .split(['\n', '\r'])
+        .map(|p| {
+            p.chars()
+                .map(|c| if c == '\t' { ' ' } else { c })
+                .filter(|c| !c.is_control())
+                .collect()
+        })
+        .collect()
+}
+
+/// Single-line `text` as drawn: without control characters.
+fn single_line(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).collect()
+}
+
 /// `text` broken into lines no wider than `room` at `size`: at its line
-/// breaks, then between words, then inside a word too long for a line.
-fn wrap(face: &Face, text: &str, size: f32, room: f32) -> Vec<String> {
-    let fits = |s: &str| face.width(s) * size <= room;
+/// breaks, then between words, then between the clusters of a word too long
+/// for a line (shaped, only a word that [`breakable`] allows).
+fn wrap(measure: &Measure<'_>, text: &str, size: f32, room: f32) -> Vec<String> {
+    let fits = |s: &str| measure.width(s) * size <= room;
     let mut lines = Vec::new();
-    let text = text.replace("\r\n", "\n");
-    for paragraph in text.split(['\n', '\r']) {
-        let paragraph: String = paragraph
-            .chars()
-            .map(|c| if c == '\t' { ' ' } else { c })
-            .filter(|c| !c.is_control())
-            .collect();
+    for paragraph in paragraphs(text) {
         let mut current = String::new();
         for word in paragraph.split(' ') {
             let joined = if current.is_empty() {
@@ -1596,17 +1875,88 @@ fn wrap(face: &Face, text: &str, size: f32, room: f32) -> Vec<String> {
             if !current.is_empty() {
                 lines.push(std::mem::take(&mut current));
             }
-            for c in word.chars() {
-                current.push(c);
-                if !fits(&current) && current.chars().count() > 1 {
-                    current.pop();
-                    lines.push(std::mem::replace(&mut current, c.to_string()));
+            if measure.shaped() && !breakable(word) {
+                current = word.to_owned();
+                continue;
+            }
+            for cluster in clusters(word) {
+                let before = current.len();
+                current.push_str(cluster);
+                if !fits(&current) && before > 0 {
+                    current.truncate(before);
+                    lines.push(std::mem::replace(&mut current, cluster.to_owned()));
                 }
             }
         }
         lines.push(current);
     }
     lines
+}
+
+/// Whether a word may break inside: not in scripts whose letters join or
+/// reorder across a break (Hebrew, Arabic and the scripts after it to
+/// Sinhala, and their presentation forms). Scripts written without spaces
+/// between words (Chinese, Japanese, Korean, Thai, Lao, Khmer, Myanmar)
+/// break between clusters, as Latin text too long for a line does.
+fn breakable(word: &str) -> bool {
+    !word
+        .chars()
+        .any(|c| matches!(u32::from(c), 0x590..=0xDFF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF))
+}
+
+/// Whether `c` is drawn on or beside the character before it: a combining
+/// mark, a vowel sign, a joiner or a variation selector.
+fn mark(c: char) -> bool {
+    matches!(u32::from(c), 0x300..=0x36F | 0x483..=0x489 | 0xE30..=0xE3A | 0xE45..=0xE4E | 0xEB0..=0xEBC | 0xEC6 | 0xEC8..=0xECE | 0x102B..=0x103E | 0x1056..=0x1059 | 0x105E..=0x1060 | 0x1062..=0x1064 | 0x1067..=0x106D | 0x1071..=0x1074 | 0x1082..=0x108D | 0x108F | 0x109A..=0x109D | 0x1160..=0x11FF | 0x17B4..=0x17D3 | 0x17DD | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x200C..=0x200D | 0x20D0..=0x20FF | 0x3099..=0x309A | 0xA9E5 | 0xAA7B..=0xAA7D | 0xFE00..=0xFE0F | 0xFE20..=0xFE2F | 0xE0100..=0xE01EF)
+}
+
+/// Whether `c` ties the character after it to the one before: a Myanmar
+/// virama or Khmer coeng, stacking the next consonant under it.
+fn joiner(c: char) -> bool {
+    matches!(u32::from(c), 0x1039 | 0x17D2)
+}
+
+/// `word` split where a line may break: before each character but the
+/// [`mark`]s, closing punctuation and quotes, small kana, iteration marks
+/// and ellipses (which a line mustn't start with), and the characters a
+/// joiner (Khmer coeng, Myanmar virama, a Thai or Lao vowel written before
+/// its consonant, opening punctuation and quotes) ties to the one after.
+fn clusters(word: &str) -> Vec<&str> {
+    let attaches = |c: char| {
+        mark(c)
+            || matches!(u32::from(c), 0x2019 | 0x201D | 0x2025..=0x2026 | 0x3001..=0x3002 | 0x3005 | 0x3009 | 0x300B | 0x300D | 0x300F | 0x3011 | 0x3015 | 0x3017 | 0x3019 | 0x301B | 0x3041 | 0x3043 | 0x3045 | 0x3047 | 0x3049 | 0x3063 | 0x3083 | 0x3085 | 0x3087 | 0x308E | 0x309D..=0x309E | 0x30A1 | 0x30A3 | 0x30A5 | 0x30A7 | 0x30A9 | 0x30C3 | 0x30E3 | 0x30E5 | 0x30E7 | 0x30EE | 0x30F5..=0x30F6 | 0x30FB..=0x30FE | 0xFF01 | 0xFF09 | 0xFF0C | 0xFF0E | 0xFF1A..=0xFF1B | 0xFF1F | 0xFF3D | 0xFF5D)
+    };
+    let ties = |c: char| {
+        joiner(c)
+            || matches!(u32::from(c), 0xE40..=0xE44 | 0xEC0..=0xEC4 | 0x2018 | 0x201C | 0x3008 | 0x300A | 0x300C | 0x300E | 0x3010 | 0x3014 | 0x3016 | 0x3018 | 0x301A | 0xFF08 | 0xFF3B | 0xFF5B)
+    };
+    split(word, attaches, ties)
+}
+
+/// `text` split before each character but those `attaches` keeps with the
+/// one before, and those after a character `ties` keeps with the next.
+fn split(text: &str, attaches: impl Fn(char) -> bool, ties: impl Fn(char) -> bool) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut tied = false;
+    for (at, c) in text.char_indices() {
+        if at > start && !attaches(c) && !tied {
+            out.push(&text[start..at]);
+            start = at;
+        }
+        tied = ties(c);
+    }
+    if start < text.len() {
+        out.push(&text[start..]);
+    }
+    out
+}
+
+/// A comb field's cells: a character each, as viewers draw them; shaped,
+/// a character with its [`mark`]s, and the consonant a [`joiner`] stacks
+/// under it, so they stay together.
+fn cells(value: &str, shaped: bool) -> Vec<&str> {
+    split(value, |c| shaped && mark(c), |c| shaped && joiner(c))
 }
 
 /// Font size and fill colour of a default appearance string (`/DA`,
@@ -1858,10 +2208,217 @@ mod tests {
         build(&objects, &[stream])
     }
 
+    /// `texts` shaped with the bundled fonts they need: the fonts used and
+    /// the encoded lines.
+    fn shape_all(texts: &[String]) -> (Vec<Vec<u8>>, Vec<u8>) {
+        let names = pdf_font::scripts::fonts_for(&texts.join("\n"), false);
+        let files: Vec<Vec<u8>> = names
+            .iter()
+            .map(|n| {
+                let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../../web/src/platform/fonts")
+                    .join(format!("{n}.woff"));
+                std::fs::read(path).unwrap()
+            })
+            .collect();
+        let refs: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+        let strs: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let (lines, used) = text_shape::shape(&refs, &strs, None).unwrap();
+        (
+            used.iter().map(|&i| files[i].clone()).collect(),
+            lines.encode(),
+        )
+    }
+
+    #[test]
+    fn fills_answers_that_need_shaping() {
+        let pdf = files(form_pdf());
+        // Plain answers are drawn as before, with nothing to shape.
+        assert_eq!(fill_pieces(&pdf, &[("name", "Ada")], false), Ok(vec![]));
+        let arabic = "مرحبا بكم في هذا النموذج الطويل مرحبا بكم في هذا النموذج الطويل";
+        let values = [("name", "नमस्ते दुनिया"), ("notes", arabic)];
+        assert_eq!(
+            fill_form(&pdf, &values, false, None),
+            Err(Error::UnsupportedText)
+        );
+        let pieces = fill_pieces(&pdf, &values, true).unwrap();
+        for piece in ["नमस्ते", "नमस्ते ", "दुनिया", " "] {
+            assert!(pieces.contains(&piece.to_owned()), "{piece}");
+        }
+        // The last word of a paragraph has no space after it.
+        assert!(!pieces.contains(&"दुनिया ".to_owned()));
+        let (_, measured) = shape_all(&pieces);
+        let lines = fill_lines(&pdf, &values, true, &measured).unwrap();
+        // The long answer wraps between words, in its 200 point box; locking
+        // draws the stored choice too.
+        let (last, wrapped) = lines.split_last().unwrap();
+        assert_eq!(lines[0], "नमस्ते दुनिया");
+        assert!(wrapped.len() > 2, "{lines:?}");
+        assert_eq!(wrapped[1..].join(" "), arabic);
+        assert_eq!(last, "India");
+        let (fonts, shaped) = shape_all(&lines);
+        let refs: Vec<&[u8]> = fonts.iter().map(Vec::as_slice).collect();
+        let answers = ShapedAnswers {
+            pieces: &measured,
+            lines: Some(Shaped {
+                fonts: &refs,
+                lines: &shaped,
+            }),
+        };
+        let out = fill_form_shaped(&pdf, &values, true, &answers).unwrap();
+        qpdf_check(&out);
+        let text = String::from_utf8_lossy(&out).into_owned();
+        assert_eq!(
+            text.matches("/ActualText").count(),
+            lines.len(),
+            "a span per line"
+        );
+        assert!(!text.contains("/AcroForm"));
+        // Each line is centred on its own font: the Latin one on the Latin font.
+        let (mixed_fonts, mixed) = shape_all(&["Ada".to_owned(), "नई".to_owned()]);
+        let mixed_refs: Vec<&[u8]> = mixed_fonts.iter().map(Vec::as_slice).collect();
+        let face = Face::shaped(
+            &Shaped {
+                fonts: &mixed_refs,
+                lines: &mixed,
+            },
+            false,
+        )
+        .unwrap();
+        assert_ne!(face.line_cap_height(0), face.line_cap_height(1));
+
+        // Lines or widths that don't match the answers are refused.
+        let one = shape_all(&lines[..1]).1;
+        let fewer = ShapedAnswers {
+            lines: Some(Shaped {
+                fonts: &refs,
+                lines: &one,
+            }),
+            ..answers
+        };
+        assert_eq!(
+            fill_form_shaped(&pdf, &values, true, &fewer),
+            Err(Error::BadRequest)
+        );
+        let none = ShapedAnswers {
+            lines: None,
+            ..answers
+        };
+        assert_eq!(
+            fill_form_shaped(&pdf, &values, true, &none),
+            Err(Error::BadRequest)
+        );
+        let other = shape_all(&pieces[1..]).1;
+        assert_eq!(
+            fill_lines(&pdf, &values, true, &other),
+            Err(Error::BadRequest)
+        );
+    }
+
+    #[test]
+    fn shrinks_a_word_that_cannot_break_to_fit() {
+        let pdf = files(custom(
+            "/DA (/Helv 0 Tf 0 g)",
+            &["<< /FT /Tx /Ff 4096 /T (notes) /Type /Annot /Subtype /Widget /Rect [10 100 110 200] >>"],
+        ));
+        let values = [("notes", "والمستشفياتوالمستشفيات")];
+        let pieces = fill_pieces(&pdf, &values, false).unwrap();
+        let (_, measured) = shape_all(&pieces);
+        let lines = fill_lines(&pdf, &values, false, &measured).unwrap();
+        assert_eq!(lines, [values[0].1]);
+        let (fonts, shaped) = shape_all(&lines);
+        let refs: Vec<&[u8]> = fonts.iter().map(Vec::as_slice).collect();
+        let answers = ShapedAnswers {
+            pieces: &measured,
+            lines: Some(Shaped {
+                fonts: &refs,
+                lines: &shaped,
+            }),
+        };
+        let out = fill_form_shaped(&pdf, &values, false, &answers).unwrap();
+        let text = String::from_utf8_lossy(&out);
+        let size: f32 = text
+            .split(" Tf")
+            .next()
+            .and_then(|before| before.rsplit(' ').next())
+            .unwrap()
+            .parse()
+            .unwrap();
+        // One line fits the height at 12 pt, but not the width.
+        assert!((MIN_SIZE..12.0).contains(&size), "{size}");
+    }
+
+    #[test]
+    fn puts_a_cluster_in_each_comb_cell_unless_letters_join() {
+        let pdf = files(custom(
+            "/DA (/Helv 10 Tf 0 g)",
+            &["<< /FT /Tx /Ff 16777216 /MaxLen 8 /T (code) /Type /Annot /Subtype /Widget /Rect [10 50 190 70] >>"],
+        ));
+        let lines = |value: &str| {
+            let values = [("code", value)];
+            let pieces = fill_pieces(&pdf, &values, false).unwrap();
+            fill_lines(&pdf, &values, false, &shape_all(&pieces).1).unwrap()
+        };
+        assert_eq!(lines("สวัสดี"), ["ส", "วั", "ส", "ดี"]);
+        // Plain, a character per cell, as viewers draw them.
+        assert_eq!(cells("O’Neil", false).len(), 6);
+        assert_eq!(cells("“A”", true), ["“", "A", "”"]);
+        assert_eq!(cells("ក្កក", true), ["ក្ក", "ក"]);
+        // Kana keep their cells too (the CJK fonts are cut at build time).
+        assert!(breakable("ヤマダ"));
+        assert_eq!(cells("ヤマダ", true), ["ヤ", "マ", "ダ"]);
+        assert_eq!(lines("مرحبا"), ["مرحبا"]);
+    }
+
+    #[test]
+    fn breaks_shaped_text_without_spaces_and_keeps_comb_cells() {
+        let pdf = files(custom(
+            "/DA (/Helv 10 Tf 0 g)",
+            &[
+                "<< /FT /Tx /Ff 4096 /T (notes) /Type /Annot /Subtype /Widget /Rect [10 100 110 300] >>",
+                "<< /FT /Tx /Ff 16777216 /MaxLen 9 /T (code) /Type /Annot /Subtype /Widget /Rect [10 50 190 70] >>",
+            ],
+        ));
+        let thai = "สวัสดีครับยินดีต้อนรับสู่แบบฟอร์มนี้".repeat(3);
+        let values = [("notes", thai.as_str()), ("code", "123456789")];
+        let pieces = fill_pieces(&pdf, &values, false).unwrap();
+        let (_, measured) = shape_all(&pieces);
+        let lines = fill_lines(&pdf, &values, false, &measured).unwrap();
+        // Thai, written without spaces, breaks between clusters in its
+        // 100 point box: no mark starts a line.
+        let (wrapped, cells) = lines.split_at(lines.len() - 9);
+        assert!(wrapped.len() > 2, "{lines:?}");
+        assert_eq!(wrapped.concat(), thai);
+        for line in wrapped {
+            let first = line.chars().next().unwrap();
+            assert!(!matches!(u32::from(first), 0xE30..=0xE3A | 0xE45..=0xE4E));
+        }
+        // The plain comb answer keeps a digit per cell.
+        assert_eq!(cells, ["1", "2", "3", "4", "5", "6", "7", "8", "9"]);
+        let (fonts, shaped) = shape_all(&lines);
+        let refs: Vec<&[u8]> = fonts.iter().map(Vec::as_slice).collect();
+        let answers = ShapedAnswers {
+            pieces: &measured,
+            lines: Some(Shaped {
+                fonts: &refs,
+                lines: &shaped,
+            }),
+        };
+        qpdf_check(&fill_form_shaped(&pdf, &values, false, &answers).unwrap());
+        // Words of joining scripts aren't broken.
+        assert_eq!(clusters("ab\u{301}c"), ["a", "b\u{301}", "c"]);
+        assert_eq!(clusters("เก"), ["เก"]);
+        assert_eq!(clusters("กา"), ["กา"]);
+        assert_eq!(clusters("「表」。"), ["「表」。"]);
+        assert_eq!(clusters("“你”…人々"), ["“你”…", "人々"]);
+        assert_eq!(clusters("申请"), ["申", "请"]);
+        assert!(breakable("สวัสดี") && breakable("中文") && !breakable("نموذج"));
+    }
+
     #[test]
     fn wraps_tabs_and_windows_line_breaks() {
         let face = Face::for_text("", false, None).unwrap();
-        let lines = wrap(&face, "Item\tQty\r\nApples\t3", 10.0, 500.0);
+        let lines = wrap(&Measure::Face(&face), "Item\tQty\r\nApples\t3", 10.0, 500.0);
         assert_eq!(lines, ["Item Qty", "Apples 3"]);
     }
 

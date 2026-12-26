@@ -520,6 +520,54 @@ pub fn fill_form(
     pdf_ops::fill_form(&single(data), &values, lock, font.as_deref()).map_err(to_js)
 }
 
+/// For answers in scripts that need shaping, the texts the shape engine
+/// measures, joined by `\n`; empty when `fill_form` draws the answers
+/// itself. Arguments as for `fill_form`.
+#[wasm_bindgen]
+pub fn fill_pieces(data: Vec<u8>, values: &str, lock: bool) -> Result<String, JsError> {
+    let pieces = pdf_ops::fill_pieces(&single(data), &field_values(values)?, lock);
+    Ok(pieces.map_err(to_js)?.join("\n"))
+}
+
+/// The lines filling draws, joined by `\n`, laid out with `pieces`
+/// (`fill_pieces`, shaped): what the shape engine shapes for
+/// `fill_form_shaped`.
+#[wasm_bindgen]
+pub fn fill_lines(
+    data: Vec<u8>,
+    values: &str,
+    lock: bool,
+    pieces: Vec<u8>,
+) -> Result<String, JsError> {
+    let lines = pdf_ops::fill_lines(&single(data), &field_values(values)?, lock, &pieces);
+    Ok(lines.map_err(to_js)?.join("\n"))
+}
+
+/// `fill_form` for answers that need shaping: `pieces` as for `fill_lines`,
+/// and `lines` the lines it lists, shaped with `fonts` (none when it lists
+/// none).
+#[wasm_bindgen]
+pub fn fill_form_shaped(
+    data: Vec<u8>,
+    values: &str,
+    lock: bool,
+    pieces: Vec<u8>,
+    fonts: Vec<u8>,
+    font_lengths: Vec<u32>,
+    lines: Option<Vec<u8>>,
+) -> Result<Vec<u8>, JsError> {
+    let values = field_values(values)?;
+    let fonts = split_files(&fonts, &font_lengths)?;
+    let answers = pdf_ops::ShapedAnswers {
+        pieces: &pieces,
+        lines: lines.as_deref().map(|lines| pdf_ops::Shaped {
+            fonts: &fonts,
+            lines,
+        }),
+    };
+    pdf_ops::fill_form_shaped(&single(data), &values, lock, &answers).map_err(to_js)
+}
+
 /// The lines of the text marks `texts` (NUL-separated, in mark order),
 /// joined by `\n`: what the shape engine shapes for `place_marks`' `shaped`,
 /// and what `stamp_font` and `needs_shaping` are asked about.

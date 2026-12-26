@@ -21,6 +21,7 @@ import type {
   ShapedStamp,
   SplitResult,
   WatermarkOptions,
+  WithFile,
 } from './worker';
 
 export type {
@@ -144,6 +145,32 @@ export function pageTexts(
 /** The form fields of a PDF; empty when it has no form. The buffer is transferred. */
 export function formFields(file: ArrayBuffer, call?: CallOptions): Promise<FormField[]> {
   return client.call('formFields', [file], [file], call);
+}
+
+/**
+ * For answers in scripts that need shaping (ADR 0031): the texts the shape engine measures, one
+ * line each; none when `fillForm` draws the answers itself. The buffer is transferred, and
+ * comes back as `file`.
+ */
+export function fillPieces(
+  file: ArrayBuffer,
+  options: FillOptions,
+  call?: CallOptions,
+): Promise<WithFile<string[]>> {
+  return client.call('fillPieces', [file, options], [file], call);
+}
+
+/**
+ * The lines filling draws, laid out with `pieces` (`fillPieces`, shaped): what the shape engine
+ * shapes for `fillForm`'s `shaped.lines`. The buffer is transferred, and comes back as `file`.
+ */
+export function fillLines(
+  file: ArrayBuffer,
+  options: FillOptions,
+  pieces: Uint8Array,
+  call?: CallOptions,
+): Promise<WithFile<string[]>> {
+  return client.call('fillLines', [file, options, pieces], [file], call);
 }
 
 /**

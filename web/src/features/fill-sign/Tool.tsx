@@ -10,8 +10,11 @@ import { ResultCard } from '@/components/ResultCard';
 import { Status } from '@/components/Status';
 import { ToolLayout } from '@/components/ToolLayout';
 import {
+  type FillOptions,
   type FormField,
   fillForm,
+  fillLines,
+  fillPieces,
   formFields,
   markLines,
   needsShaping,
@@ -25,6 +28,7 @@ import { useNearRows } from '@/hooks/useNearRows';
 import { useOpenDocument } from '@/hooks/useOpenDocument';
 import { useSingleFile } from '@/hooks/useSingleFile';
 import { isPdf, readWith, stripExtension } from '@/platform/files';
+import type { CallOptions } from '@/platform/worker-rpc';
 import { FieldBox } from './components/FieldBox';
 import { MarkView } from './components/MarkView';
 import { PageView } from './components/PageView';
@@ -63,10 +67,35 @@ const SIGNATURE_WIDTH = 150;
 /** Where a box is placed in a widget: `[x, y, w, h]` in points. */
 type Box = [number, number, number, number];
 
-/** The page most in view inside `root`, and the middle of its part in view, in page points. */
+/**
+ * Fill `data`'s form (transferred): answers in scripts that need shaping are measured and shaped
+ * by the shape engine first (ADR 0031). With `lock`, the `stored` answers count too, as locking
+ * may draw them anew. The file goes to the PDF worker and back, never copied.
+ */
+async function fillAnswers(
+  data: ArrayBuffer,
+  fill: FillOptions,
+  stored: string[],
+  call: CallOptions,
+): Promise<Uint8Array> {
+  const answers = [...Object.values(fill.values), ...(fill.lock ? stored : [])];
+  if (!(await needsShaping(answers.join('\n')))) return fillForm(data, fill, call);
+  const pieces = await fillPieces(data, fill, call);
+  if (pieces.result.length === 0) return fillForm(buffer(pieces.file), fill, call);
+  const measured = await shape(pieces.result, false, call);
+  const lines = await fillLines(buffer(pieces.file), fill, measured.lines, call);
+  const shaped = lines.result.length > 0 ? await shape(lines.result, false, call) : undefined;
+  const answered = {
+    ...fill,
+    shaped: { pieces: measured.lines, ...(shaped && { lines: shaped }) },
+  };
+  return fillForm(buffer(lines.file), answered, call);
+}
+
 /** Pages rendered beyond the viewport, above and below: pictures load 600 px ahead. */
 const MARGIN = 1600;
 
+/** The page most in view inside `root`, and the middle of its part in view, in page points. */
 function inView(root: HTMLElement, sizes: [number, number][]) {
   // Below the sticky bar of tools: the part of the window the pages show in.
   const edge = root.querySelector('[role="toolbar"]')?.getBoundingClientRect().bottom ?? 0;
@@ -273,7 +302,8 @@ export default function FillSign() {
     job.run(async (call) => {
       let data = await file.arrayBuffer();
       if (Object.keys(fill.values).length > 0 || fill.lock) {
-        data = buffer(await fillForm(data, fill, call));
+        const stored = fields.map((f) => f.value);
+        data = buffer(await fillAnswers(data, fill, stored, call));
       }
       if (marks.length === 0) return new Uint8Array(data);
       // Text in scripts that need shaping goes through the shape engine first (ADR 0021).

@@ -131,3 +131,14 @@ test('renders only the pages near view of a long PDF, keeping those with marks',
   await expect(page.getByRole('region', { name: 'Page 150', exact: true })).not.toBeAttached();
   expect(await sheets.count()).toBeLessThan(20);
 });
+
+test('fills answers in scripts that need shaping, and locks them', async ({ page }) => {
+  await open(page);
+  await page.getByRole('textbox', { name: 'name', exact: true }).fill('नमस्ते दुनिया');
+  await page.getByRole('checkbox', { name: /Lock the answers/ }).check();
+  const pdf = await save(page);
+  // Drawn into the page in the bundled Devanagari font, the form removed.
+  expect(pdf).toMatch(/NotoSansDevanagari/);
+  expect(pdf).not.toMatch(/\/AcroForm/);
+  expect(pdf).toMatch(/\/ActualText/);
+});
