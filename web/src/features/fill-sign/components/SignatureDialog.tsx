@@ -66,8 +66,8 @@ export function SignatureDialog({ open, onClose, onDone }: Props) {
     try {
       const bitmap = await createImageBitmap(file);
       const aspect = bitmap.width / bitmap.height;
+      onDone({ data: await embeddable(file, bitmap), aspect });
       bitmap.close();
-      onDone({ data: await file.arrayBuffer(), aspect });
     } catch {
       setError("That picture can't be read. Try a JPEG or PNG.");
     } finally {
@@ -149,12 +149,41 @@ export function SignatureDialog({ open, onClose, onDone }: Props) {
 }
 
 /** Drawing on a canvas with smoothed strokes, and exporting what was drawn, cropped. */
+/**
+ * The picture's bytes as the PDF engine embeds them: a JPEG or PNG as it is, any other format the
+ * browser reads (WebP, GIF, AVIF…) drawn again as a PNG.
+ */
+async function embeddable(file: File, bitmap: ImageBitmap): Promise<ArrayBuffer> {
+  const data = await file.arrayBuffer();
+  const head = new Uint8Array(data, 0, Math.min(4, data.byteLength));
+  const jpeg = head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
+  const png = head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47;
+  if (jpeg || png) return data;
+  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('No 2D canvas');
+  context.drawImage(bitmap, 0, 0);
+  return (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer();
+}
+
 function useSignaturePad(ink: Ink) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const bounds = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const [empty, setEmpty] = useState(true);
   // A stroke under way: other pointers (a palm, a second finger) don't start one.
   const stroking = useRef(false);
+
+  // A new ink recolours what's drawn, so a signature is one colour.
+  useEffect(() => {
+    const element = canvas.current;
+    const context = element?.getContext('2d');
+    if (!element || !context || !bounds.current) return;
+    context.save();
+    context.globalCompositeOperation = 'source-in';
+    context.fillStyle = `rgb(${INKS[ink].map((c) => Math.round(c * 255)).join(' ')})`;
+    context.fillRect(0, 0, element.width, element.height);
+    context.restore();
+  }, [ink]);
 
   const clear = useRef(() => {
     const element = canvas.current;

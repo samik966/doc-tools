@@ -255,6 +255,7 @@ function MarkTools({
 }) {
   const tools = useRef<HTMLDivElement>(null);
   // Keep the tools inside the page: shift them back from either edge.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: measured again as the mark moves or resizes, not on every render.
   useLayoutEffect(() => {
     const element = tools.current;
     const sheet = element?.closest('[data-page]');
@@ -269,7 +270,7 @@ function MarkTools({
     const r = element.getBoundingClientRect();
     const shift = Math.max(Math.min(s.right - r.right, 0), s.left - r.left);
     if (shift) element.style.translate = `${shift}px 0`;
-  });
+  }, [mark.x, mark.y, mark.w, mark.h, mark.kind === 'text' && mark.size]);
   return (
     // Presses on the tools stay with them: they neither drag the mark nor deselect it.
     <div ref={tools} className={styles.tools} onPointerDown={(e) => e.stopPropagation()}>

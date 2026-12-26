@@ -62,16 +62,21 @@ type Box = [number, number, number, number];
 
 /** The page most in view inside `root`, and the middle of its part in view, in page points. */
 function inView(root: HTMLElement, sizes: [number, number][]) {
-  let best = { page: 0, x: 0, y: 0, seen: 0 };
+  // Below the sticky bar of tools: the part of the window the pages show in.
+  const edge = root.querySelector('[role="toolbar"]')?.getBoundingClientRect().bottom ?? 0;
+  let best = { page: 0, x: 0, y: 0, seen: Number.NEGATIVE_INFINITY };
   for (const sheet of root.querySelectorAll<HTMLElement>('[data-page]')) {
     const r = sheet.getBoundingClientRect();
-    const top = Math.max(r.top, 0);
+    const top = Math.max(r.top, edge);
     const bottom = Math.min(r.bottom, innerHeight);
+    // How much shows; when none does, how far it is (negative), so the nearest page wins.
     const seen = bottom - top;
     if (seen <= best.seen) continue;
     const page = Number(sheet.dataset.page);
     const scale = (sizes[page]?.[0] ?? 0) / r.width;
-    best = { page, x: (r.width / 2) * scale, y: ((top + bottom) / 2 - r.top) * scale, seen };
+    // The middle of the part that shows, or of the page when none does.
+    const middle = seen > 0 ? (top + bottom) / 2 - r.top : r.height / 2;
+    best = { page, x: (r.width / 2) * scale, y: middle * scale, seen };
   }
   return best;
 }
@@ -216,8 +221,12 @@ export default function FillSign() {
     const target = signing;
     setSigning(null);
     if (!target || !viewer.current) return;
-    const at = target.box ? { x: 0, y: 0 } : inView(viewer.current, sizes);
-    placeSignature(next, target.page, at, target.box);
+    if (target.box) placeSignature(next, target.page, { x: 0, y: 0 }, target.box);
+    else {
+      // The page in view now: the pages may have scrolled behind the dialog.
+      const at = inView(viewer.current, sizes);
+      placeSignature(next, at.page, at);
+    }
   };
 
   const changed = changedValues(fields, values);

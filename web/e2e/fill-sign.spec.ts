@@ -103,6 +103,11 @@ test('uses a picture as the signature, and explains one that cannot be read', as
   await expect(page.getByRole('alert')).toContainText("can't be read");
   await page.getByLabel(/A photo or scan/).setInputFiles(fixture('drawing.png'));
   await expect(page.getByRole('button', { name: 'Signature on the page' })).toHaveCount(1);
+  // A format the engine doesn't embed (WebP) is drawn again as a PNG, so it saves too.
+  await page.getByRole('button', { name: 'New signature' }).click();
+  await page.getByLabel(/A photo or scan/).setInputFiles(fixture('animated.webp'));
+  await expect(page.getByRole('button', { name: 'Signature on the page' })).toHaveCount(2);
   const pdf = await save(page);
   expect(pdf).toContain('/SMask');
+  expect(pdf.match(/\/Subtype ?\/Image/g)?.length).toBeGreaterThanOrEqual(3);
 });

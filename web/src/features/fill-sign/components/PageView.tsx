@@ -45,7 +45,8 @@ export function PageView({ index, size, render, children, onBackground }: Props)
       );
       render(width, controller.signal).then(
         (bitmap) => {
-          pending = undefined;
+          // A newer load may hold `pending` by now: leave it to that one.
+          if (pending === controller) pending = undefined;
           if (controller.signal.aborted) return bitmap.close();
           picture.width = bitmap.width;
           picture.height = bitmap.height;
@@ -55,7 +56,8 @@ export function PageView({ index, size, render, children, onBackground }: Props)
           setFailed(false);
         },
         () => {
-          pending = undefined;
+          // A newer load may hold `pending` by now: leave it to that one.
+          if (pending === controller) pending = undefined;
           if (!controller.signal.aborted) setFailed(true);
         },
       );
