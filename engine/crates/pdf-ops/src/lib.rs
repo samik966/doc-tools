@@ -22,6 +22,7 @@ mod images;
 mod import;
 mod info;
 mod input;
+mod marks;
 mod merge;
 mod organize;
 mod pictures;
@@ -41,6 +42,7 @@ pub use images::{can_embed, images_from_flat, images_to_pdf, kind as image_kind,
 pub use import::{Geometry, Importer, NamedDests, Output, PageSpec};
 pub use info::page_count;
 pub use input::{groups_from_flat, split_flat, Files};
+pub use marks::{place_marks, text_lines, Mark, MarkKind, Marks, ASCENT, LINE_HEIGHT};
 pub use merge::merge;
 pub use organize::organize;
 pub use pictures::{Picture, Pictures, Source as PictureSource};

@@ -176,7 +176,7 @@ fn write_page(out: &mut Output, xobject: Ref, image: Info, layout: Layout) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_util::{fixture, page_count, qpdf_check};
+    use crate::test_util::{fixture, page_count, qpdf_check, zlib_stored};
     use hayro_syntax::object::{Dict, Rect as SrcRect, Stream};
 
     const FIT: Layout = Layout {
@@ -187,22 +187,6 @@ mod tests {
         paper: Some((595.28, 841.89)),
         margin: 36.0,
     };
-
-    /// A zlib stream holding `data` in one stored (uncompressed) deflate block.
-    fn zlib_stored(data: &[u8]) -> Vec<u8> {
-        let len = u16::try_from(data.len()).unwrap();
-        let mut out = vec![0x78, 0x01, 0x01];
-        out.extend_from_slice(&len.to_le_bytes());
-        out.extend_from_slice(&(!len).to_le_bytes());
-        out.extend_from_slice(data);
-        let (mut a, mut b) = (1u32, 0u32);
-        for &byte in data {
-            a = (a + u32::from(byte)) % 65521;
-            b = (b + a) % 65521;
-        }
-        out.extend_from_slice(&((b << 16) | a).to_be_bytes());
-        out
-    }
 
     fn media_box(pdf: &[u8], page: usize) -> (f64, f64) {
         let doc = hayro_syntax::Pdf::new(pdf.to_vec()).unwrap();

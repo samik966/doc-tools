@@ -10,6 +10,8 @@ import type {
   Encryption,
   FillOptions,
   FormField,
+  MarkOptions,
+  MarkSpec,
   OrganizedPage,
   PageLayout,
   PageNumberOptions,
@@ -26,6 +28,8 @@ export type {
   Encryption,
   FillOptions,
   FormField,
+  MarkOptions,
+  MarkSpec,
   OrganizedPage,
   PageLayout,
   PageNumberOptions,
@@ -152,6 +156,24 @@ export function fillForm(
   call?: CallOptions,
 ): Promise<Uint8Array> {
   return client.call('fillForm', [file, options], [file], call);
+}
+
+/** The lines of text marks' `texts`, in order: what the shape engine shapes for `placeMarks`. */
+export function markLines(texts: string[]): Promise<string[]> {
+  return client.call('markLines', [texts]);
+}
+
+/**
+ * Place text, ticks, crosses and pictures (a signature) on pages, as part of the pages. The
+ * buffers, the file's and the pictures', are transferred.
+ */
+export function placeMarks(
+  file: ArrayBuffer,
+  options: MarkOptions,
+  call?: CallOptions,
+): Promise<Uint8Array> {
+  const pictures = options.marks.flatMap((m) => (m.kind === 'picture' ? [m.image] : []));
+  return client.call('placeMarks', [file, options], [file, ...pictures], call);
 }
 
 /** Add a semi-transparent text watermark to every page. The buffer is transferred. */
