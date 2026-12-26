@@ -69,15 +69,17 @@ type Box = [number, number, number, number];
 
 /**
  * `fill` ready for `fillForm`: answers in scripts that need shaping are measured and shaped by
- * the shape engine first (ADR 0031). Stored answers that locking draws anew count too, so with
- * `lock` the engine is always asked.
+ * the shape engine first (ADR 0031). With `lock`, the `stored` answers count too, as locking may
+ * draw them anew.
  */
 async function shapedAnswers(
   data: ArrayBuffer,
   fill: FillOptions,
+  stored: string[],
   call: CallOptions,
 ): Promise<FillOptions> {
-  if (!fill.lock && !(await needsShaping(Object.values(fill.values).join('\n')))) return fill;
+  const answers = [...Object.values(fill.values), ...(fill.lock ? stored : [])];
+  if (!(await needsShaping(answers.join('\n')))) return fill;
   const pieces = await fillPieces(data, fill, call);
   if (pieces.length === 0) return fill;
   const measured = await shape(pieces, false, call);
@@ -296,7 +298,18 @@ export default function FillSign() {
     job.run(async (call) => {
       let data = await file.arrayBuffer();
       if (Object.keys(fill.values).length > 0 || fill.lock) {
-        data = buffer(await fillForm(data, await shapedAnswers(data, fill, call), call));
+        data = buffer(
+          await fillForm(
+            data,
+            await shapedAnswers(
+              data,
+              fill,
+              fields.map((f) => f.value),
+              call,
+            ),
+            call,
+          ),
+        );
       }
       if (marks.length === 0) return new Uint8Array(data);
       // Text in scripts that need shaping goes through the shape engine first (ADR 0021).

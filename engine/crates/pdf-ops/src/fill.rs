@@ -1894,19 +1894,20 @@ fn breakable(word: &str) -> bool {
 }
 
 /// `word` split where a line may break: before each character but the
-/// marks that attach to the one before, and the letters a joiner (Khmer
-/// coeng, Myanmar virama, a Thai or Lao vowel written before its
-/// consonant) ties to the one after.
+/// marks and following vowels that attach to the one before (with closing
+/// punctuation and small kana, which a line mustn't start with), and the
+/// characters a joiner (Khmer coeng, Myanmar virama, a Thai or Lao vowel
+/// written before its consonant, opening punctuation) ties to the one after.
 fn clusters(word: &str) -> Vec<&str> {
     let attaches = |c: char| {
         matches!(
             u32::from(c),
             0x300..=0x36F
-                | 0xE31
-                | 0xE33..=0xE3A
-                | 0xE47..=0xE4E
-                | 0xEB1
-                | 0xEB3..=0xEBC
+                | 0x483..=0x489
+                | 0xE30..=0xE3A
+                | 0xE45..=0xE4E
+                | 0xEB0..=0xEBC
+                | 0xEC6
                 | 0xEC8..=0xECE
                 | 0x102B..=0x103E
                 | 0x1056..=0x1059
@@ -1924,13 +1925,68 @@ fn clusters(word: &str) -> Vec<&str> {
                 | 0x1DC0..=0x1DFF
                 | 0x200C..=0x200D
                 | 0x20D0..=0x20FF
+                | 0x3001..=0x3002
+                | 0x3009
+                | 0x300B
+                | 0x300D
+                | 0x300F
+                | 0x3011
+                | 0x3015
+                | 0x3017
                 | 0x3099..=0x309A
+                | 0x3041
+                | 0x3043
+                | 0x3045
+                | 0x3047
+                | 0x3049
+                | 0x3063
+                | 0x3083
+                | 0x3085
+                | 0x3087
+                | 0x30A1
+                | 0x30A3
+                | 0x30A5
+                | 0x30A7
+                | 0x30A9
+                | 0x30C3
+                | 0x30E3
+                | 0x30E5
+                | 0x30E7
+                | 0x30FC
+                | 0xA9E5
+                | 0xAA7B..=0xAA7D
                 | 0xFE00..=0xFE0F
                 | 0xFE20..=0xFE2F
+                | 0xFF01
+                | 0xFF09
+                | 0xFF0C
+                | 0xFF0E
+                | 0xFF1A..=0xFF1B
+                | 0xFF1F
+                | 0xFF3D
+                | 0xFF5D
                 | 0xE0100..=0xE01EF
         )
     };
-    let ties = |c: char| matches!(u32::from(c), 0xE40..=0xE44 | 0xEC0..=0xEC4 | 0x1039 | 0x17D2);
+    let ties = |c: char| {
+        matches!(
+            u32::from(c),
+            0xE40..=0xE44
+                | 0xEC0..=0xEC4
+                | 0x1039
+                | 0x17D2
+                | 0x3008
+                | 0x300A
+                | 0x300C
+                | 0x300E
+                | 0x3010
+                | 0x3014
+                | 0x3016
+                | 0xFF08
+                | 0xFF3B
+                | 0xFF5B
+        )
+    };
     let mut out = Vec::new();
     let mut start = 0;
     let mut tied = false;
@@ -2308,7 +2364,7 @@ mod tests {
         assert_eq!(wrapped.concat(), thai);
         for line in wrapped {
             let first = line.chars().next().unwrap();
-            assert!(!matches!(u32::from(first), 0xE31 | 0xE34..=0xE3A | 0xE47..=0xE4E));
+            assert!(!matches!(u32::from(first), 0xE30..=0xE3A | 0xE45..=0xE4E));
         }
         // The plain comb answer keeps a digit per cell.
         assert_eq!(cells.concat(), "123456789");
@@ -2325,6 +2381,9 @@ mod tests {
         // Words of joining scripts aren't broken.
         assert_eq!(clusters("ab\u{301}c"), ["a", "b\u{301}", "c"]);
         assert_eq!(clusters("เก"), ["เก"]);
+        assert_eq!(clusters("กา"), ["กา"]);
+        assert_eq!(clusters("「表」。"), ["「表」。"]);
+        assert_eq!(clusters("申请"), ["申", "请"]);
         assert!(breakable("สวัสดี") && breakable("中文") && !breakable("نموذج"));
     }
 
