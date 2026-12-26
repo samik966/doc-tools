@@ -34,5 +34,5 @@ RustCrypto `aes` 0.9.4, `cbc` 0.2.1 (`alloc`, `block-padding`) and `sha2` 0.11.3
 - Permission limits are honoured by viewers, not enforced by the cryptography: anyone who can open the file can decrypt it. The tool says so.
 - A file with an open password must be unlocked before other tools accept it. Owner-only files open everywhere as before.
 - Unlock tries the prepared password, then the password as typed: `hayro-syntax` converts revision 2–4 passwords to PDFDocEncoding, which SASLprep would otherwise change.
-- Encryption throughput is AES in software, serial CBC: about 40 MB/s natively, slower in wasm. It runs in the worker.
+- Encryption throughput is AES in software, serial CBC: about 40 MB/s natively, slower in wasm. It runs in the worker. ADR 0030 moves the AES of large streams to Web Crypto.
 - The PDF engine budget rises from 160 000 to 168 000 bytes gzip.

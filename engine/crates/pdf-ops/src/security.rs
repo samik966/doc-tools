@@ -1,8 +1,10 @@
 //! Unlock (remove encryption) and protect (add it).
 
-use crate::crypt::Crypt;
-use crate::input::is_encrypted;
+use crate::crypt::{Crypt, Opener};
+use crate::input::{is_encrypted, trailer};
+use crate::pending::Pending;
 use crate::{Error, Files, Output, PageSpec, Protection};
+use hayro_syntax::object::{Dict, ObjectIdentifier};
 use hayro_syntax::Pdf;
 
 /// How a file is protected, as far as opening it goes.
@@ -44,6 +46,12 @@ pub fn encryption(file: &Files) -> Result<Encryption, Error> {
 /// nothing to remove, [`Error::PasswordRequired`] or [`Error::WrongPassword`],
 /// and the file's other open errors.
 pub fn unlock(file: &Files, password: &str) -> Result<Vec<u8>, Error> {
+    unlock_pending(file, password, 0)?.finish()
+}
+
+/// [`unlock`], with the decryption of streams of `min` bytes or more left to
+/// the caller (ADR 0030). Only AES-256 files leave any.
+pub fn unlock_pending(file: &Files, password: &str, min: usize) -> Result<Pending, Error> {
     if file.is_empty() {
         return Err(Error::NoInput);
     }
@@ -51,7 +59,21 @@ pub fn unlock(file: &Files, password: &str) -> Result<Vec<u8>, Error> {
     if !is_encrypted(&src) {
         return Err(Error::NotEncrypted);
     }
-    Ok(copy(&src, Output::sized_for(file.size(0))))
+    let mut out = Output::sized_for(file.size(0));
+    if let Some(opener) = opener(&src, password, min) {
+        out = out.opening(opener);
+    }
+    copy(&src, out)
+}
+
+/// The source's file key, read from its `/Encrypt` dictionary.
+fn opener(src: &Pdf, password: &str, min: usize) -> Option<Opener> {
+    let trailer = trailer(src)?;
+    let encrypt = match trailer.get_ref(b"Encrypt") {
+        Some(id) => src.xref().get::<Dict<'_>>(ObjectIdentifier::from(id))?,
+        None => trailer.get::<Dict<'_>>(b"Encrypt")?,
+    };
+    Opener::new(&encrypt, password.as_bytes(), min)
 }
 
 /// The document encrypted with AES-256 (PDF 2.0). An encrypted file is
@@ -63,6 +85,17 @@ pub fn unlock(file: &Files, password: &str) -> Result<Vec<u8>, Error> {
 /// protected (no password and no limits, or limits with no password to lift
 /// them), and the file's open errors.
 pub fn protect(file: &Files, protection: Protection<'_>, seed: [u8; 32]) -> Result<Vec<u8>, Error> {
+    protect_pending(file, protection, seed, 0)?.finish()
+}
+
+/// [`protect`], with the encryption of streams of `min` bytes or more left
+/// to the caller (ADR 0030).
+pub fn protect_pending(
+    file: &Files,
+    protection: Protection<'_>,
+    seed: [u8; 32],
+    min: usize,
+) -> Result<Pending, Error> {
     if file.is_empty() {
         return Err(Error::NoInput);
     }
@@ -78,23 +111,24 @@ pub fn protect(file: &Files, protection: Protection<'_>, seed: [u8; 32]) -> Resu
         return Err(Error::BadRequest);
     }
     let src = file.open(0)?;
-    let out = Output::encrypted(Crypt::new(protection, seed), file.size(0));
-    Ok(copy(&src, out))
+    let crypt = Crypt::new(protection, seed).defer_from(min);
+    copy(&src, Output::encrypted(crypt, file.size(0)))
 }
 
 /// Every page, in order, with the catalog and document information.
-fn copy(src: &Pdf, mut out: Output) -> Vec<u8> {
+fn copy(src: &Pdf, mut out: Output) -> Result<Pending, Error> {
     let specs: Vec<PageSpec> = (0..src.pages().len()).map(PageSpec::from).collect();
     let mut importer = out.importer(src);
     importer.catalog();
     importer.pages(&specs);
     importer.finish();
-    out.finish()
+    out.finish_pending()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pending::Direction;
     use crate::test_util::{build_with_trailer, fixture, qpdf, qpdf_check, stream};
     use crate::Permissions;
 
@@ -169,6 +203,53 @@ mod tests {
         let pdf = unlock(&file("encrypted-legacy.pdf"), "5\u{b5}m").unwrap();
         qpdf_check(&pdf);
         assert_eq!(Pdf::new(pdf).unwrap().pages().len(), 2);
+    }
+
+    #[test]
+    fn decrypts_large_streams_outside_the_parser() {
+        let ours = protect(
+            &one(plain()),
+            protection("open me", "", Permissions::ALL),
+            SEED,
+        )
+        .unwrap();
+        let cases = [
+            (fixture("encrypted-user.pdf"), "user-secret"),
+            (fixture("encrypted-user.pdf"), "owner-secret"),
+            (fixture("encrypted-owner.pdf"), ""),
+            (ours, "open me"),
+        ];
+        for (pdf, password) in cases {
+            // The parser's own decryption, for comparison.
+            let parser = unlock_pending(&one(pdf.clone()), password, usize::MAX).unwrap();
+            assert!(parser.jobs.is_empty());
+            let later = unlock_pending(&one(pdf), password, 0).unwrap();
+            assert!(!later.jobs.is_empty(), "{password}");
+            assert_eq!(later.direction, Direction::Decrypt);
+            assert_eq!(
+                later.finish().unwrap(),
+                parser.finish().unwrap(),
+                "{password}"
+            );
+        }
+        // AES-128 is left to the parser.
+        let legacy = unlock_pending(&file("encrypted-legacy.pdf"), "5\u{b5}m", 0).unwrap();
+        assert!(legacy.jobs.is_empty());
+    }
+
+    #[test]
+    fn encrypts_large_streams_outside_the_engine() {
+        let p = protection("open me", "", Permissions::ALL);
+        let here = protect_pending(&one(plain()), p, SEED, usize::MAX).unwrap();
+        assert!(here.jobs.is_empty());
+        let later = protect_pending(&one(plain()), p, SEED, 0).unwrap();
+        assert!(!later.jobs.is_empty());
+        assert_eq!(later.direction, Direction::Encrypt);
+        // In the clear until the jobs are done: never used before.
+        assert!(contains(&later.bytes, b"Secret words"));
+        let done = later.finish().unwrap();
+        assert!(!contains(&done, b"Secret words"));
+        assert_eq!(done, here.finish().unwrap());
     }
 
     #[test]

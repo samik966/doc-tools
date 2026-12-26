@@ -11,12 +11,29 @@ import { imageSamples } from '@/platform/image-samples';
 import { loadOnce } from '@/platform/load-once';
 import { exposeWorker, type Progress } from '@/platform/worker-rpc';
 import { zip } from '@/platform/zip';
+import { runAes } from './aes';
 import { unpack } from './packed';
 import { preparePassword } from './password';
 import { type PictureSource, pictureToJpeg } from './picture-jpeg';
 import init, * as wasm from './pkg/pdf.js';
 
 const load = loadOnce(init);
+
+/** The document with its AES done (ADR 0030); the engine's copy is freed. */
+async function finished(pending: wasm.Pending): Promise<Uint8Array> {
+  try {
+    const job = {
+      key: pending.key(),
+      decrypt: pending.decrypt(),
+      places: pending.places(),
+      ivs: pending.ivs(),
+      tails: pending.tails(),
+    };
+    return await runAes({ ...job, bytes: pending.take() });
+  } finally {
+    pending.free();
+  }
+}
 
 /** Image kinds, as `pdf_ops::image_kind`. */
 const ENCODED = 0;
@@ -507,28 +524,31 @@ const api = {
     await load();
     const data = new Uint8Array(file);
     const prepared = preparePassword(password);
-    if (prepared === password) return wasm.unlock(data, password);
+    if (prepared === password) return finished(wasm.unlock(data, password));
     // Revision 2–4 files take the password as typed (PDFDocEncoding), so try
     // that too. wasm-bindgen copies `data` in, so it can be passed twice.
+    let pending: wasm.Pending;
     try {
-      return wasm.unlock(data, prepared);
+      pending = wasm.unlock(data, prepared);
     } catch (error) {
       if (EngineError.from(error).code !== 'wrong_password') throw error;
-      return wasm.unlock(data, password);
+      pending = wasm.unlock(data, password);
     }
+    return finished(pending);
   },
 
   async protect(file: ArrayBuffer, o: ProtectOptions): Promise<Uint8Array> {
     await load();
     // Bits as `protect` in engine/wasm/pdf/src/lib.rs reads them.
     const allow = (o.allow.print ? 1 : 0) | (o.allow.copy ? 2 : 0) | (o.allow.edit ? 4 : 0);
-    return wasm.protect(
+    const pending = wasm.protect(
       new Uint8Array(file),
       preparePassword(o.password),
       preparePassword(o.ownerPassword),
       allow,
       crypto.getRandomValues(new Uint8Array(32)),
     );
+    return finished(pending);
   },
 
   async formFields(file: ArrayBuffer): Promise<FormField[]> {

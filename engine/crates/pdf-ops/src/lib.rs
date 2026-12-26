@@ -25,6 +25,7 @@ mod input;
 mod marks;
 mod merge;
 mod organize;
+pub mod pending;
 mod pictures;
 mod rotate;
 mod security;
@@ -47,7 +48,7 @@ pub use merge::merge;
 pub use organize::organize;
 pub use pictures::{Picture, Pictures, Source as PictureSource};
 pub use rotate::rotate;
-pub use security::{encryption, protect, unlock, Encryption};
+pub use security::{encryption, protect, protect_pending, unlock, unlock_pending, Encryption};
 pub use split::split;
 pub use stamp::{
     needs_shaping, page_numbers, page_texts, stamp_font, watermark, PageNumbers, Position, Shaped,

@@ -85,3 +85,41 @@ test('limits permissions behind an owner password', async ({ page }) => {
   const text = (await readFile(await (await download).path())).toString('latin1');
   expect(text).toMatch(/\/P -1340/);
 });
+
+test('protects and unlocks large streams byte for byte', async ({ page }) => {
+  // Its pictures are over the size the engine leaves to Web Crypto.
+  const source = await readFile(fixture('photos.pdf'));
+  const streams = [...source.toString('latin1').matchAll(/(?<!end)stream\r?\n/g)].map((m) => {
+    const start = (m.index ?? 0) + m[0].length;
+    return source.subarray(start, source.indexOf('endstream', start));
+  });
+  const picture = streams.reduce((a, b) => (b.length > a.length ? b : a)).subarray(0, 4096);
+  expect(picture.length).toBe(4096);
+
+  await page.goto('./#/protect-pdf');
+  await opened(page, 'Protect PDF');
+  await page.locator('input[type=file]').setInputFiles(fixture('photos.pdf'));
+  await page.getByLabel('Password to open').fill('pw');
+  await page.getByLabel('Repeat password').fill('pw');
+  await page.getByRole('button', { name: 'Protect' }).click();
+  let result = page.getByRole('region', { name: 'Result' });
+  let download = page.waitForEvent('download');
+  await result.getByRole('button', { name: 'Download' }).click();
+  const protectedPdf = await readFile(await (await download).path());
+  expect(protectedPdf.includes(picture)).toBe(false);
+
+  await page.goto('./#/unlock-pdf');
+  await opened(page, 'Unlock PDF');
+  await page.locator('input[type=file]').setInputFiles({
+    name: 'photos.pdf',
+    mimeType: 'application/pdf',
+    buffer: protectedPdf,
+  });
+  await page.getByLabel('Password', { exact: true }).fill('pw');
+  await page.getByRole('button', { name: 'Unlock' }).click();
+  result = page.getByRole('region', { name: 'Result' });
+  download = page.waitForEvent('download');
+  await result.getByRole('button', { name: 'Download' }).click();
+  const plain = await readFile(await (await download).path());
+  expect(plain.includes(picture)).toBe(true);
+});

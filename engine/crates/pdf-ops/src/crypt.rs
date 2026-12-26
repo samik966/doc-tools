@@ -4,9 +4,14 @@
 //! AES-256-CBC, a random IV in front, PKCS #7 padding (§7.6.3). Passwords
 //! wrap that key; the `/Encrypt` dictionary holds the wrapped copies.
 
-use aes::cipher::{BlockCipherEncrypt, BlockModeEncrypt, InnerIvInit, KeyInit, KeyIvInit};
+use aes::cipher::{
+    BlockCipherDecrypt, BlockCipherEncrypt, BlockModeDecrypt, BlockModeEncrypt, InnerIvInit,
+    KeyInit, KeyIvInit,
+};
 use aes::{Aes128, Aes256};
 use cbc::cipher::block_padding::{NoPadding, Pkcs7};
+use hayro_syntax::object::{Array, Dict as SrcDict, Name as SrcName, Stream, String as SrcString};
+use hayro_syntax::reader::{Reader, ReaderExt};
 use pdf_writer::{Name, Pdf, Ref, Str};
 use sha2::{Digest, Sha256, Sha384, Sha512};
 
@@ -58,8 +63,11 @@ pub struct Protection<'a> {
 
 /// The file key and the source of salts and IVs for one output document.
 pub struct Crypt {
+    key: [u8; 32],
     /// AES-256 keyed with the file key, expanded once.
     cipher: Aes256,
+    /// Streams this long or longer are left to the caller (`seal_later`).
+    defer: Option<usize>,
     random: Random,
     dict: Dict,
 }
@@ -111,7 +119,9 @@ impl Crypt {
         cipher.encrypt_block(&mut block);
 
         Self {
+            key,
             cipher,
+            defer: None,
             random,
             dict: Dict {
                 o,
@@ -145,6 +155,33 @@ impl Crypt {
         out
     }
 
+    /// Leave streams of `min` bytes or more to the caller.
+    pub fn defer_from(mut self, min: usize) -> Self {
+        self.defer = Some(min);
+        self
+    }
+
+    /// Whether a stream this long is left to the caller.
+    pub fn defers(&self, len: usize) -> bool {
+        self.defer.is_some_and(|min| len >= min)
+    }
+
+    /// A stream to be encrypted by the caller: its IV, the plaintext and
+    /// room for the padding. The caller must encrypt it in place before the
+    /// document is used (`pending::Job`).
+    pub fn seal_later(&mut self, data: &[u8]) -> ([u8; 16], Vec<u8>) {
+        let iv: [u8; 16] = self.random.array();
+        let mut out = Vec::with_capacity(16 + crate::pending::padded(data.len()));
+        out.extend_from_slice(&iv);
+        out.extend_from_slice(data);
+        out.resize(16 + crate::pending::padded(data.len()), 0);
+        (iv, out)
+    }
+
+    pub fn key(&self) -> [u8; 32] {
+        self.key
+    }
+
     /// A random 16-byte file identifier part.
     pub fn file_id(&mut self) -> Vec<u8> {
         self.random.array::<16>().to_vec()
@@ -174,6 +211,163 @@ impl Crypt {
         dict.pair(Name(b"Perms"), Str(&d.perms));
         dict.pair(Name(b"P"), d.p);
         dict.pair(Name(b"EncryptMetadata"), true);
+    }
+}
+
+/// A source's file key, to decrypt its large streams outside the parser,
+/// whose AES is far slower. Only AES-256 (revision 6) with the standard
+/// filter for streams; other files are decrypted by the parser.
+pub struct Opener {
+    key: [u8; 32],
+    cipher: Aes256,
+    /// `/EncryptMetadata false`: metadata streams aren't encrypted.
+    plain_metadata: bool,
+    min: usize,
+}
+
+impl Opener {
+    /// The file key `password` (or, failing it, the empty password) unwraps,
+    /// for streams of `min` bytes or more. `None` for other encryption, or a
+    /// password this can't check.
+    pub fn new(encrypt: &SrcDict<'_>, password: &[u8], min: usize) -> Option<Self> {
+        // Read again without the parser's context: its strings stay as stored.
+        let encrypt = Reader::new(encrypt.data()).read_without_context::<SrcDict<'_>>()?;
+        let int = |key: &[u8]| encrypt.get::<i64>(key);
+        if int(b"V")? != 5 || int(b"R")? != 6 {
+            return None;
+        }
+        let stream_filter = encrypt.get::<SrcName<'_>>(b"StmF")?;
+        let filter = encrypt
+            .get::<SrcDict<'_>>(b"CF")?
+            .get::<SrcDict<'_>>(stream_filter.as_ref())?;
+        if filter.get::<SrcName<'_>>(b"CFM")?.as_ref() != b"AESV3" {
+            return None;
+        }
+        let string = |key: &[u8]| {
+            encrypt
+                .get::<SrcString<'_>>(key)
+                .map(|s| s.as_bytes().to_vec())
+        };
+        let (o, u, oe, ue) = (string(b"O")?, string(b"U")?, string(b"OE")?, string(b"UE")?);
+        let (o, u) = (o.get(..48)?, u.get(..48)?);
+        let oe: &[u8; 32] = oe.get(..32)?.try_into().ok()?;
+        let ue: &[u8; 32] = ue.get(..32)?.try_into().ok()?;
+        let key = [password, b""].into_iter().find_map(|password| {
+            let password = truncate(password);
+            // Algorithms 2.A and 11–12: user, then owner.
+            if hash(password, u.get(32..40)?, &[]) == *u.get(..32)? {
+                Some(unwrap(&hash(password, u.get(40..48)?, &[]), ue))
+            } else if hash(password, o.get(32..40)?, u) == *o.get(..32)? {
+                Some(unwrap(&hash(password, o.get(40..48)?, u), oe))
+            } else {
+                None
+            }
+        })?;
+        Some(Self {
+            key,
+            cipher: Aes256::new(&key.into()),
+            plain_metadata: encrypt.get::<bool>(b"EncryptMetadata") == Some(false),
+            min,
+        })
+    }
+
+    pub fn key(&self) -> [u8; 32] {
+        self.key
+    }
+
+    /// A large stream's ciphertext, found where the parser finds it: its IV,
+    /// the ciphertext without its padding and the rest. `None` for a stream
+    /// the parser decrypts in another way, or finds in another way.
+    pub fn open_later<'a>(
+        &self,
+        file: &'a [u8],
+        stream: &Stream<'a>,
+    ) -> Option<([u8; 16], &'a [u8], &'a [u8])> {
+        let dict = stream.dict();
+        let kind = dict.get::<SrcName<'_>>(b"Type");
+        if kind.as_deref() == Some(b"XRef")
+            || (self.plain_metadata && kind.as_deref() == Some(b"Metadata"))
+            || first_filter(dict).as_deref() == Some(b"Crypt")
+        {
+            return None;
+        }
+        let body = stream_body(file, dict)?;
+        if body.len() < 32 || body.len() < self.min || body.len() % 16 != 0 {
+            return None;
+        }
+        let (iv, cipher) = body.split_first_chunk::<16>()?;
+        // The padding's length, from the last block alone.
+        let (last, before) = (cipher.len() - 16, cipher.len().checked_sub(32));
+        let mut block: [u8; 16] = cipher.get(last..)?.try_into().ok()?;
+        let mut aes_block = block.into();
+        self.cipher.decrypt_block(&mut aes_block);
+        block = aes_block.into();
+        let previous = match before {
+            Some(at) => cipher.get(at..last)?,
+            None => iv.as_slice(),
+        };
+        block.iter_mut().zip(previous).for_each(|(b, p)| *b ^= p);
+        let pad = usize::from(*block.last()?);
+        // The parser keeps data whose padding is wrong as it is: left to it.
+        if !(1..=16).contains(&pad)
+            || block
+                .get(16 - pad..)?
+                .iter()
+                .any(|&b| usize::from(b) != pad)
+        {
+            return None;
+        }
+        let (start, tail) = cipher.split_at(cipher.len() - pad);
+        Some((*iv, start, tail))
+    }
+}
+
+/// The stream's first filter.
+fn first_filter<'a>(dict: &SrcDict<'a>) -> Option<SrcName<'a>> {
+    dict.get::<SrcName<'a>>(b"Filter").or_else(|| {
+        dict.get::<Array<'a>>(b"Filter")?
+            .iter::<SrcName<'a>>()
+            .next()
+    })
+}
+
+/// A stream's data in the file, as the parser reads it when its `/Length`
+/// is right (`hayro_syntax`'s `parse_proper`). `None` for a stream outside
+/// the file's own bytes (in an object stream) or with a wrong length.
+fn stream_body<'a>(file: &'a [u8], dict: &SrcDict<'a>) -> Option<&'a [u8]> {
+    let raw = dict.data();
+    let start = (raw.as_ptr() as usize).checked_sub(file.as_ptr() as usize)?;
+    let end = start.checked_add(raw.len())?;
+    if end > file.len() {
+        return None;
+    }
+    let length = usize::try_from(dict.get::<u32>(b"Length")?).ok()?;
+    let mut r = Reader::new(file);
+    r.jump(end);
+    r.skip_white_spaces_and_comments();
+    r.forward_tag(b"stream")?;
+    while matches!(r.peek_byte(), Some(b' ' | b'\t')) {
+        r.read_byte();
+    }
+    r.forward_tag(b"\n")
+        .or_else(|| r.forward_tag(b"\r\n"))
+        .or_else(|| r.forward_tag(b"\r"))?;
+    let data = r.read_bytes(length)?;
+    r.skip_white_spaces();
+    r.forward_tag(b"endstream")?;
+    Some(data)
+}
+
+/// AES-256-CBC with a zero IV and no padding: the wrapped file key back.
+fn unwrap(key: &[u8; 32], data: &[u8; 32]) -> [u8; 32] {
+    let mut out = *data;
+    let opened = cbc::Decryptor::<Aes256>::new(key.into(), &[0; 16].into())
+        .decrypt_padded::<NoPadding>(&mut out)
+        .is_ok();
+    if opened {
+        out
+    } else {
+        [0; 32]
     }
 }
 
