@@ -123,6 +123,34 @@ export interface FillOptions {
   lock: boolean;
 }
 
+/**
+ * A mark placed on a page, as `place_marks` in `engine/wasm/pdf` reads it. `rect` is
+ * `[x, y, width, height]` in points from the page's displayed top-left corner; `color` is RGB,
+ * 0 to 1. Text starts at the rectangle's top-left corner (its size alone matters), lines split at
+ * `\n`, laid out as a CSS box in Arial or Liberation Sans at `line-height: normal`.
+ */
+export type MarkSpec = {
+  /** 0-based. */
+  page: number;
+  rect: [number, number, number, number];
+  color: [number, number, number];
+} & (
+  | { kind: 'text'; text: string; size: number }
+  | { kind: 'check' | 'cross' }
+  /** A JPEG, PNG or any image the browser decodes: a signature, a stamp. */
+  | { kind: 'picture'; image: ArrayBuffer }
+);
+
+/** Marks to place. */
+export interface MarkOptions {
+  marks: MarkSpec[];
+  /** For text that `needsShaping`: its `markLines`, shaped by the shape engine. */
+  shaped?: ShapedStamp;
+}
+
+/** Mark kinds as `place_marks` numbers them. */
+const MARK_KINDS = { text: 0, check: 1, cross: 2, picture: 3 } as const;
+
 /** The shape engine's output: lines encoded as in `pdf_font::lines`, and its fonts by name. */
 export interface ShapedStamp {
   fonts: string[];
@@ -517,6 +545,72 @@ const api = {
     const data = new Uint8Array(file);
     const font = wasm.fill_font(data, values, o.lock);
     return wasm.fill_form(data, values, o.lock, font ? await fetchFont(font) : undefined);
+  },
+
+  /** The lines of text marks' `texts`, in order: what the shape engine shapes for `placeMarks`. */
+  async markLines(texts: string[]): Promise<string[]> {
+    await load();
+    // As `placeMarks` sends them: NUL separates the texts, so none may hold one.
+    const joined = texts.map((t) => t.replaceAll('\0', '')).join('\0');
+    return texts.length === 0 ? [] : wasm.mark_lines(joined).split('\n');
+  },
+
+  async placeMarks(file: ArrayBuffer, o: MarkOptions): Promise<Uint8Array> {
+    await load();
+    const kinds: number[] = [];
+    const pages: number[] = [];
+    const numbers: number[] = [];
+    // NUL separates the texts, so none may hold one.
+    const texts: string[] = [];
+    const segments: Uint8Array[] = [];
+    const pictureKinds: number[] = [];
+    const sizes: number[] = [];
+    // Each picture is sent, and embedded, once, however many marks draw it.
+    const pictures = new Map<ArrayBuffer, number>();
+    for (const [index, mark] of o.marks.entries()) {
+      kinds.push(MARK_KINDS[mark.kind]);
+      pages.push(mark.page);
+      const known = mark.kind === 'picture' ? pictures.get(mark.image) : undefined;
+      const picture = mark.kind === 'picture' ? (known ?? pictures.size) : 0;
+      numbers.push(...mark.rect, mark.kind === 'text' ? mark.size : picture, ...mark.color);
+      if (mark.kind === 'text') texts.push(mark.text.replaceAll('\0', ''));
+      if (mark.kind !== 'picture' || known !== undefined) continue;
+      pictures.set(mark.image, picture);
+      const bytes = new Uint8Array(mark.image);
+      if (wasm.can_embed_image(bytes)) {
+        segments.push(bytes);
+        pictureKinds.push(ENCODED);
+        sizes.push(0, 0);
+        continue;
+      }
+      const image = await imageSamples(bytes).catch(() => {
+        throw new EngineError(
+          'invalid_image',
+          `The picture of mark ${index + 1} can't be read. Try saving it as JPEG or PNG.`,
+        );
+      });
+      segments.push(image.rgb);
+      if (image.alpha) segments.push(image.alpha);
+      pictureKinds.push(image.alpha ? SAMPLES_WITH_ALPHA : SAMPLES);
+      sizes.push(image.width, image.height);
+    }
+    const lines = texts.length === 0 ? '' : wasm.mark_lines(texts.join('\0'));
+    const fonts = await stampFonts(lines.replaceAll('\n', ''), false, o.shaped);
+    const packed = concat(segments);
+    return wasm.place_marks(
+      new Uint8Array(file),
+      Uint8Array.from(kinds),
+      Uint32Array.from(pages),
+      Float32Array.from(numbers),
+      texts.join('\0'),
+      packed.data,
+      packed.lengths,
+      Uint8Array.from(pictureKinds),
+      Uint32Array.from(sizes),
+      fonts.data,
+      fonts.lengths,
+      o.shaped?.lines,
+    );
   },
 
   async watermark(file: ArrayBuffer, o: WatermarkOptions): Promise<Uint8Array> {

@@ -170,7 +170,7 @@ impl Face {
 
     /// The fonts and lines of shaped text. [`Error::BadRequest`] for
     /// fonts or lines that don't read, or glyphs the fonts don't have.
-    fn shaped(shaped: &Shaped<'_>, bold: bool) -> Result<Face, Error> {
+    pub(crate) fn shaped(shaped: &Shaped<'_>, bold: bool) -> Result<Face, Error> {
         let lines = Lines::decode(shaped.lines).ok_or(Error::BadRequest)?;
         let mut used: Vec<BTreeMap<u16, String>> = vec![BTreeMap::new(); shaped.fonts.len()];
         for g in lines.lines.iter().flat_map(|l| &l.glyphs) {
@@ -204,7 +204,7 @@ impl Face {
 
     /// Shaped line `index` as subset glyph ids, with its text to copy, and
     /// its width at size 1.
-    fn shaped_line(&self, index: usize, text: String) -> Result<(Show, f32), Error> {
+    pub(crate) fn shaped_line(&self, index: usize, text: String) -> Result<(Show, f32), Error> {
         let Face::Shaped { fonts, lines, .. } = self else {
             return Err(Error::BadRequest);
         };
@@ -427,7 +427,7 @@ fn expand(template: &str, n: u64, total: u64) -> String {
     out
 }
 
-fn valid_size(size: f32) -> bool {
+pub(crate) fn valid_size(size: f32) -> bool {
     size.is_finite() && size > 0.0 && size <= MAX_SIZE
 }
 
@@ -455,7 +455,7 @@ pub(crate) enum Show {
 }
 
 /// The resource name of font `index`.
-fn font_name(index: usize) -> String {
+pub(crate) fn font_name(index: usize) -> String {
     format!("F{index}")
 }
 
@@ -658,7 +658,7 @@ pub(crate) fn declares_pdfa(src: &hayro_syntax::Pdf) -> bool {
 /// Matrix from displayed space to default user space. The viewer turns the
 /// page clockwise by `/Rotate`, so the displayed bottom-left corner is the
 /// user-space corner that ends up there.
-fn view_to_user(g: &Geometry) -> [f32; 6] {
+pub(crate) fn view_to_user(g: &Geometry) -> [f32; 6] {
     match g.rotate {
         90 => [0.0, 1.0, -1.0, 0.0, g.x1, g.y0],
         180 => [-1.0, 0.0, 0.0, -1.0, g.x1, g.y1],

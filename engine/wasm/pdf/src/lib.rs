@@ -463,3 +463,84 @@ pub fn fill_form(
     let values = field_values(values)?;
     pdf_ops::fill_form(&single(data), &values, lock, font.as_deref()).map_err(to_js)
 }
+
+/// The lines of the text marks `texts` (NUL-separated, in mark order),
+/// joined by `\n`: what the shape engine shapes for `place_marks`' `shaped`,
+/// and what `stamp_font` and `needs_shaping` are asked about.
+#[wasm_bindgen]
+pub fn mark_lines(texts: &str) -> String {
+    let lines: Vec<String> = texts.split('\0').flat_map(pdf_ops::text_lines).collect();
+    lines.join("\n")
+}
+
+/// Place marks on pages. Per mark: `kinds` (0 text, 1 check, 2 cross, 3
+/// picture), `pages` (0-based), and 8 `numbers`: x, y, width, height (points
+/// from the displayed top-left), text size (for a picture mark, its
+/// picture's index), red, green, blue (0 to 1). `texts` holds the text
+/// marks' texts, NUL-separated, in order; pictures travel as for
+/// `images_to_pdf`, each once, however many marks draw it. `fonts`
+/// and `shaped` as for `page_numbers`, `shaped` being `mark_lines`, shaped.
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub fn place_marks(
+    data: Vec<u8>,
+    kinds: Vec<u8>,
+    pages: Vec<u32>,
+    numbers: Vec<f32>,
+    texts: &str,
+    pictures: Vec<u8>,
+    picture_lengths: Vec<u32>,
+    picture_kinds: Vec<u8>,
+    picture_sizes: Vec<u32>,
+    fonts: Vec<u8>,
+    font_lengths: Vec<u32>,
+    shaped: Option<Vec<u8>>,
+) -> Result<Vec<u8>, JsError> {
+    use pdf_ops::{Error, MarkKind};
+    let bad = || to_js(Error::BadRequest);
+    let fonts = split_files(&fonts, &font_lengths)?;
+    let images =
+        pdf_ops::images_from_flat(&pictures, &picture_lengths, &picture_kinds, &picture_sizes)
+            .map_err(to_js)?;
+    let mut texts = texts.split('\0');
+    if kinds.len() != pages.len() || numbers.len() != kinds.len() * 8 {
+        return Err(bad());
+    }
+    let mut marks = Vec::with_capacity(kinds.len());
+    for ((&kind, &page), n) in kinds.iter().zip(&pages).zip(numbers.chunks_exact(8)) {
+        let &[x, y, w, h, size, r, g, b] = n else {
+            return Err(bad());
+        };
+        let kind = match kind {
+            0 => MarkKind::Text {
+                text: texts.next().ok_or_else(bad)?,
+                size,
+            },
+            1 => MarkKind::Check,
+            2 => MarkKind::Cross,
+            // An index: a whole number, as the worker sends it.
+            3 if size >= 0.0 && size.fract() == 0.0 => MarkKind::Picture(size as usize),
+            _ => return Err(bad()),
+        };
+        marks.push(pdf_ops::Mark {
+            page: page as usize, // usize is 32 bits on wasm32
+            rect: [x, y, w, h],
+            color: [r, g, b],
+            kind,
+        });
+    }
+    // Every text sent belongs to a mark.
+    if texts.next().is_some_and(|t| !t.is_empty()) {
+        return Err(bad());
+    }
+    let options = pdf_ops::Marks {
+        marks: &marks,
+        pictures: &images,
+        font: fonts.first().copied(),
+        shaped: shaped.as_deref().map(|lines| pdf_ops::Shaped {
+            fonts: &fonts,
+            lines,
+        }),
+    };
+    pdf_ops::place_marks(&single(data), &options).map_err(to_js)
+}
