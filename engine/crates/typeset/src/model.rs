@@ -286,6 +286,22 @@ pub enum NumberFormat {
     /// a, b, … z, aa, bb, …
     LowerLetter,
     UpperLetter,
+    /// 1st, 2nd, 3rd, …
+    Ordinal,
+    /// One, Two, … Twenty-one, …
+    CardinalText,
+    /// First, Second, … Twenty-first, …
+    OrdinalText,
+    /// 1, … 9, A, … F, 10, …
+    Hex,
+    /// *, †, ‡, §, **, ††, …
+    Chicago,
+    /// - 1 -, - 2 -, …
+    NumberInDash,
+    /// а, б, … я, аа, аб, … (the Russian alphabet without ё, й, ъ and ь)
+    RussianLower,
+    /// А, Б, … Я, Аа, Аб, …
+    RussianUpper,
 }
 
 impl NumberFormat {
@@ -296,7 +312,165 @@ impl NumberFormat {
             NumberFormat::UpperRoman => roman(n),
             NumberFormat::LowerLetter => letters(n).to_ascii_lowercase(),
             NumberFormat::UpperLetter => letters(n),
+            NumberFormat::Ordinal => format!("{n}{}", ordinal_suffix(n)),
+            NumberFormat::CardinalText => capitalized(&words(n, false)),
+            NumberFormat::OrdinalText => capitalized(&words(n, true)),
+            NumberFormat::Hex => format!("{n:X}"),
+            NumberFormat::Chicago => chicago(n),
+            NumberFormat::NumberInDash => format!("- {n} -"),
+            NumberFormat::RussianLower => russian(n, false),
+            NumberFormat::RussianUpper => russian(n, true),
         }
+    }
+}
+
+/// The English ordinal suffix of `n`: st, nd, rd or th.
+fn ordinal_suffix(n: u32) -> &'static str {
+    match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    }
+}
+
+/// `text` with its first letter in capitals.
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+const ONES: [&str; 20] = [
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+];
+const TENS: [&str; 10] = [
+    "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+];
+
+/// `n` in English words, as Word writes US English (no "and"), as an
+/// ordinal when `ordinal`; numbers of a million or more in figures.
+fn words(n: u32, ordinal: bool) -> String {
+    if n >= 1_000_000 {
+        return if ordinal {
+            format!("{n}{}", ordinal_suffix(n))
+        } else {
+            n.to_string()
+        };
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let (thousands, rest) = (n / 1000, n % 1000);
+    if thousands > 0 {
+        parts.push(format!("{} thousand", below_thousand(thousands)));
+    }
+    if rest > 0 || n == 0 {
+        parts.push(below_thousand(rest));
+    }
+    let text = parts.join(" ");
+    if ordinal {
+        ordinal_words(&text)
+    } else {
+        text
+    }
+}
+
+/// 0 to 999 in words.
+fn below_thousand(n: u32) -> String {
+    let one = |i: u32| ONES.get(i as usize).copied().unwrap_or_default();
+    let (hundreds, rest) = (n / 100, n % 100);
+    let mut text = String::new();
+    if hundreds > 0 {
+        text = format!("{} hundred", one(hundreds));
+    }
+    if rest > 0 || n == 0 {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        if rest < 20 {
+            text.push_str(one(rest));
+        } else {
+            text.push_str(TENS.get((rest / 10) as usize).copied().unwrap_or_default());
+            if rest % 10 > 0 {
+                text.push('-');
+                text.push_str(one(rest % 10));
+            }
+        }
+    }
+    text
+}
+
+/// Cardinal words made ordinal: the last word changes.
+fn ordinal_words(text: &str) -> String {
+    let at = text.rfind([' ', '-']).map_or(0, |i| i + 1);
+    let (head, last) = text.split_at(at);
+    let last = match last {
+        "one" => "first".to_owned(),
+        "two" => "second".to_owned(),
+        "three" => "third".to_owned(),
+        "five" => "fifth".to_owned(),
+        "eight" => "eighth".to_owned(),
+        "nine" => "ninth".to_owned(),
+        "twelve" => "twelfth".to_owned(),
+        w if w.ends_with('y') => format!("{}ieth", w.trim_end_matches('y')),
+        w => format!("{w}th"),
+    };
+    format!("{head}{last}")
+}
+
+/// *, †, ‡, §, then each doubled, tripled, …, at most 10 times.
+fn chicago(n: u32) -> String {
+    let i = n.max(1) as usize - 1;
+    let symbol = "*\u{2020}\u{2021}\u{A7}".chars().nth(i % 4).unwrap_or('*');
+    std::iter::repeat_n(symbol, (i / 4 + 1).min(10)).collect()
+}
+
+/// The Russian alphabet as list labels, as LibreOffice reads Word's
+/// `russianLower` and `russianUpper`: a, b, … then aa, ab, … (in capitals,
+/// only the first letter).
+fn russian(n: u32, upper: bool) -> String {
+    const LETTERS: &str = "абвгдежзиклмнопрстуфхцчшщыэюя";
+    if n == 0 {
+        return String::new();
+    }
+    let letters: Vec<char> = LETTERS.chars().collect();
+    let base = letters.len() as u32;
+    let mut digits: Vec<char> = Vec::new();
+    let mut i = n - 1;
+    loop {
+        digits.extend(letters.get((i % base) as usize));
+        if i < base || digits.len() >= 50 {
+            break;
+        }
+        i = i / base - 1;
+    }
+    digits.reverse();
+    let text: String = digits.into_iter().collect();
+    if upper {
+        capitalized(&text)
+    } else {
+        text
     }
 }
 
