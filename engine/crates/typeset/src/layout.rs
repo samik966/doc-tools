@@ -1186,7 +1186,16 @@ pub fn layout(document: &Document, fonts: &Fonts) -> Layout {
     let again = counts || !totals.taller.is_empty();
     for _ in 0..if again { 3 } else { 0 } {
         (laid, info, notes, pieces) = pass(document, fonts, Some(totals.clone()));
-        let again = self::totals(document, fonts, &info);
+        let mut again = self::totals(document, fonts, &info);
+        // Room once given stays, so that the passes settle: a page given
+        // room can push text onto new pages that need it too.
+        for &(page, heights) in &totals.taller {
+            match again.taller.iter_mut().find(|t| t.0 == page) {
+                Some(t) => t.1 = [t.1[0].max(heights[0]), t.1[1].max(heights[1])],
+                None => again.taller.push((page, heights)),
+            }
+        }
+        again.taller.sort_unstable_by_key(|t| t.0);
         if again == totals {
             break;
         }
@@ -1214,6 +1223,7 @@ fn totals(document: &Document, fonts: &Fonts, info: &[PageInfo]) -> Totals {
         taller: Vec::new(),
     };
     totals.taller = taller(document, fonts, info, &totals);
+    totals.taller.sort_unstable_by_key(|t| t.0);
     totals
 }
 
@@ -2979,7 +2989,7 @@ mod tests {
     #[test]
     fn reserves_room_for_the_longest_page_number() {
         let fonts = fonts();
-        let mut doc = document(vec![lines_paragraph(120)]);
+        let mut doc = document(vec![lines_paragraph(400)]);
         let section = &mut doc.sections[0];
         // Room below the body for one footer line, not two.
         section.page.width = 2.0 * 72.0 + 100.0;
@@ -3019,6 +3029,11 @@ mod tests {
         // A line (about 12.7 pt) between the baselines would be touching.
         assert!(bottom + 20.0 < top, "body {bottom}, footer {top}");
         assert!(full > bottom + 10.0, "page 99's body keeps its room");
+        // So does every later page, those that text moved onto included.
+        for index in 1..laid.pages.len() {
+            let (bottom, top, lines) = page(index);
+            assert!(lines == 1 || bottom + 20.0 < top, "page {index}");
+        }
     }
 
     #[test]
