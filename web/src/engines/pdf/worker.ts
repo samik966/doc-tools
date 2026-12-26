@@ -22,10 +22,12 @@ const load = loadOnce(init);
 /** The document with its AES done (ADR 0030); the engine's copy is freed. */
 async function finished(pending: wasm.Pending): Promise<Uint8Array> {
   try {
+    const places = pending.places();
     const job = {
-      key: pending.key(),
+      // Taken out only when needed.
+      key: places.length > 0 ? pending.key() : new Uint8Array(),
       decrypt: pending.decrypt(),
-      places: pending.places(),
+      places,
       ivs: pending.ivs(),
       tails: pending.tails(),
     };
