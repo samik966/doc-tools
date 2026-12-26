@@ -253,7 +253,7 @@ impl<'n, 'a> Plan<'n, 'a> {
     /// The texts whose widths lay out shaped answers ([`fill_pieces`]):
     /// each answer's paragraphs, as laid out, their words, alone and with
     /// the space after them, and the clusters of words that may break
-    /// ([`breakable`]); a single-line answer's characters too, for comb
+    /// ([`breakable`]); a single-line answer's clusters too, for comb
     /// cells; and a space. Sorted, once each.
     fn pieces(&self) -> Vec<String> {
         // Kept sorted as it grows: a sort would cost more engine code.
@@ -273,11 +273,10 @@ impl<'n, 'a> Plan<'n, 'a> {
             } else {
                 vec![single_line(&shown)]
             };
-            if !node.field.multiline && !pdf_font::scripts::needs_shaping(&shown) {
-                let mut buf = [0; 4];
-                for c in single_line(&shown).chars() {
-                    add(c.encode_utf8(&mut buf));
-                }
+            if !node.field.multiline && breakable(&shown) {
+                clusters(&single_line(&shown))
+                    .into_iter()
+                    .for_each(&mut add);
             }
             for paragraph in paragraphs {
                 let mut words = paragraph.split(' ').peekable();
@@ -1732,9 +1731,9 @@ impl Look {
     }
 
     /// The lines of `value` drawn in the widget: none for a password field.
-    /// Shaped text is broken inside words only where [`breakable`], and a
-    /// comb field's answer that needs shaping is drawn as one line, as its
-    /// characters join.
+    /// Shaped text is broken inside words only where [`breakable`]; a comb
+    /// field draws a cluster per cell, or, shaped and not [`breakable`], one
+    /// line, as its letters join.
     fn lines(&self, measure: &Measure<'_>, field: &Field, value: &str) -> Vec<Line> {
         if self.flags & PASSWORD != 0 || value.is_empty() {
             return Vec::new();
@@ -1775,8 +1774,8 @@ impl Look {
         } else {
             let value = single_line(value);
             let unit = measure.width(&value);
-            // Characters that join can't be split into cells.
-            let joined = measure.shaped() && pdf_font::scripts::needs_shaping(&value);
+            // Letters that join can't be split into cells.
+            let joined = measure.shaped() && !breakable(&value);
             let comb = self.flags & COMB != 0 && field.max_len > 0 && !joined;
             let size = if self.size > 0.0 {
                 self.size
@@ -1791,8 +1790,9 @@ impl Look {
             };
             if comb {
                 let cell = w / field.max_len as f32;
-                for (i, c) in value.chars().enumerate() {
-                    let s = c.to_string();
+                // A cluster per cell, so marks stay on their letter.
+                for (i, c) in clusters(&value).into_iter().enumerate() {
+                    let s = c.to_owned();
                     let x = cell * i as f32 + (cell - measure.width(&s) * size) / 2.0;
                     out.push(Line {
                         x: Some(x),
@@ -2385,6 +2385,24 @@ mod tests {
     }
 
     #[test]
+    fn puts_a_cluster_in_each_comb_cell_unless_letters_join() {
+        let pdf = files(custom(
+            "/DA (/Helv 10 Tf 0 g)",
+            &["<< /FT /Tx /Ff 16777216 /MaxLen 8 /T (code) /Type /Annot /Subtype /Widget /Rect [10 50 190 70] >>"],
+        ));
+        let lines = |value: &str| {
+            let values = [("code", value)];
+            let pieces = fill_pieces(&pdf, &values, false).unwrap();
+            fill_lines(&pdf, &values, false, &shape_all(&pieces).1).unwrap()
+        };
+        assert_eq!(lines("สวัสดี"), ["ส", "วั", "ส", "ดี"]);
+        // Kana keep their cells too (the CJK fonts are cut at build time).
+        assert!(breakable("ヤマダ"));
+        assert_eq!(clusters("ヤマダ"), ["ヤ", "マ", "ダ"]);
+        assert_eq!(lines("مرحبا"), ["مرحبا"]);
+    }
+
+    #[test]
     fn breaks_shaped_text_without_spaces_and_keeps_comb_cells() {
         let pdf = files(custom(
             "/DA (/Helv 10 Tf 0 g)",
@@ -2408,7 +2426,7 @@ mod tests {
             assert!(!matches!(u32::from(first), 0xE30..=0xE3A | 0xE45..=0xE4E));
         }
         // The plain comb answer keeps a digit per cell.
-        assert_eq!(cells.concat(), "123456789");
+        assert_eq!(cells, ["1", "2", "3", "4", "5", "6", "7", "8", "9"]);
         let (fonts, shaped) = shape_all(&lines);
         let refs: Vec<&[u8]> = fonts.iter().map(Vec::as_slice).collect();
         let answers = ShapedAnswers {
