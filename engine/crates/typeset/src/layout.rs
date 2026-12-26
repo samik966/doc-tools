@@ -1338,18 +1338,50 @@ fn draw_flow(
 }
 
 /// Heights of a section's headers and footers, with fields estimated.
-fn margin_heights(fonts: &Fonts, layout: &mut Layout, section: &Section) -> [Heights; 2] {
+fn margin_heights(
+    fonts: &Fonts,
+    layout: &mut Layout,
+    section: &Section,
+    pages: Option<u32>,
+) -> [Heights; 2] {
+    let format = section.numbering.format;
     let values = FieldValues {
         page: 1,
-        format: section.numbering.format,
+        format,
         pages: 1,
         section_pages: 1,
     };
+    // Also measured at the longest page number up to the page count, or up
+    // to page 200 before it is known: words such as "One hundred
+    // seventy-three" can take more lines than page 1's.
+    let mut longest = (1, 1);
+    for n in 2..=pages.unwrap_or(200).min(999) {
+        let length = format.format(n).chars().count();
+        if length > longest.1 {
+            longest = (n, length);
+        }
+    }
+    let long = FieldValues {
+        page: longest.0,
+        pages: longest.0,
+        ..values
+    };
     let mut height = |blocks: &[Block]| {
-        measure_blocks(fonts, layout, section.page, blocks, values)
-            .iter()
-            .map(Piece::height)
-            .sum::<f32>()
+        let height = |layout: &mut Layout, values| {
+            measure_blocks(fonts, layout, section.page, blocks, values)
+                .iter()
+                .map(Piece::height)
+                .sum::<f32>()
+        };
+        let first = height(layout, values);
+        if longest.0 == 1 {
+            return first;
+        }
+        // Missing glyphs are counted once, at page 1.
+        let missing = layout.missing;
+        let long = height(layout, long);
+        layout.missing = missing;
+        first.max(long)
     };
     [
         section.headers.map(|b| height(b)),
@@ -1391,11 +1423,12 @@ fn pass<'a>(
         .first()
         .map(|s| s.page)
         .unwrap_or_default();
+    let pages = totals.as_ref().map(|t| t.pages);
     let mut pager = Pager::new(first, totals);
     let pieces = measure_notes(fonts, &mut layout, first, document);
     pager.shapes = pieces.iter().map(|p| shape(p)).collect();
     for (index, section) in document.sections.iter().enumerate() {
-        let heights = margin_heights(fonts, &mut layout, section);
+        let heights = margin_heights(fonts, &mut layout, section, pages);
         pager.start_section(index, section, heights);
         place_blocks(
             &mut pager,
@@ -2897,6 +2930,34 @@ mod tests {
             footer < 792.0 - 36.0 && footer > 792.0 - 36.0 - 13.43,
             "{footer}"
         );
+    }
+
+    #[test]
+    fn reserves_room_for_the_longest_page_number() {
+        let fonts = fonts();
+        let mut section = Section::new(
+            PageSetup {
+                width: 2.0 * 72.0 + 100.0,
+                ..PageSetup::default()
+            },
+            Vec::new(),
+        );
+        section.footers.default = vec![Block::Paragraph(Paragraph {
+            inlines: vec![
+                Inline::Text("Page ".into(), body()),
+                field(FieldKind::Page, None),
+            ],
+            ..lines_paragraph(1)
+        })]
+        .into();
+        let height = |section: &Section, pages| {
+            margin_heights(&fonts, &mut Layout::default(), section, pages)[1].default
+        };
+        let one_line = height(&section, None);
+        section.numbering.format = NumberFormat::CardinalText;
+        // "Page One" fits a line; "Page One hundred seventy-three" doesn't.
+        assert!(height(&section, None) > one_line * 1.5);
+        assert_eq!(height(&section, Some(3)), one_line);
     }
 
     #[test]
