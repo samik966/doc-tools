@@ -237,6 +237,23 @@ impl Face {
         }
     }
 
+    /// Capital height per unit of font size of shaped line `index`: its
+    /// first glyph's font's, as that font draws the script the line starts
+    /// in; the face's for other faces.
+    pub(crate) fn line_cap_height(&self, index: usize) -> f32 {
+        let Face::Shaped { fonts, lines, .. } = self else {
+            return self.cap_height();
+        };
+        lines
+            .lines
+            .get(index)
+            .and_then(|l| l.glyphs.first())
+            .and_then(|g| fonts.get(usize::from(g.font)))
+            .map(|f| f32::from(f.font.cap_height) / f32::from(f.font.units_per_em.max(1)))
+            .filter(|&cap| cap > 0.0)
+            .unwrap_or(CAP_HEIGHT)
+    }
+
     /// Capital height per unit of font size.
     pub(crate) fn cap_height(&self) -> f32 {
         match self {

@@ -251,9 +251,10 @@ impl<'n, 'a> Plan<'n, 'a> {
     }
 
     /// The texts whose widths lay out shaped answers ([`fill_pieces`]):
-    /// each answer's paragraphs, as laid out, their words, and the clusters
-    /// of words that may break ([`breakable`]); a single-line answer's
-    /// characters too, for comb cells; and a space. Sorted, once each.
+    /// each answer's paragraphs, as laid out, their words, alone and with
+    /// the space after them, and the clusters of words that may break
+    /// ([`breakable`]); a single-line answer's characters too, for comb
+    /// cells; and a space. Sorted, once each.
     fn pieces(&self) -> Vec<String> {
         // Kept sorted as it grows: a sort would cost more engine code.
         let mut pieces: Vec<String> = Vec::new();
@@ -279,8 +280,14 @@ impl<'n, 'a> Plan<'n, 'a> {
                 }
             }
             for paragraph in paragraphs {
-                for word in paragraph.split(' ') {
+                let mut words = paragraph.split(' ').peekable();
+                while let Some(word) = words.next() {
                     add(word);
+                    // With the space after it, in the word's font, as a line
+                    // shapes it.
+                    if words.peek().is_some() {
+                        add(&format!("{word} "));
+                    }
                     if breakable(word) {
                         clusters(word).into_iter().for_each(&mut add);
                     }
@@ -381,12 +388,10 @@ pub fn fill_form_shaped(
 /// widths of their shaped paragraphs and words.
 enum Measure<'f> {
     Face(&'f Face),
-    /// Texts, sorted, with their widths, and the capital height of the
-    /// shaped lines' first font (for single lines, centred on it).
+    /// Texts, sorted, with their widths.
     Shaped {
         texts: Vec<String>,
         widths: Vec<f32>,
-        cap: f32,
     },
 }
 
@@ -400,12 +405,12 @@ impl Measure<'_> {
         Ok(Measure::Shaped {
             texts,
             widths: shaped.lines.iter().map(|l| l.width).collect(),
-            cap: 0.0,
         })
     }
 
     /// Width of `text` at size 1: a paragraph or word as shaped, other text
-    /// as its words and spaces.
+    /// as its words, each with the space after it, and a word broken as its
+    /// clusters.
     fn width(&self, text: &str) -> f32 {
         match self {
             Measure::Face(face) => face.width(text),
@@ -422,7 +427,15 @@ impl Measure<'_> {
                 };
                 get(text).unwrap_or_else(|| {
                     let space = get(" ").unwrap_or(0.0);
-                    text.split(' ').map(|w| word(w) + space).sum::<f32>() - space
+                    let mut words = text.split(' ').peekable();
+                    let mut width = 0.0;
+                    while let Some(w) = words.next() {
+                        width += match words.peek() {
+                            Some(_) => get(&format!("{w} ")).unwrap_or_else(|| word(w) + space),
+                            None => word(w),
+                        };
+                    }
+                    width
                 })
             }
         }
@@ -475,11 +488,7 @@ fn fill(
                 lines: &none,
             });
             let face = Face::shaped(&lines, false)?;
-            let mut measure = Measure::of(&plan, answers.pieces)?;
-            if let Measure::Shaped { cap, .. } = &mut measure {
-                *cap = face.cap_height();
-            }
-            (face, Some(measure))
+            (face, Some(Measure::of(&plan, answers.pieces)?))
         }
         None => {
             let text = plan.text();
@@ -1668,23 +1677,30 @@ impl Look {
                 content.set_fill_gray(0.0);
             }
             for line in lines {
-                let (show, width) = match face {
+                let (show, width, cap) = match face {
                     Face::Shaped { .. } => {
-                        let shaped = face.shaped_line(*next, line.text)?;
+                        let cap = face.line_cap_height(*next);
+                        let (show, width) = face.shaped_line(*next, line.text)?;
                         *next += 1;
-                        shaped
+                        (show, width, cap)
                     }
                     _ => {
                         let width = face.width(&line.text);
-                        (Show::Codes(face.encode(&line.text)), width)
+                        (
+                            Show::Codes(face.encode(&line.text)),
+                            width,
+                            face.cap_height(),
+                        )
                     }
                 };
                 let x = line.x.unwrap_or_else(|| self.x_for(width * line.size));
+                // Centred on the cap height, as viewers draw single-line fields.
+                let y = line.y.unwrap_or((self.height - cap * line.size) / 2.0);
                 let text = Text {
                     show,
                     size: line.size,
                     gray: 0.0,
-                    matrix: [1.0, 0.0, 0.0, 1.0, x, line.y],
+                    matrix: [1.0, 0.0, 0.0, 1.0, x, y],
                 };
                 draw_text(&mut content, &text);
             }
@@ -1724,7 +1740,7 @@ impl Look {
             return Vec::new();
         }
         let (w, h) = (self.width, self.height);
-        let line = |text: String, size: f32, y: f32| Line {
+        let line = |text: String, size: f32, y: Option<f32>| Line {
             text,
             size,
             x: None,
@@ -1753,7 +1769,7 @@ impl Look {
                 if y < -size {
                     break;
                 }
-                out.push(line(text, size, y));
+                out.push(line(text, size, Some(y)));
                 y -= size * LEADING;
             }
         } else {
@@ -1773,12 +1789,6 @@ impl Look {
                 };
                 fit_height.min(fit_width).clamp(1.0, AUTO_SIZE)
             };
-            // Centred on the cap height, as viewers draw single-line fields.
-            let cap = match measure {
-                Measure::Face(face) => face.cap_height(),
-                Measure::Shaped { cap, .. } => *cap,
-            };
-            let y = (h - cap * size) / 2.0;
             if comb {
                 let cell = w / field.max_len as f32;
                 for (i, c) in value.chars().enumerate() {
@@ -1786,11 +1796,11 @@ impl Look {
                     let x = cell * i as f32 + (cell - measure.width(&s) * size) / 2.0;
                     out.push(Line {
                         x: Some(x),
-                        ..line(s, size, y)
+                        ..line(s, size, None)
                     });
                 }
             } else {
-                out.push(line(value, size, y));
+                out.push(line(value, size, None));
             }
         }
         // Nothing to draw, nor to shape.
@@ -1800,12 +1810,13 @@ impl Look {
 }
 
 /// A line of an answer, placed in its widget: `x` is set for comb cells,
-/// and otherwise follows `/Q` once the line's width is known.
+/// and otherwise follows `/Q` once the line's width is known; without `y`,
+/// a single line is centred on the cap height of the font it's drawn in.
 struct Line {
     text: String,
     size: f32,
     x: Option<f32>,
-    y: f32,
+    y: Option<f32>,
 }
 
 /// Set the fill or stroke colour to `colour`'s 1, 3 or 4 components;
@@ -2300,7 +2311,11 @@ mod tests {
             Err(Error::UnsupportedText)
         );
         let pieces = fill_pieces(&pdf, &values, true).unwrap();
-        assert!(pieces.contains(&"नमस्ते".to_owned()) && pieces.contains(&" ".to_owned()));
+        for piece in ["नमस्ते", "नमस्ते ", "दुनिया", " "] {
+            assert!(pieces.contains(&piece.to_owned()), "{piece}");
+        }
+        // The last word of a paragraph has no space after it.
+        assert!(!pieces.contains(&"दुनिया ".to_owned()));
         let (_, measured) = shape_all(&pieces);
         let lines = fill_lines(&pdf, &values, true, &measured).unwrap();
         // The long answer wraps between words, in its 200 point box; locking
@@ -2328,6 +2343,18 @@ mod tests {
             "a span per line"
         );
         assert!(!text.contains("/AcroForm"));
+        // Each line is centred on its own font: the Latin one on the Latin font.
+        let (mixed_fonts, mixed) = shape_all(&["Ada".to_owned(), "नई".to_owned()]);
+        let mixed_refs: Vec<&[u8]> = mixed_fonts.iter().map(Vec::as_slice).collect();
+        let face = Face::shaped(
+            &Shaped {
+                fonts: &mixed_refs,
+                lines: &mixed,
+            },
+            false,
+        )
+        .unwrap();
+        assert_ne!(face.line_cap_height(0), face.line_cap_height(1));
 
         // Lines or widths that don't match the answers are refused.
         let one = shape_all(&lines[..1]).1;

@@ -68,24 +68,28 @@ const SIGNATURE_WIDTH = 150;
 type Box = [number, number, number, number];
 
 /**
- * `fill` ready for `fillForm`: answers in scripts that need shaping are measured and shaped by
- * the shape engine first (ADR 0031). With `lock`, the `stored` answers count too, as locking may
- * draw them anew.
+ * Fill `data`'s form (transferred): answers in scripts that need shaping are measured and shaped
+ * by the shape engine first (ADR 0031). With `lock`, the `stored` answers count too, as locking
+ * may draw them anew. The file goes to the PDF worker and back, never copied.
  */
-async function shapedAnswers(
+async function fillAnswers(
   data: ArrayBuffer,
   fill: FillOptions,
   stored: string[],
   call: CallOptions,
-): Promise<FillOptions> {
+): Promise<Uint8Array> {
   const answers = [...Object.values(fill.values), ...(fill.lock ? stored : [])];
-  if (!(await needsShaping(answers.join('\n')))) return fill;
+  if (!(await needsShaping(answers.join('\n')))) return fillForm(data, fill, call);
   const pieces = await fillPieces(data, fill, call);
-  if (pieces.length === 0) return fill;
-  const measured = await shape(pieces, false, call);
-  const lines = await fillLines(data, fill, measured.lines, call);
-  const shaped = lines.length > 0 ? await shape(lines, false, call) : undefined;
-  return { ...fill, shaped: { pieces: measured.lines, ...(shaped && { lines: shaped }) } };
+  if (pieces.result.length === 0) return fillForm(buffer(pieces.file), fill, call);
+  const measured = await shape(pieces.result, false, call);
+  const lines = await fillLines(buffer(pieces.file), fill, measured.lines, call);
+  const shaped = lines.result.length > 0 ? await shape(lines.result, false, call) : undefined;
+  const answered = {
+    ...fill,
+    shaped: { pieces: measured.lines, ...(shaped && { lines: shaped }) },
+  };
+  return fillForm(buffer(lines.file), answered, call);
 }
 
 /** Pages rendered beyond the viewport, above and below: pictures load 600 px ahead. */
@@ -298,18 +302,8 @@ export default function FillSign() {
     job.run(async (call) => {
       let data = await file.arrayBuffer();
       if (Object.keys(fill.values).length > 0 || fill.lock) {
-        data = buffer(
-          await fillForm(
-            data,
-            await shapedAnswers(
-              data,
-              fill,
-              fields.map((f) => f.value),
-              call,
-            ),
-            call,
-          ),
-        );
+        const stored = fields.map((f) => f.value);
+        data = buffer(await fillAnswers(data, fill, stored, call));
       }
       if (marks.length === 0) return new Uint8Array(data);
       // Text in scripts that need shaping goes through the shape engine first (ADR 0021).

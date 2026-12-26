@@ -159,6 +159,12 @@ function fillValues(o: FillOptions): string {
     .join('\0');
 }
 
+/** An answer, and the file it was asked of, handed back. */
+export interface WithFile<T> {
+  result: T;
+  file: Uint8Array;
+}
+
 /** `\n`-joined lines from the engine as a list: none for an empty string. */
 function lineList(joined: string): string[] {
   return joined === '' ? [] : joined.split('\n');
@@ -579,14 +585,22 @@ const api = {
     return JSON.parse(wasm.form_fields(new Uint8Array(file))) as FormField[];
   },
 
-  async fillPieces(file: ArrayBuffer, o: FillOptions): Promise<string[]> {
+  /** The file comes back with the answer, transferred, as the caller fills it next. */
+  async fillPieces(file: ArrayBuffer, o: FillOptions): Promise<WithFile<string[]>> {
     await load();
-    return lineList(wasm.fill_pieces(new Uint8Array(file), fillValues(o), o.lock));
+    const data = new Uint8Array(file);
+    return { result: lineList(wasm.fill_pieces(data, fillValues(o), o.lock)), file: data };
   },
 
-  async fillLines(file: ArrayBuffer, o: FillOptions, pieces: Uint8Array): Promise<string[]> {
+  /** The file comes back with the answer, transferred, as the caller fills it next. */
+  async fillLines(
+    file: ArrayBuffer,
+    o: FillOptions,
+    pieces: Uint8Array,
+  ): Promise<WithFile<string[]>> {
     await load();
-    return lineList(wasm.fill_lines(new Uint8Array(file), fillValues(o), o.lock, pieces));
+    const data = new Uint8Array(file);
+    return { result: lineList(wasm.fill_lines(data, fillValues(o), o.lock, pieces)), file: data };
   },
 
   async fillForm(file: ArrayBuffer, o: FillOptions): Promise<Uint8Array> {
