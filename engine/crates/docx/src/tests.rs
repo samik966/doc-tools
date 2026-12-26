@@ -420,16 +420,35 @@ const NUMBERING: &str = r#"<w:abstractNum w:abstractNumId="1">
   <w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="&#61623;"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol" w:hint="default"/></w:rPr></w:lvl>
 </w:abstractNum>
 <w:abstractNum w:abstractNumId="3">
-  <w:lvl w:ilvl="0"><w:numFmt w:val="chicago"/><w:lvlText w:val="%1"/><w:suff w:val="space"/></w:lvl>
+  <w:lvl w:ilvl="0"><w:numFmt w:val="decimalEnclosedCircle"/><w:lvlText w:val="%1"/><w:suff w:val="space"/></w:lvl>
 </w:abstractNum>
 <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
 <w:num w:numId="2"><w:abstractNumId w:val="2"/></w:num>
-<w:num w:numId="3"><w:abstractNumId w:val="3"/></w:num>"#;
+<w:abstractNum w:abstractNumId="4">
+  <w:lvl w:ilvl="0"><w:numFmt w:val="chicago"/><w:lvlText w:val="%1"/><w:suff w:val="space"/><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr></w:lvl>
+  <w:lvl w:ilvl="1"><w:numFmt w:val="bullet"/><w:lvlText w:val="%1"/><w:suff w:val="space"/><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr></w:lvl>
+  <w:lvl w:ilvl="2"><w:numFmt w:val="none"/><w:lvlText w:val="&#183;"/><w:suff w:val="space"/><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr></w:lvl>
+</w:abstractNum>
+<w:num w:numId="3"><w:abstractNumId w:val="3"/></w:num>
+<w:num w:numId="4"><w:abstractNumId w:val="4"/></w:num>"#;
 
 fn item(num: u8, level: u8, text: &str) -> String {
     format!(
         r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{num}"/></w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#
     )
+}
+
+/// In a symbol font only the level text's own characters are symbol codes:
+/// the § of a Chicago number stays, in its own level and in a bullet level
+/// that shows it, while a literal Symbol 0xB7 still becomes a bullet.
+#[test]
+fn keeps_number_characters_in_a_symbol_font() {
+    let mut body = (0..4).map(|_| item(4, 0, "Note")).collect::<String>();
+    body += &item(4, 1, "Sub");
+    body += &item(4, 2, "Mark");
+    let (doc, _) = read(&docx_with(&body, "", Some(NUMBERING))).unwrap();
+    let texts: Vec<String> = paragraphs(&doc).iter().map(|p| text(p)).collect();
+    assert_eq!(texts[3..], ["\u{A7} Note", "\u{A7} Sub", "\u{2022} Mark"]);
 }
 
 #[test]

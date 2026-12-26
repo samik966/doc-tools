@@ -281,33 +281,188 @@ impl Default for PageNumbering {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NumberFormat {
     Decimal,
+    /// 01, 02, … 09, 10, …
+    DecimalZero,
     LowerRoman,
     UpperRoman,
     /// a, b, … z, aa, bb, …
     LowerLetter,
     UpperLetter,
+    /// 1st, 2nd, 3rd, …
+    Ordinal,
+    /// One, Two, … Twenty-one, …
+    CardinalText,
+    /// First, Second, … Twenty-first, …
+    OrdinalText,
+    /// 1, … 9, A, … F, 10, …
+    Hex,
+    /// *, †, ‡, §, **, ††, …
+    Chicago,
+    /// - 1 -, - 2 -, …
+    NumberInDash,
+    /// а, б, … я, аа, бб, … (the Russian alphabet without ё, й, ъ and ь)
+    RussianLower,
+    RussianUpper,
 }
 
 impl NumberFormat {
     pub fn format(self, n: u32) -> String {
         match self {
             NumberFormat::Decimal => n.to_string(),
+            NumberFormat::DecimalZero => format!("{n:02}"),
             NumberFormat::LowerRoman => roman(n).to_ascii_lowercase(),
             NumberFormat::UpperRoman => roman(n),
-            NumberFormat::LowerLetter => letters(n).to_ascii_lowercase(),
-            NumberFormat::UpperLetter => letters(n),
+            NumberFormat::LowerLetter => letters(LATIN, n),
+            NumberFormat::UpperLetter => letters(LATIN, n).to_ascii_uppercase(),
+            NumberFormat::Ordinal => format!("{n}{}", ordinal_suffix(n)),
+            NumberFormat::CardinalText => capitalized(&words(n, false)),
+            NumberFormat::OrdinalText => capitalized(&words(n, true)),
+            NumberFormat::Hex => format!("{n:X}"),
+            NumberFormat::Chicago => chicago(n),
+            NumberFormat::NumberInDash => format!("- {n} -"),
+            NumberFormat::RussianLower => letters(RUSSIAN, n),
+            NumberFormat::RussianUpper => letters(RUSSIAN, n).to_uppercase(),
         }
     }
 }
 
-/// A, B, … Z, AA, BB, …: the letter repeats for each round of the alphabet,
-/// at most 50 times.
-fn letters(n: u32) -> String {
-    if n == 0 {
-        return String::new();
+/// The English ordinal suffix of `n`: st, nd, rd or th.
+fn ordinal_suffix(n: u32) -> &'static str {
+    match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
     }
-    let letter = char::from(b'A' + ((n - 1) % 26) as u8);
-    std::iter::repeat_n(letter, ((n - 1) / 26 + 1).min(50) as usize).collect()
+}
+
+/// `text` with its first letter in capitals.
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
+const ONES: [&str; 20] = [
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+];
+const TENS: [&str; 10] = [
+    "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+];
+
+/// `n` in English words, as Word writes US English (no "and"), as an
+/// ordinal when `ordinal`; numbers of a million or more in figures.
+fn words(n: u32, ordinal: bool) -> String {
+    if n >= 1_000_000 {
+        return if ordinal {
+            format!("{n}{}", ordinal_suffix(n))
+        } else {
+            n.to_string()
+        };
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let (thousands, rest) = (n / 1000, n % 1000);
+    if thousands > 0 {
+        parts.push(format!("{} thousand", below_thousand(thousands)));
+    }
+    if rest > 0 || n == 0 {
+        parts.push(below_thousand(rest));
+    }
+    let text = parts.join(" ");
+    if ordinal {
+        ordinal_words(&text)
+    } else {
+        text
+    }
+}
+
+/// 0 to 999 in words.
+fn below_thousand(n: u32) -> String {
+    let one = |i: u32| ONES.get(i as usize).copied().unwrap_or_default();
+    let (hundreds, rest) = (n / 100, n % 100);
+    let mut text = String::new();
+    if hundreds > 0 {
+        text = format!("{} hundred", one(hundreds));
+    }
+    if rest > 0 || n == 0 {
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        if rest < 20 {
+            text.push_str(one(rest));
+        } else {
+            text.push_str(TENS.get((rest / 10) as usize).copied().unwrap_or_default());
+            if rest % 10 > 0 {
+                text.push('-');
+                text.push_str(one(rest % 10));
+            }
+        }
+    }
+    text
+}
+
+/// Cardinal words made ordinal: the last word changes.
+fn ordinal_words(text: &str) -> String {
+    let at = text.rfind([' ', '-']).map_or(0, |i| i + 1);
+    let (head, last) = text.split_at(at);
+    let last = match last {
+        "one" => "first".to_owned(),
+        "two" => "second".to_owned(),
+        "three" => "third".to_owned(),
+        "five" => "fifth".to_owned(),
+        "eight" => "eighth".to_owned(),
+        "nine" => "ninth".to_owned(),
+        "twelve" => "twelfth".to_owned(),
+        w if w.ends_with('y') => format!("{}ieth", w.trim_end_matches('y')),
+        w => format!("{w}th"),
+    };
+    format!("{head}{last}")
+}
+
+/// *, †, ‡, §, then each doubled, tripled, …, at most 10 times.
+fn chicago(n: u32) -> String {
+    let i = n.max(1) as usize - 1;
+    let symbol = "*\u{2020}\u{2021}\u{A7}".chars().nth(i % 4).unwrap_or('*');
+    std::iter::repeat_n(symbol, (i / 4 + 1).min(10)).collect()
+}
+
+const LATIN: &str = "abcdefghijklmnopqrstuvwxyz";
+/// The letters Word numbers with in Russian: no ё, й, ъ or ь.
+const RUSSIAN: &str = "абвгдежзиклмнопрстуфхцчшщыэюя";
+
+/// a, b, … z, aa, bb, …: the letter repeats for each round of the alphabet,
+/// at most 50 times, as Word writes all its letter formats.
+fn letters(alphabet: &str, n: u32) -> String {
+    let Some(i) = n.checked_sub(1) else {
+        return String::new();
+    };
+    let count = alphabet.chars().count() as u32;
+    let Some(letter) = alphabet.chars().nth((i % count) as usize) else {
+        return String::new();
+    };
+    std::iter::repeat_n(letter, (i / count + 1).min(50) as usize).collect()
 }
 
 /// Roman numerals; numbers past 3999 are written in decimal.
