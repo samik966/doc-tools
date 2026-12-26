@@ -4,7 +4,7 @@
 use crate::drawing::{self, Drawn, Place};
 use crate::fonts::{family_for, font_name, FontTable, Theme};
 use crate::notes::NoteNumbering;
-use crate::numbering::{number_format, Numbering, Suffix};
+use crate::numbering::{number_format, Format, Numbering, Suffix};
 use crate::styles::{twips, ParaProps, RunProps, Styles, TabKind};
 use crate::table::{self, CellStyle};
 use crate::xml::{Element, Node, Ns};
@@ -553,9 +553,10 @@ impl<'a> Walker<'a> {
                 let font = font_name(props.font.as_ref(), self.theme).to_string();
                 let text = if is_symbol_font(&font) {
                     // Symbol-font bullets are drawn as their Unicode
-                    // equivalents in the paragraph's font.
+                    // equivalents in the paragraph's font. A number's own
+                    // characters (§ in Chicago) aren't symbol codes.
                     props.font = mark.font.clone();
-                    symbol_text(&font, &label.text)
+                    symbol_text(&font, &label.text, level.format == Format::Bullet)
                 } else {
                     label.text
                 };
@@ -969,12 +970,14 @@ fn is_symbol_font(name: &str) -> bool {
 }
 
 /// Text in a symbol font as Unicode. Symbol characters (the private use
-/// area and the upper half of the code page) without an equivalent become
-/// bullets; others, such as the digits of a number, stay as they are.
-fn symbol_text(font: &str, text: &str) -> String {
+/// area, and in a bullet the upper half of the code page) without an
+/// equivalent become bullets; others, such as the digits of a number, stay
+/// as they are.
+fn symbol_text(font: &str, text: &str, bullet: bool) -> String {
     text.chars()
         .map(|ch| match u32::from(ch) {
-            0x80..=0xFF | 0xF000..=0xF0FF => symbol(Some(font), u32::from(ch)).unwrap_or('•'),
+            0xF000..=0xF0FF => symbol(Some(font), u32::from(ch)).unwrap_or('•'),
+            0x80..=0xFF if bullet => symbol(Some(font), u32::from(ch)).unwrap_or('•'),
             _ => ch,
         })
         .collect()

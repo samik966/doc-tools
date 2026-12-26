@@ -477,6 +477,6 @@ mod tests {
         assert_eq!(NumberFormat::NumberInDash.format(3), "- 3 -");
         assert_eq!(NumberFormat::RussianLower.format(10), "к");
         assert_eq!(NumberFormat::RussianLower.format(30), "аа");
-        assert_eq!(NumberFormat::RussianUpper.format(31), "Аб");
+        assert_eq!(NumberFormat::RussianUpper.format(31), "ББ");
     }
 }

@@ -424,12 +424,26 @@ const NUMBERING: &str = r#"<w:abstractNum w:abstractNumId="1">
 </w:abstractNum>
 <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
 <w:num w:numId="2"><w:abstractNumId w:val="2"/></w:num>
-<w:num w:numId="3"><w:abstractNumId w:val="3"/></w:num>"#;
+<w:abstractNum w:abstractNumId="4">
+  <w:lvl w:ilvl="0"><w:numFmt w:val="chicago"/><w:lvlText w:val="%1"/><w:suff w:val="space"/><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/></w:rPr></w:lvl>
+</w:abstractNum>
+<w:num w:numId="3"><w:abstractNumId w:val="3"/></w:num>
+<w:num w:numId="4"><w:abstractNumId w:val="4"/></w:num>"#;
 
 fn item(num: u8, level: u8, text: &str) -> String {
     format!(
         r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{num}"/></w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#
     )
+}
+
+/// A number in a symbol font keeps its characters: § is Chicago's fourth
+/// mark, not a symbol code.
+#[test]
+fn keeps_number_characters_in_a_symbol_font() {
+    let body = (0..4).map(|_| item(4, 0, "Note")).collect::<String>();
+    let (doc, _) = read(&docx_with(&body, "", Some(NUMBERING))).unwrap();
+    let texts: Vec<String> = paragraphs(&doc).iter().map(|p| text(p)).collect();
+    assert_eq!(texts[3], "\u{A7} Note");
 }
 
 #[test]

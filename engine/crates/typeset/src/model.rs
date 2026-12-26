@@ -300,9 +300,8 @@ pub enum NumberFormat {
     Chicago,
     /// - 1 -, - 2 -, …
     NumberInDash,
-    /// а, б, … я, аа, аб, … (the Russian alphabet without ё, й, ъ and ь)
+    /// а, б, … я, аа, бб, … (the Russian alphabet without ё, й, ъ and ь)
     RussianLower,
-    /// А, Б, … Я, Аа, Аб, …
     RussianUpper,
 }
 
@@ -313,16 +312,16 @@ impl NumberFormat {
             NumberFormat::DecimalZero => format!("{n:02}"),
             NumberFormat::LowerRoman => roman(n).to_ascii_lowercase(),
             NumberFormat::UpperRoman => roman(n),
-            NumberFormat::LowerLetter => letters(n).to_ascii_lowercase(),
-            NumberFormat::UpperLetter => letters(n),
+            NumberFormat::LowerLetter => letters(LATIN, n),
+            NumberFormat::UpperLetter => letters(LATIN, n).to_ascii_uppercase(),
             NumberFormat::Ordinal => format!("{n}{}", ordinal_suffix(n)),
             NumberFormat::CardinalText => capitalized(&words(n, false)),
             NumberFormat::OrdinalText => capitalized(&words(n, true)),
             NumberFormat::Hex => format!("{n:X}"),
             NumberFormat::Chicago => chicago(n),
             NumberFormat::NumberInDash => format!("- {n} -"),
-            NumberFormat::RussianLower => russian(n, false),
-            NumberFormat::RussianUpper => russian(n, true),
+            NumberFormat::RussianLower => letters(RUSSIAN, n),
+            NumberFormat::RussianUpper => letters(RUSSIAN, n).to_uppercase(),
         }
     }
 }
@@ -449,42 +448,21 @@ fn chicago(n: u32) -> String {
     std::iter::repeat_n(symbol, (i / 4 + 1).min(10)).collect()
 }
 
-/// The Russian alphabet as list labels, as LibreOffice reads Word's
-/// `russianLower` and `russianUpper`: a, b, … then aa, ab, … (in capitals,
-/// only the first letter).
-fn russian(n: u32, upper: bool) -> String {
-    const LETTERS: &str = "абвгдежзиклмнопрстуфхцчшщыэюя";
-    if n == 0 {
-        return String::new();
-    }
-    let letters: Vec<char> = LETTERS.chars().collect();
-    let base = letters.len() as u32;
-    let mut digits: Vec<char> = Vec::new();
-    let mut i = n - 1;
-    loop {
-        digits.extend(letters.get((i % base) as usize));
-        if i < base || digits.len() >= 50 {
-            break;
-        }
-        i = i / base - 1;
-    }
-    digits.reverse();
-    let text: String = digits.into_iter().collect();
-    if upper {
-        capitalized(&text)
-    } else {
-        text
-    }
-}
+const LATIN: &str = "abcdefghijklmnopqrstuvwxyz";
+/// The letters Word numbers with in Russian: no ё, й, ъ or ь.
+const RUSSIAN: &str = "абвгдежзиклмнопрстуфхцчшщыэюя";
 
-/// A, B, … Z, AA, BB, …: the letter repeats for each round of the alphabet,
-/// at most 50 times.
-fn letters(n: u32) -> String {
-    if n == 0 {
+/// a, b, … z, aa, bb, …: the letter repeats for each round of the alphabet,
+/// at most 50 times, as Word writes all its letter formats.
+fn letters(alphabet: &str, n: u32) -> String {
+    let Some(i) = n.checked_sub(1) else {
         return String::new();
-    }
-    let letter = char::from(b'A' + ((n - 1) % 26) as u8);
-    std::iter::repeat_n(letter, ((n - 1) / 26 + 1).min(50) as usize).collect()
+    };
+    let count = alphabet.chars().count() as u32;
+    let Some(letter) = alphabet.chars().nth((i % count) as usize) else {
+        return String::new();
+    };
+    std::iter::repeat_n(letter, (i / count + 1).min(50) as usize).collect()
 }
 
 /// Roman numerals; numbers past 3999 are written in decimal.
