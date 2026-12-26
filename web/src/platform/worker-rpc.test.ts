@@ -68,6 +68,9 @@ describe('createWorkerClient', () => {
     client.release();
     expect(spawned[0]?.terminated).toBe(true);
     expect(client.alive()).toBe(false);
+    await client.call('count', []);
+    client.end();
+    expect(spawned[1]?.terminated).toBe(true);
   });
 
   it('also ends a worker that failed holding a large job memory', async () => {

@@ -70,9 +70,10 @@ export async function inPool<T, R>(
 }
 
 /**
- * `inPool`, then, if a worker ran short of memory, the items not done yet
- * again on one worker (slot 0), as before the pool: the estimate was low for
- * these files. `beforeRetry` lets the other workers give back their memory.
+ * `inPool`, then, if a worker ran short of memory while several ran, the
+ * items not done yet again on one worker (slot 0), as before the pool: the
+ * estimate was low for these files. `beforeRetry` ends the other workers, so
+ * their memory is given back first.
  * The items already done are kept, so an item that fails for another reason
  * (a damaged page) fails again at once. Progress counts across both.
  */
@@ -81,7 +82,7 @@ export async function inPoolOrOne<T, R>(
   slots: number,
   work: (item: T, index: number, slot: number) => Promise<R>,
   call: CallOptions,
-  beforeRetry: () => void,
+  beforeRetry: () => void | Promise<void>,
 ): Promise<R[]> {
   const results = new Array<R>(items.length);
   const done = new Array<boolean>(items.length).fill(false);
@@ -99,8 +100,9 @@ export async function inPoolOrOne<T, R>(
   try {
     await run([...items.keys()], slots);
   } catch (error) {
-    if (slots === 1 || !shortOfMemory(error) || call.signal?.aborted) throw error;
-    beforeRetry();
+    const several = Math.min(slots, items.length) > 1;
+    if (!several || !shortOfMemory(error) || call.signal?.aborted) throw error;
+    await beforeRetry();
     await run(
       [...items.keys()].filter((index) => !done[index]),
       1,

@@ -120,8 +120,9 @@ async function convertBatch(
     (file, _, slot) =>
       worker(slot).call('convertOne', [file, format, quality], [], { signal, keep: true }),
     call,
+    // No state between images: every worker ends, the retry starting afresh.
     () => {
-      for (const w of workers) w.release();
+      for (const w of workers) w.end();
     },
   );
   const [only] = blobs;
@@ -165,8 +166,8 @@ async function compressBatch(
   const settled = await inPool(files, slots, (file, _, slot) => one(file, slot), call);
   // Images lost to a worker short of memory, the estimate being low: again
   // one at a time, as before the pool.
-  if (slots > 1 && settled.some(shortOfMemory)) {
-    for (const w of workers) w.release();
+  if (Math.min(slots, files.length) > 1 && settled.some(shortOfMemory)) {
+    for (const w of workers) w.end();
     for (const [index, result] of settled.entries()) {
       if (shortOfMemory(result)) settled[index] = await one(files[index] as File, 0);
     }

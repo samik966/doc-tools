@@ -227,8 +227,14 @@ export async function toImages(
         });
       },
       call,
-      () => {
-        closeAll();
+      // The extra workers end, giving back their copies; the first closes
+      // the document (it may hold documents for thumbnails) before the retry.
+      async () => {
+        for (const slot of opened) if (slot > 0) worker(slot).end();
+        if (worker(0).alive())
+          await worker(0)
+            .call('close', [id])
+            .catch(() => {});
         opened.clear();
       },
     );
