@@ -5,6 +5,11 @@ export function fillable(field: FormField): boolean {
   return !field.readOnly && field.kind !== 'signature' && field.kind !== 'button';
 }
 
+/** Whether a widget shows on its page: not hidden by the document, and with an area. */
+export function shown(widget: FormField['widgets'][number]): boolean {
+  return widget.box[2] > 0 && widget.box[3] > 0;
+}
+
 /** Each field's value by name, as the PDF holds it. */
 export function initialValues(fields: FormField[]): Record<string, string> {
   return Object.fromEntries(fields.map((f) => [f.name, f.value]));

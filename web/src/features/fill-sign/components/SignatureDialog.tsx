@@ -74,7 +74,17 @@ export function SignatureDialog({ open, onClose, onDone }: Props) {
       <h2 id="signature-title" className={styles.title}>
         Your signature
       </h2>
-      <Choice label="How" value={mode} options={MODES} onChange={setMode} />
+      <Choice
+        label="How"
+        value={mode}
+        options={MODES}
+        onChange={(next) => {
+          // The pad is drawn anew when it returns: forget the strokes.
+          pad.clear();
+          setError(undefined);
+          setMode(next);
+        }}
+      />
       {mode === 'draw' ? (
         <>
           <div className={styles.pad}>

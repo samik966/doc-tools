@@ -62,8 +62,11 @@ pub struct Widget {
     pub rect: [f32; 4],
     /// Where it shows as the page is displayed (turned by `/Rotate`, cut to
     /// the crop box, scaled by `/UserUnit`): x, y, width, height in points
-    /// from the top-left, as marks are placed.
+    /// from the top-left, as marks are placed. Zero for a widget the
+    /// document hides (Hidden or NoView, §12.5.3), which a page shouldn't show.
     pub view: [f32; 4],
+    /// Flagged Hidden or NoView: viewers don't show it.
+    pub hidden: bool,
     /// For a check box or radio button, the state it shows when on.
     pub on: Option<String>,
 }
@@ -122,6 +125,9 @@ pub fn form_fields(file: &Files) -> Result<Vec<Field>, Error> {
     let src = file.open(0)?;
     let mut fields: Vec<Field> = read(&src).into_iter().map(|n| n.field).collect();
     for widget in fields.iter_mut().flat_map(|f| f.widgets.iter_mut()) {
+        if widget.hidden {
+            continue;
+        }
         if let Some(g) = Geometry::of(&src, PageSpec::from(widget.page)) {
             widget.view = displayed(&g, widget.rect);
         }
@@ -1081,6 +1087,7 @@ fn node<'a>(
             page,
             rect: rect(&widget),
             view: [0.0; 4],
+            hidden: hidden(&widget),
             on,
         });
         kept.push((wid, widget));
@@ -2318,6 +2325,11 @@ mod tests {
         assert_eq!(fill_font(&pdf, &[("a", "x")], true), Ok(None));
         let out = fill_form(&pdf, &[("a", "x")], true, None).unwrap();
         qpdf_check(&out);
+        // Listed, but without a place on the page.
+        let fields = form_fields(&pdf).unwrap();
+        let w = |i: usize| fields.get(i).and_then(|f| f.widgets.first()).unwrap();
+        assert!(w(0).hidden && w(0).view == [0.0; 4]);
+        assert!(!w(1).hidden && w(1).view[2] == 50.0);
     }
 
     #[test]

@@ -46,6 +46,16 @@ export function MarkView({ mark, page, selected, picture, dispatch, onSelect }: 
     if (selected && !editing) box.current?.focus({ preventScroll: true });
   }, []);
 
+  // Text made larger or longer stays on the page: fit it back in once laid out.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs as the text's size or content changes.
+  useLayoutEffect(() => {
+    if (mark.kind !== 'text') return;
+    const { w, h } = measure();
+    const fit = clampBox(mark.x, mark.y, w, h, page);
+    if (fit.x !== mark.x || fit.y !== mark.y)
+      dispatch({ type: 'place', id: mark.id, ...fit, w, h });
+  }, [mark.kind === 'text' && mark.size, mark.kind === 'text' && mark.text]);
+
   // Start editing new text with the caret in it.
   // biome-ignore lint/correctness/useExhaustiveDependencies: fills the span once, as editing starts.
   useEffect(() => {
@@ -108,6 +118,8 @@ export function MarkView({ mark, page, selected, picture, dispatch, onSelect }: 
   };
 
   const keys = (e: KeyboardEvent) => {
+    // Keys on the mark's tools are theirs, as are those typed into its text.
+    if (!editing && e.target !== e.currentTarget) return;
     if (editing) {
       if (e.key === 'Escape') {
         e.preventDefault();

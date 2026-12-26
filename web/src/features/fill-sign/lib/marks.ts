@@ -129,7 +129,7 @@ export function freeSpot<M extends NewMark>(mark: M, marks: Mark[], size: [numbe
   const box = boxOf(mark);
   const others = marks.filter((m) => m.page === mark.page).map(boxOf);
   for (let i = 0; i < 20 && others.some((o) => overlap(box, o)); i++) box[1] += STEP;
-  return { ...mark, ...clampBox(mark.x, box[1], mark.w, mark.h, size) };
+  return { ...mark, ...clampBox(mark.x, box[1], box[2], box[3], size) };
 }
 
 /** Today as people write it where the browser is set, e.g. "26 December 2026". */

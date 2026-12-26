@@ -45,6 +45,9 @@ describe('marks', () => {
     // Empty text is given room to grow before it is measured.
     expect(freeSpot({ ...text, x: 90, y: 95, text: '' }, placed, A4).y).toBe(119);
     expect(freeSpot({ ...tick, page: 1 }, placed, A4).y).toBe(100);
+    // Near the bottom, new text stays on the page, by its estimated height.
+    const low: NewMark = { ...text, y: 830, text: '' };
+    expect(freeSpot(low, [], A4).y).toBeCloseTo(842 - 12 * 1.15);
   });
 
   it('builds engine marks, sending each picture once and skipping empty text', () => {

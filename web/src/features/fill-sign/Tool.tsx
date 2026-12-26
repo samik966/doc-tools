@@ -27,7 +27,7 @@ import { FieldBox } from './components/FieldBox';
 import { MarkView } from './components/MarkView';
 import { PageView } from './components/PageView';
 import { type Signature, SignatureDialog } from './components/SignatureDialog';
-import { changedValues, fillable, initialValues, signedFields } from './lib/fields';
+import { changedValues, fillable, initialValues, shown, signedFields } from './lib/fields';
 import {
   clampBox,
   freeSpot,
@@ -211,7 +211,7 @@ export default function FillSign() {
   };
 
   const changed = changedValues(fields, values);
-  const editable = fields.filter(fillable).length;
+  const editable = fields.filter((f) => fillable(f) && f.widgets.some(shown)).length;
   const specs = toSpecs(state.marks, pictures);
   const ready = doc !== undefined && (specs.length > 0 || Object.keys(changed).length > 0 || lock);
 
@@ -355,7 +355,7 @@ export default function FillSign() {
               >
                 {fields.flatMap((field) =>
                   field.widgets
-                    .filter((w) => w.page === page)
+                    .filter((w) => w.page === page && shown(w))
                     .map((widget, i) => (
                       <FieldBox
                         // biome-ignore lint/suspicious/noArrayIndexKey: a field's widgets are fixed.
