@@ -51,14 +51,24 @@ const workers = Array.from({ length: poolSize() }, () =>
 const worker = (slot: number) => workers[slot] as (typeof workers)[number];
 
 /**
- * Workers for a batch: as many as the largest image's decoding fits in the
- * batch's memory, each holding a decoded bitmap and a canvas of 4 bytes a
- * pixel. An image whose size can't be read counts as the largest allowed.
+ * Bytes a pixel a worker holds at once: converting, a decoded bitmap and a
+ * canvas; compressing, also a scaled copy and, for PNG, the pixels in wasm
+ * memory with the quantiser's buffers.
  */
-async function slotsFor(files: File[]): Promise<number> {
-  const sizes = await Promise.all(files.map(imageSize));
-  const pixels = Math.max(...sizes.map((size) => (size ? size[0] * size[1] : pixelLimit())));
-  return Math.min(workers.length, slotsWithin(pixels * 8));
+const PIXEL_BYTES = { convert: 8, compress: 20 } as const;
+
+/**
+ * Workers for a batch: as many as the largest image fits in the batch's
+ * memory. Headers are read one file at a time; an image whose size can't be
+ * read counts as the largest allowed, and fails on its own later.
+ */
+async function slotsFor(files: File[], job: keyof typeof PIXEL_BYTES): Promise<number> {
+  let pixels = 0;
+  for (const file of files) {
+    const size = await imageSize(file).catch(() => undefined);
+    pixels = Math.max(pixels, size ? size[0] * size[1] : pixelLimit());
+  }
+  return Math.min(workers.length, slotsWithin(pixels * PIXEL_BYTES[job]));
 }
 
 const badRequest = () =>
@@ -79,8 +89,9 @@ export async function convertImages(
   const signal = call.signal;
   const blobs = await inPool(
     files,
-    await slotsFor(files),
-    (file, _, slot) => worker(slot).call('convertOne', [file, format, quality], [], { signal }),
+    await slotsFor(files, 'convert'),
+    (file, _, slot) =>
+      worker(slot).call('convertOne', [file, format, quality], [], { signal, keep: true }),
     call,
   );
   const [only] = blobs;
@@ -104,10 +115,10 @@ export async function compressImages(
   const signal = call.signal;
   const settled = await inPool(
     files,
-    await slotsFor(files),
+    await slotsFor(files, 'compress'),
     async (file, _, slot) => {
       try {
-        return await worker(slot).call('compressOne', [file, options], [], { signal });
+        return await worker(slot).call('compressOne', [file, options], [], { signal, keep: true });
       } catch (caught) {
         const error = EngineError.from(caught);
         // Stopping isn't one image failing.

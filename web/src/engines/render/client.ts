@@ -192,8 +192,21 @@ export async function toImages(
   const worker = (slot: number) => pool[slot] as WorkerClient<RenderWorkerApi>;
   const open = (slot: number) => {
     opened.add(slot);
-    return worker(slot).call('open', [id, file], [], { signal });
+    return worker(slot).call('open', [id, file], [], { signal, keep: true });
   };
+  const render = (slots: number) =>
+    inPool(
+      pages,
+      slots,
+      async (page, _, slot) => {
+        if (!opened.has(slot)) await open(slot);
+        return worker(slot).call('image', [id, page, dpi, format, quality], [], {
+          signal,
+          keep: true,
+        });
+      },
+      call,
+    );
   try {
     // The first worker's page sizes say how large the pages render.
     const sizes = await open(0);
@@ -204,15 +217,23 @@ export async function toImages(
       const h = (sizes[2 * page + 1] ?? 0) * scale;
       pagePixels = Math.max(pagePixels, w * h);
     }
-    const images = await inPool(
-      pages,
-      renderSlots(file.size, pagePixels),
-      async (page, _, slot) => {
-        if (!opened.has(slot)) await open(slot);
-        return worker(slot).call('image', [id, page, dpi, format, quality], [], { signal });
-      },
-      call,
-    );
+    const slots = renderSlots(file.size, pagePixels);
+    let images: Blob[];
+    try {
+      images = await render(slots);
+    } catch (error) {
+      // A worker short of memory, the estimate being low for this file: the
+      // pages again on one worker, as before the pool.
+      const crashed = error instanceof EngineError && error.code === 'worker_crashed';
+      if (slots === 1 || !crashed || signal?.aborted) throw error;
+      for (const slot of opened)
+        worker(slot)
+          .call('close', [id])
+          .catch(() => {});
+      opened.clear();
+      await open(0);
+      images = await render(1);
+    }
     const [only] = images;
     if (only && images.length === 1) return { data: only, mime: IMAGE_MIME[format] };
     const entries = images.map((data, i) => ({ name: names[i] as string, data }));
