@@ -2,17 +2,23 @@
 .mark {
   position: absolute;
   box-sizing: border-box;
+  border-radius: 2px;
+}
+/* The box that is dragged: the mark's whole area. */
+.face {
+  box-sizing: border-box;
+  height: 100%;
   cursor: grab;
   touch-action: none;
   user-select: none;
   outline: none;
-  border-radius: 2px;
+  border-radius: inherit;
 }
-.mark:active {
+.face:active {
   cursor: grabbing;
 }
 .mark[data-selected],
-.mark:focus-visible {
+.mark:has(.face:focus-visible) {
   box-shadow:
     0 0 0 1px #2741c9,
     0 0 0 3px rgb(39 65 201 / 0.25);

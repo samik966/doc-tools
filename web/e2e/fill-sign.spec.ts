@@ -43,6 +43,11 @@ test('fills the form and signs one signature on two places', async ({ page }) =>
   await page.getByRole('button', { name: 'Use signature' }).click();
   // The new mark takes the focus once the dialog has closed.
   await expect(page.getByRole('button', { name: 'Signature on the page' })).toBeFocused();
+  // Its tools are beside it, not inside the button, so assistive technology lists them.
+  await expect(
+    page.getByRole('button', { name: 'Signature on the page' }).getByRole('button'),
+  ).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Remove', exact: true })).toBeVisible();
   // The bar fits its column: in a small window every button is in view.
   await page.setViewportSize({ width: 960, height: 800 });
   await expect(page.getByRole('button', { name: 'New signature' })).toBeInViewport({ ratio: 1 });

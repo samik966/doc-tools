@@ -208,7 +208,8 @@ export default function FillSign() {
   };
 
   const signed = (s: Signature) => {
-    const id = (signature?.id ?? 0) + 1;
+    // One id per signature made, counted where each is kept, so no two share one.
+    const id = urls.current.length + 1;
     const next = { ...s, id, url: URL.createObjectURL(new Blob([s.data])) };
     urls.current.push(next.url);
     setSignatures((list) => [...list, next]);

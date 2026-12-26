@@ -17,4 +17,5 @@ The engine fills forms (ADR 0024) and places marks on pages (ADR 0025). The page
 ## Consequences
 - Marks can be moved until the PDF is saved; in the saved file they are part of the pages.
 - A digitally signed PDF loses its signature when saved; the page says so first.
+- Marks are page content, and annotations draw above it: unless the answers are locked, a form field's own appearance (a filled background, say) can cover a mark placed over it. A signature placed in a signature field is drawn over an empty field; that field stays in the file, unsigned.
 - The tool's chunk is about 7 KB gzip; no dependency is added.

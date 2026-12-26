@@ -35,6 +35,8 @@ export function SignatureDialog({ open, onClose, onDone }: Props) {
   const [mode, setMode] = useState<(typeof MODES)[number]['value']>('draw');
   const [ink, setInk] = useState<Ink>('black');
   const [error, setError] = useState<string>();
+  // A signature being read: a second press adds nothing.
+  const [busy, setBusy] = useState(false);
   const pad = useSignaturePad(ink);
 
   useEffect(() => {
@@ -49,11 +51,18 @@ export function SignatureDialog({ open, onClose, onDone }: Props) {
   }, [open, pad.clear]);
 
   const finishDrawing = async () => {
-    const signature = await pad.export();
-    if (signature) onDone(signature);
+    if (busy) return;
+    setBusy(true);
+    try {
+      const signature = await pad.export();
+      if (signature) onDone(signature);
+    } finally {
+      setBusy(false);
+    }
   };
   const choosePicture = async (file: File | undefined) => {
-    if (!file) return;
+    if (!file || busy) return;
+    setBusy(true);
     try {
       const bitmap = await createImageBitmap(file);
       const aspect = bitmap.width / bitmap.height;
@@ -61,6 +70,8 @@ export function SignatureDialog({ open, onClose, onDone }: Props) {
       onDone({ data: await file.arrayBuffer(), aspect });
     } catch {
       setError("That picture can't be read. Try a JPEG or PNG.");
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -128,7 +139,7 @@ export function SignatureDialog({ open, onClose, onDone }: Props) {
           Cancel
         </Button>
         {mode === 'draw' && (
-          <Button variant="primary" disabled={pad.empty} onClick={finishDrawing}>
+          <Button variant="primary" disabled={pad.empty || busy} onClick={finishDrawing}>
             Use signature
           </Button>
         )}
@@ -149,6 +160,7 @@ function useSignaturePad(ink: Ink) {
     const element = canvas.current;
     element?.getContext('2d')?.clearRect(0, 0, element.width, element.height);
     bounds.current = null;
+    stroking.current = false;
     setEmpty(true);
   }).current;
 
@@ -238,10 +250,13 @@ function useSignaturePad(ink: Ink) {
       element.removeEventListener('pointermove', move);
       element.removeEventListener('pointerup', up);
       element.removeEventListener('pointercancel', up);
+      element.removeEventListener('lostpointercapture', up);
     };
     element.addEventListener('pointermove', move);
     element.addEventListener('pointerup', up);
     element.addEventListener('pointercancel', up);
+    // Also when the pad goes away mid-stroke (the mode changed): the stroke ends either way.
+    element.addEventListener('lostpointercapture', up);
   };
 
   /** The strokes, cropped to what was drawn, as a PNG. */

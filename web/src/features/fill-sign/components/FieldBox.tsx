@@ -84,7 +84,9 @@ export function FieldBox({ field, widget, value, onChange, onSign }: Props) {
           )
         }
       >
-        {!field.multiSelect && !field.options.includes(value) && <option value={value} />}
+        {!field.multiSelect && !field.options.includes(value) && (
+          <option value={value}>{value}</option>
+        )}
         {field.options.map((o) => (
           <option key={o} value={o}>
             {o}

@@ -36,8 +36,13 @@ const NAMES = { text: 'Text', check: 'Tick', cross: 'Cross', picture: 'Signature
  * remove it. Text is edited in place: double-click or Enter. A selected mark shows its tools.
  */
 export function MarkView({ mark, page, selected, picture, dispatch, onSelect }: Props) {
+  /** The positioned mark, holding the box, its handle and its tools side by side. */
+  const outer = useRef<HTMLDivElement>(null);
+  /** The box that is dragged, focused and named. */
   const box = useRef<HTMLDivElement>(null);
   const text = useRef<HTMLSpanElement>(null);
+  /** Leaving the text with Escape gives the focus back to the box. */
+  const refocus = useRef(false);
   const [editing, setEditing] = useState(mark.kind === 'text' && mark.text === '');
 
   // A new mark mounts selected: take the focus, so keys act on it at once (text edits instead).
@@ -65,6 +70,10 @@ export function MarkView({ mark, page, selected, picture, dispatch, onSelect }: 
   // Start editing new text with the caret in it.
   // biome-ignore lint/correctness/useExhaustiveDependencies: fills the span once, as editing starts.
   useEffect(() => {
+    if (!editing && refocus.current) {
+      refocus.current = false;
+      box.current?.focus();
+    }
     if (!editing || !text.current) return;
     // The editing span is its own element (keyed), filled here, so React never writes into it.
     text.current.textContent = mark.kind === 'text' ? mark.text : '';
@@ -78,7 +87,7 @@ export function MarkView({ mark, page, selected, picture, dispatch, onSelect }: 
 
   /** Points per CSS pixel, and the mark's size in points as laid out. */
   const measure = () => {
-    const element = box.current;
+    const element = outer.current;
     const sheet = element?.offsetParent as HTMLElement | null;
     const scale = sheet ? page[0] / sheet.clientWidth : 1;
     return {
@@ -132,16 +141,6 @@ export function MarkView({ mark, page, selected, picture, dispatch, onSelect }: 
   };
 
   const keys = (e: KeyboardEvent) => {
-    // Keys on the mark's tools are theirs, as are those typed into its text.
-    if (!editing && e.target !== e.currentTarget) return;
-    if (editing) {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setEditing(false);
-        box.current?.focus();
-      }
-      return;
-    }
     const step = e.shiftKey ? 10 : 1;
     const by: Record<string, [number, number]> = {
       ArrowLeft: [-step, 0],
@@ -164,14 +163,17 @@ export function MarkView({ mark, page, selected, picture, dispatch, onSelect }: 
 
   const label =
     mark.kind === 'text' ? `Text: ${mark.text || 'empty'}` : `${NAMES[mark.kind]} on the page`;
+  const leave = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    refocus.current = true;
+    setEditing(false);
+  };
+
+  // The box, its text editor, handle and tools are siblings: a button holds no other controls.
   return (
-    // biome-ignore lint/a11y/useSemanticElements: a draggable box that holds editable text, so not a <button>.
     <div
-      ref={box}
-      role="button"
-      tabIndex={0}
-      aria-label={label}
-      aria-pressed={selected}
+      ref={outer}
       className={styles.mark}
       data-kind={mark.kind}
       data-selected={selected || undefined}
@@ -184,45 +186,52 @@ export function MarkView({ mark, page, selected, picture, dispatch, onSelect }: 
           : { width: pt(mark.w), height: pt(mark.h) }),
         color: css(mark.ink),
       }}
-      onPointerDown={(e) => drag(e, false)}
-      onDoubleClick={() => mark.kind === 'text' && setEditing(true)}
-      onFocus={() => onSelect(mark.id)}
-      onKeyDown={keys}
     >
-      {mark.kind === 'text' &&
-        (editing ? (
-          // biome-ignore lint/a11y/useSemanticElements: laid out as the engine lays text out, which a <textarea> can't be.
-          <span
-            key="editing"
-            ref={text}
-            className={styles.text}
-            contentEditable="plaintext-only"
-            role="textbox"
-            aria-multiline="true"
-            aria-label="Text"
-            tabIndex={0}
-            onInput={(e) =>
-              dispatch({ type: 'text', id: mark.id, text: e.currentTarget.textContent ?? '' })
-            }
-            onBlur={() => setEditing(false)}
-          />
-        ) : (
-          <span key="view" className={styles.text}>
-            {mark.text || '\u00a0'}
-          </span>
-        ))}
-      {mark.kind === 'check' && (
-        <svg viewBox="0 0 10 10" className={styles.stroke} aria-hidden="true">
-          <path d="M1.1 5.4L3.9 8.6 8.9 1.4" />
-        </svg>
-      )}
-      {mark.kind === 'cross' && (
-        <svg viewBox="0 0 10 10" className={styles.stroke} aria-hidden="true">
-          <path d="M1.4 1.4l7.2 7.2M8.6 1.4L1.4 8.6" />
-        </svg>
-      )}
-      {mark.kind === 'picture' && picture && (
-        <img src={picture} alt="" className={styles.picture} draggable={false} />
+      {editing && mark.kind === 'text' ? (
+        // biome-ignore lint/a11y/useSemanticElements: laid out as the engine lays text out, which a <textarea> can't be.
+        <span
+          ref={text}
+          className={styles.text}
+          contentEditable="plaintext-only"
+          role="textbox"
+          aria-multiline="true"
+          aria-label="Text"
+          tabIndex={0}
+          onInput={(e) =>
+            dispatch({ type: 'text', id: mark.id, text: e.currentTarget.textContent ?? '' })
+          }
+          onKeyDown={leave}
+          onBlur={() => setEditing(false)}
+        />
+      ) : (
+        // biome-ignore lint/a11y/useSemanticElements: a box dragged with a pointer, so not a <button>.
+        <div
+          ref={box}
+          role="button"
+          tabIndex={0}
+          aria-label={label}
+          aria-pressed={selected}
+          className={styles.face}
+          onPointerDown={(e) => drag(e, false)}
+          onDoubleClick={() => mark.kind === 'text' && setEditing(true)}
+          onFocus={() => onSelect(mark.id)}
+          onKeyDown={keys}
+        >
+          {mark.kind === 'text' && <span className={styles.text}>{mark.text || '\u00a0'}</span>}
+          {mark.kind === 'check' && (
+            <svg viewBox="0 0 10 10" className={styles.stroke} aria-hidden="true">
+              <path d="M1.1 5.4L3.9 8.6 8.9 1.4" />
+            </svg>
+          )}
+          {mark.kind === 'cross' && (
+            <svg viewBox="0 0 10 10" className={styles.stroke} aria-hidden="true">
+              <path d="M1.4 1.4l7.2 7.2M8.6 1.4L1.4 8.6" />
+            </svg>
+          )}
+          {mark.kind === 'picture' && picture && (
+            <img src={picture} alt="" className={styles.picture} draggable={false} />
+          )}
+        </div>
       )}
       {selected && !editing && mark.kind !== 'text' && (
         <span className={styles.resize} aria-hidden="true" onPointerDown={(e) => drag(e, true)} />
@@ -262,7 +271,7 @@ function MarkTools({
     if (shift) element.style.translate = `${shift}px 0`;
   });
   return (
-    // Presses on the tools don't drag the mark.
+    // Presses on the tools stay with them: they neither drag the mark nor deselect it.
     <div ref={tools} className={styles.tools} onPointerDown={(e) => e.stopPropagation()}>
       {mark.kind === 'text' && (
         <>
