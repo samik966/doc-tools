@@ -6,7 +6,8 @@
   padding: 0 calc(var(--pt) * 2);
   border: 1px solid rgb(39 65 201 / 0.45);
   border-radius: 2px;
-  background: rgb(39 65 201 / 0.08);
+  /* Opaque, so the field's old answer in the page picture doesn't show through. */
+  background: color-mix(in srgb, #2741c9 8%, #fff);
   color: #191b1f;
   font-family: Arial, "Liberation Sans", Helvetica, sans-serif;
   line-height: 1.15;
@@ -16,10 +17,6 @@
   outline: 2px solid #2741c9;
   outline-offset: 1px;
   background: #fff;
-}
-.box:disabled {
-  border-color: transparent;
-  background: transparent;
 }
 textarea.box {
   padding-top: calc(var(--pt) * 2);
@@ -59,8 +56,4 @@ textarea.box {
   font-family: var(--font);
   font-weight: 650;
   cursor: pointer;
-}
-.sign:disabled {
-  color: #5d636b;
-  cursor: default;
 }

@@ -109,7 +109,12 @@ export function SignatureDialog({ open, onClose, onDone }: Props) {
           <input
             type="file"
             accept="image/*"
-            onChange={(e) => choosePicture(e.currentTarget.files?.[0])}
+            onChange={(e) => {
+              const picked = e.currentTarget.files?.[0];
+              // Cleared, so the same file can be chosen again.
+              e.currentTarget.value = '';
+              choosePicture(picked);
+            }}
           />
         </label>
       )}
@@ -148,13 +153,26 @@ function useSignaturePad(ink: Ink) {
   const down = (e: PointerEvent<HTMLCanvasElement>) => {
     const element = e.currentTarget;
     const ratio = Math.min(globalThis.devicePixelRatio || 1, 3);
-    // Size the backing store to the box on first use (a resize clears it).
+    // Size the backing store to the box: on first use, and after the pad was resized (a turned
+    // phone), carrying the strokes drawn so far across, scaled.
     const w = Math.round(element.clientWidth * ratio);
     const h = Math.round(element.clientHeight * ratio);
     if (element.width !== w || element.height !== h) {
+      const before = bounds.current && document.createElement('canvas');
+      const sx = w / element.width;
+      const sy = h / element.height;
+      if (before) {
+        before.width = element.width;
+        before.height = element.height;
+        before.getContext('2d')?.drawImage(element, 0, 0);
+      }
       element.width = w;
       element.height = h;
-      bounds.current = null;
+      const b = bounds.current;
+      if (before && b) {
+        element.getContext('2d')?.drawImage(before, 0, 0, w, h);
+        bounds.current = { x0: b.x0 * sx, y0: b.y0 * sy, x1: b.x1 * sx, y1: b.y1 * sy };
+      }
     }
     const context = element.getContext('2d');
     if (!context) return;

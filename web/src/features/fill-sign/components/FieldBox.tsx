@@ -34,21 +34,22 @@ export function FieldBox({ field, widget, value, onChange, onSign }: Props) {
     fontSize: `calc(var(--pt) * ${Math.max(Math.min(h * 0.62, 12), 4)})`,
   };
   const disabled = !fillable(field);
+  // The page picture already shows what can't be changed: draw nothing over it.
+  if (field.kind === 'button' || (disabled && field.kind !== 'signature')) return null;
 
   if (field.kind === 'signature') {
+    if (field.readOnly || field.value === 'signed') return null;
     return (
       <button
         type="button"
         className={`${styles.box} ${styles.sign}`}
         style={style}
-        disabled={field.readOnly || field.value === 'signed'}
         onClick={() => onSign(widget)}
       >
-        {field.value === 'signed' ? 'Signed' : 'Sign here'}
+        Sign here
       </button>
     );
   }
-  if (field.kind === 'button') return null;
   if (field.kind === 'checkbox' || field.kind === 'radio') {
     const on = widget.on ?? 'Yes';
     return (

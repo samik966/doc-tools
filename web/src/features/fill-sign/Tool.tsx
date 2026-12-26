@@ -314,7 +314,7 @@ export default function FillSign() {
       {input.tooLarge && <Status tone="error">{input.tooLarge}</Status>}
       <FileList items={input.items} onChange={input.clear} />
       {doc && (
-        <div ref={viewer} className={styles.viewer}>
+        <div ref={viewer} className={styles.viewer} data-viewer>
           <div className={styles.toolbar} role="toolbar" aria-label="Add to the page">
             {TOOLS.map((t) => (
               <button

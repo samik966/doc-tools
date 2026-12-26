@@ -56,7 +56,9 @@ export function MarkView({ mark, page, selected, picture, dispatch, onSelect }: 
     if (mark.kind !== 'text') return;
     const { w, h } = measure();
     const fit = clampBox(mark.x, mark.y, w, h, page);
-    if (fit.x !== mark.x || fit.y !== mark.y)
+    // Keep the measured box too, so new marks are moved off it.
+    const moved = fit.x !== mark.x || fit.y !== mark.y;
+    if (moved || Math.abs(w - mark.w) > 0.5 || Math.abs(h - mark.h) > 0.5)
       dispatch({ type: 'place', id: mark.id, ...fit, w, h });
   }, [mark.kind === 'text' && mark.size, mark.kind === 'text' && mark.text]);
 
@@ -107,9 +109,14 @@ export function MarkView({ mark, page, selected, picture, dispatch, onSelect }: 
       if (!resize) return moveTo(start.x + dx, start.y + dy);
       // Pictures keep their shape; ticks and crosses stay square.
       const aspect = start.w / start.h;
-      const w = Math.min(Math.max(start.w + dx, MIN_SIDE), page[0] - start.x);
-      const h = Math.min(w / aspect, page[1] - start.y);
-      dispatch({ type: 'place', id: mark.id, x: start.x, y: start.y, w: h * aspect, h });
+      // Both sides at least MIN_SIDE; then within the page, from the mark's corner.
+      const smallest = Math.max(MIN_SIDE, MIN_SIDE * aspect);
+      const largest = Math.min(page[0] - start.x, (page[1] - start.y) * aspect);
+      const w = Math.max(
+        Math.min(Math.max(start.w + dx, smallest), largest),
+        Math.min(smallest, largest),
+      );
+      dispatch({ type: 'place', id: mark.id, x: start.x, y: start.y, w, h: w / aspect });
     };
     const end = () => {
       element.removeEventListener('pointermove', move);
@@ -166,8 +173,6 @@ export function MarkView({ mark, page, selected, picture, dispatch, onSelect }: 
       data-kind={mark.kind}
       data-selected={selected || undefined}
       data-editing={editing || undefined}
-      // Open the tools below the mark near the top of the page, where there's no room above.
-      data-tools-below={mark.y < 48 || undefined}
       style={{
         left: pt(mark.x),
         top: pt(mark.y),
@@ -243,8 +248,13 @@ function MarkTools({
     const sheet = element?.closest('[data-page]');
     if (!element || !sheet) return;
     element.style.translate = '';
-    const r = element.getBoundingClientRect();
+    delete element.dataset.below;
     const s = sheet.getBoundingClientRect();
+    // Below the mark when above it they'd leave the page or sit under the bar of tools.
+    const bar = sheet.closest('[data-viewer]')?.querySelector('[role="toolbar"]');
+    const top = Math.max(s.top, bar?.getBoundingClientRect().bottom ?? s.top);
+    if (element.getBoundingClientRect().top < top) element.dataset.below = '';
+    const r = element.getBoundingClientRect();
     const shift = Math.max(Math.min(s.right - r.right, 0), s.left - r.left);
     if (shift) element.style.translate = `${shift}px 0`;
   });
