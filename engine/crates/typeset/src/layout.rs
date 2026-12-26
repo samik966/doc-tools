@@ -12,6 +12,7 @@ use crate::model::{
     Position, RunStyle, Section, SectionStart, TabAlign, TabStop, Table, VFrom,
 };
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::rc::Rc;
 use table::Grid;
 use unicode_linebreak::{linebreaks, BreakOpportunity};
 
@@ -632,26 +633,12 @@ struct Totals {
     pages: u32,
     section_pages: Vec<u32>,
     /// Header and footer heights of the pages that need more than the
-    /// section's estimate.
-    taller: Vec<Taller>,
+    /// section's estimate (else 0), by section, page number and whether
+    /// the page is the section's first.
+    taller: HashMap<(usize, u32, bool), [f32; 2]>,
     /// Each section's last page number.
     last: Vec<u32>,
 }
-
-impl Totals {
-    /// The same counts and room, in whatever order the pages were listed.
-    fn same(&self, other: &Totals) -> bool {
-        self.pages == other.pages
-            && self.section_pages == other.section_pages
-            && self.last == other.last
-            && self.taller.len() == other.taller.len()
-            && self.taller.iter().all(|t| other.taller.contains(t))
-    }
-}
-
-/// A page, by section, number and whether it is the section's first, and
-/// its header and footer heights where taller than estimated (else 0).
-type Taller = ((usize, u32, bool), [f32; 2]);
 
 struct Pager {
     pages: Vec<Page>,
@@ -673,7 +660,7 @@ struct Pager {
     restart: Option<u32>,
     /// The next page is its section's first.
     section_first: bool,
-    totals: Option<Totals>,
+    totals: Option<Rc<Totals>>,
     /// Footnotes' line heights, by footnote: what fits where.
     shapes: Vec<Shape>,
     /// Footnotes referred to from lines drawn, not yet given room.
@@ -748,7 +735,7 @@ struct PageNotes {
 }
 
 impl Pager {
-    fn new(setup: PageSetup, totals: Option<Totals>) -> Pager {
+    fn new(setup: PageSetup, totals: Option<Rc<Totals>>) -> Pager {
         Pager {
             pages: Vec::new(),
             info: Vec::new(),
@@ -971,18 +958,19 @@ impl Pager {
         let (first, number) = self.info.last().map_or((true, 1), |i| (i.first, i.number));
         let page = (self.section, number, first);
         let [header, footer] = self.totals.as_ref().map_or([0.0; 2], |t| {
-            let room =
-                |found: &dyn Fn(&Taller) -> bool| t.taller.iter().find(|t| found(t)).map(|t| t.1);
             // A page past the section's last one so far (text that room
             // pushed on) is taken to need what that last page needed, the
             // section's first or not; the next pass measures it.
             let last = t.last.get(self.section).copied().unwrap_or(0);
-            room(&|t| t.0 == page)
+            let at_last = |first| t.taller.get(&(self.section, last, first));
+            t.taller
+                .get(&page)
                 .or_else(|| {
                     (number > last)
-                        .then(|| room(&|t| t.0 .0 == self.section && t.0 .1 == last))
+                        .then(|| at_last(false).or(at_last(true)))
                         .flatten()
                 })
+                .copied()
                 .unwrap_or([0.0; 2])
         });
         let s = self.setup;
@@ -1213,22 +1201,21 @@ pub fn layout(document: &Document, fonts: &Fonts) -> Layout {
     let mut totals = totals(document, fonts, &info);
     let again = counts || !totals.taller.is_empty();
     for _ in 0..if again { 3 } else { 0 } {
-        (laid, info, notes, pieces) = pass(document, fonts, Some(totals.clone()));
+        (laid, info, notes, pieces) = pass(document, fonts, Some(Rc::new(totals.clone())));
         let mut again = self::totals(document, fonts, &info);
         // Room once given stays, so that the passes settle: a page given
         // room can push text onto new pages that need it too.
-        for &(page, heights) in &totals.taller {
-            match again.taller.iter_mut().find(|t| t.0 == page) {
-                Some(t) => t.1 = [t.1[0].max(heights[0]), t.1[1].max(heights[1])],
-                None => again.taller.push((page, heights)),
-            }
+        for (&page, &[header, footer]) in &totals.taller {
+            let room = again.taller.entry(page).or_default();
+            *room = [room[0].max(header), room[1].max(footer)];
         }
-        if again.same(&totals) {
+        if again == totals {
             break;
         }
         totals = again;
     }
     // Headers, footers and footnotes last, with the final counts.
+    let totals = Rc::new(totals);
     for (index, page) in info.iter().enumerate() {
         let notes = notes.get(index).map(|n| (n, &pieces[..]));
         draw_margins(document, fonts, &mut laid, index, *page, &totals, notes);
@@ -1251,7 +1238,7 @@ fn totals(document: &Document, fonts: &Fonts, info: &[PageInfo]) -> Totals {
     let mut totals = Totals {
         pages: u32::try_from(info.len()).unwrap_or(u32::MAX),
         section_pages,
-        taller: Vec::new(),
+        taller: HashMap::new(),
         last,
     };
     totals.taller = taller(document, fonts, info, &totals);
@@ -1423,14 +1410,19 @@ fn margin_heights(fonts: &Fonts, layout: &mut Layout, section: &Section) -> [Hei
 /// Pages whose header or footer, measured with the page's own number and
 /// the counts, is taller than at page 1 (a number in words, a long count):
 /// by section, page number and whether it is the section's first page.
-fn taller(document: &Document, fonts: &Fonts, info: &[PageInfo], totals: &Totals) -> Vec<Taller> {
+fn taller(
+    document: &Document,
+    fonts: &Fonts,
+    info: &[PageInfo],
+    totals: &Totals,
+) -> HashMap<(usize, u32, bool), [f32; 2]> {
     let mut layout = Layout::default();
     let estimates: Vec<[Heights; 2]> = document
         .sections
         .iter()
         .map(|section| margin_heights(fonts, &mut layout, section))
         .collect();
-    let mut taller = Vec::new();
+    let mut taller = HashMap::new();
     for page in info {
         let (Some(section), Some(estimate)) = (
             document.sections.get(page.section),
@@ -1461,7 +1453,7 @@ fn taller(document: &Document, fonts: &Fonts, info: &[PageInfo], totals: &Totals
             }
         }
         if heights != [0.0; 2] {
-            taller.push(((page.section, page.number, page.first), heights));
+            taller.insert((page.section, page.number, page.first), heights);
         }
     }
     taller
@@ -1503,7 +1495,7 @@ fn measure_notes<'a>(
 fn pass<'a>(
     document: &'a Document,
     fonts: &Fonts,
-    totals: Option<Totals>,
+    totals: Option<Rc<Totals>>,
 ) -> (Layout, Vec<PageInfo>, Vec<PageNotes>, Vec<Vec<Piece<'a>>>) {
     let mut layout = Layout::default();
     let first = document
@@ -1673,7 +1665,7 @@ fn draw_margins(
     layout: &mut Layout,
     index: usize,
     info: PageInfo,
-    totals: &Totals,
+    totals: &Rc<Totals>,
     notes: Option<(&PageNotes, &[Vec<Piece>])>,
 ) {
     let Some(section) = document.sections.get(info.section) else {
@@ -1687,7 +1679,7 @@ fn draw_margins(
         height: page.height,
         ..section.page
     };
-    let mut pager = Pager::new(setup, Some(totals.clone()));
+    let mut pager = Pager::new(setup, Some(Rc::clone(totals)));
     pager.pages.push(page);
     pager.info.push(info);
     pager.section = info.section;
@@ -2206,7 +2198,6 @@ mod tests {
     };
     use crate::test_util::{body, document, font, paragraph};
     use std::collections::HashSet;
-    use std::rc::Rc;
 
     const LOREM: &str = "Typesetting fills each line with as many words as fit, then starts the next line with the word that did not fit. ";
 
