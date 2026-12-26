@@ -475,9 +475,10 @@ pub fn mark_lines(texts: &str) -> String {
 
 /// Place marks on pages. Per mark: `kinds` (0 text, 1 check, 2 cross, 3
 /// picture), `pages` (0-based), and 8 `numbers`: x, y, width, height (points
-/// from the displayed top-left), text size, red, green, blue (0 to 1).
-/// `texts` holds the text marks' texts, NUL-separated, in order; pictures
-/// travel as for `images_to_pdf`, one per picture mark, in order. `fonts`
+/// from the displayed top-left), text size (for a picture mark, its
+/// picture's index), red, green, blue (0 to 1). `texts` holds the text
+/// marks' texts, NUL-separated, in order; pictures travel as for
+/// `images_to_pdf`, each once, however many marks draw it. `fonts`
 /// and `shaped` as for `page_numbers`, `shaped` being `mark_lines`, shaped.
 #[wasm_bindgen]
 #[allow(clippy::too_many_arguments)]
@@ -501,7 +502,7 @@ pub fn place_marks(
     let images =
         pdf_ops::images_from_flat(&pictures, &picture_lengths, &picture_kinds, &picture_sizes)
             .map_err(to_js)?;
-    let (mut texts, mut images) = (texts.split('\0'), images.into_iter());
+    let mut texts = texts.split('\0');
     if kinds.len() != pages.len() || numbers.len() != kinds.len() * 8 {
         return Err(bad());
     }
@@ -517,7 +518,8 @@ pub fn place_marks(
             },
             1 => MarkKind::Check,
             2 => MarkKind::Cross,
-            3 => MarkKind::Picture(images.next().ok_or_else(bad)?),
+            // An index: a whole number, as the worker sends it.
+            3 if size >= 0.0 && size.fract() == 0.0 => MarkKind::Picture(size as usize),
             _ => return Err(bad()),
         };
         marks.push(pdf_ops::Mark {
@@ -527,12 +529,13 @@ pub fn place_marks(
             kind,
         });
     }
-    // Every text and picture sent belongs to a mark.
-    if texts.next().is_some_and(|t| !t.is_empty()) || images.next().is_some() {
+    // Every text sent belongs to a mark.
+    if texts.next().is_some_and(|t| !t.is_empty()) {
         return Err(bad());
     }
     let options = pdf_ops::Marks {
         marks: &marks,
+        pictures: &images,
         font: fonts.first().copied(),
         shaped: shaped.as_deref().map(|lines| pdf_ops::Shaped {
             fonts: &fonts,

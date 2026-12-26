@@ -565,12 +565,17 @@ const api = {
     const segments: Uint8Array[] = [];
     const pictureKinds: number[] = [];
     const sizes: number[] = [];
+    // Each picture is sent, and embedded, once, however many marks draw it.
+    const pictures = new Map<ArrayBuffer, number>();
     for (const [index, mark] of o.marks.entries()) {
       kinds.push(MARK_KINDS[mark.kind]);
       pages.push(mark.page);
-      numbers.push(...mark.rect, mark.kind === 'text' ? mark.size : 0, ...mark.color);
+      const known = mark.kind === 'picture' ? pictures.get(mark.image) : undefined;
+      const picture = mark.kind === 'picture' ? (known ?? pictures.size) : 0;
+      numbers.push(...mark.rect, mark.kind === 'text' ? mark.size : picture, ...mark.color);
       if (mark.kind === 'text') texts.push(mark.text.replaceAll('\0', ''));
-      if (mark.kind !== 'picture') continue;
+      if (mark.kind !== 'picture' || known !== undefined) continue;
+      pictures.set(mark.image, picture);
       const bytes = new Uint8Array(mark.image);
       if (wasm.can_embed_image(bytes)) {
         segments.push(bytes);
@@ -591,15 +596,15 @@ const api = {
     }
     const lines = texts.length === 0 ? '' : wasm.mark_lines(texts.join('\0'));
     const fonts = await stampFonts(lines.replaceAll('\n', ''), false, o.shaped);
-    const pictures = concat(segments);
+    const packed = concat(segments);
     return wasm.place_marks(
       new Uint8Array(file),
       Uint8Array.from(kinds),
       Uint32Array.from(pages),
       Float32Array.from(numbers),
       texts.join('\0'),
-      pictures.data,
-      pictures.lengths,
+      packed.data,
+      packed.lengths,
       Uint8Array.from(pictureKinds),
       Uint32Array.from(sizes),
       fonts.data,

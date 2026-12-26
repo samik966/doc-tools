@@ -28,8 +28,9 @@ pub enum MarkKind<'a> {
     Check,
     /// A cross filling the rectangle.
     Cross,
-    /// A picture (a signature, a stamp) stretched to the rectangle.
-    Picture(Image<'a>),
+    /// Picture `n` of [`Marks::pictures`] (a signature, a stamp) stretched
+    /// to the rectangle. Marks can share a picture: it is embedded once.
+    Picture(usize),
 }
 
 /// One mark, on page `page` (0-based), in rectangle `[x, y, width, height]`
@@ -47,6 +48,8 @@ pub struct Mark<'a> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Marks<'a> {
     pub marks: &'a [Mark<'a>],
+    /// The pictures picture marks draw.
+    pub pictures: &'a [Image<'a>],
     /// The file [`crate::stamp_font`] names for the text of all marks
     /// together, if it names one.
     pub font: Option<&'a [u8]>,
@@ -83,9 +86,10 @@ pub fn text_lines(text: &str) -> Vec<String> {
 ///
 /// Errors: [`Error::NoInput`], the file's open error, [`Error::BadRequest`]
 /// for no marks, a rectangle, size or colour out of range, empty text, or
-/// shaped lines that don't match the text, [`Error::PageOutOfRange`] for a
-/// page past the end, [`Error::InvalidImage`] (`index`: the mark's) for a
-/// picture that can't be embedded, and as for stamps for the font.
+/// shaped lines that don't match the text, or a picture that isn't there,
+/// [`Error::PageOutOfRange`] for a page past the end,
+/// [`Error::InvalidImage`] (`index`: the picture's) for a picture that
+/// can't be embedded, and as for stamps for the font.
 pub fn place_marks(file: &Files, marks: &Marks<'_>) -> Result<Vec<u8>, Error> {
     if file.is_empty() {
         return Err(Error::NoInput);
@@ -96,7 +100,7 @@ pub fn place_marks(file: &Files, marks: &Marks<'_>) -> Result<Vec<u8>, Error> {
     let src = file.open(0)?;
     let count = src.pages().len();
     for mark in marks.marks {
-        check(mark, count)?;
+        check(mark, count, marks.pictures.len())?;
     }
     let lines: Vec<Vec<String>> = marks
         .marks
@@ -146,6 +150,9 @@ pub fn place_marks(file: &Files, marks: &Marks<'_>) -> Result<Vec<u8>, Error> {
         texts.push(drawn);
     }
 
+    // Each picture is written once, when a mark first draws it: its object
+    // and EXIF orientation.
+    let mut written: Vec<Option<(Ref, u8)>> = vec![None; marks.pictures.len()];
     let mut specs: Vec<PageSpec> = (0..count).map(PageSpec::from).collect();
     for (index, spec) in specs.iter_mut().enumerate() {
         let on_page: Vec<(usize, &Mark<'_>)> = marks
@@ -169,7 +176,8 @@ pub fn place_marks(file: &Files, marks: &Marks<'_>) -> Result<Vec<u8>, Error> {
         if u != 1.0 {
             content.transform([1.0 / u, 0.0, 0.0, 1.0 / u, 0.0, 0.0]);
         }
-        let mut pictures: Vec<Ref> = Vec::new();
+        // Pictures this page draws, named `I` and their index.
+        let mut pictures: Vec<(usize, Ref)> = Vec::new();
         for (at, mark) in on_page {
             let [x, y, mw, mh] = mark.rect;
             // Bottom-left corner, in displayed space from the bottom.
@@ -191,14 +199,25 @@ pub fn place_marks(file: &Files, marks: &Marks<'_>) -> Result<Vec<u8>, Error> {
                     content.set_stroke_rgb(r, gr, b);
                     stroke(&mut content, &mark.kind, x, bottom, mw, mh);
                 }
-                MarkKind::Picture(image) => {
-                    let id = out.alloc();
-                    let info = pdf_image::write(&mut out, id, &image)
-                        .ok_or(Error::InvalidImage { index: at })?;
-                    let name = format!("I{}", pictures.len());
-                    pictures.push(id);
-                    content.transform(orientation_matrix(info.orientation, x, bottom, mw, mh));
-                    content.x_object(Name(name.as_bytes()));
+                MarkKind::Picture(n) => {
+                    let (id, orientation) = match written.get(n).copied().flatten() {
+                        Some(done) => done,
+                        None => {
+                            let image = marks.pictures.get(n).ok_or(Error::BadRequest)?;
+                            let id = out.alloc();
+                            let info = pdf_image::write(&mut out, id, image)
+                                .ok_or(Error::InvalidImage { index: n })?;
+                            if let Some(slot) = written.get_mut(n) {
+                                *slot = Some((id, info.orientation));
+                            }
+                            (id, info.orientation)
+                        }
+                    };
+                    if !pictures.iter().any(|&(p, _)| p == n) {
+                        pictures.push((n, id));
+                    }
+                    content.transform(orientation_matrix(orientation, x, bottom, mw, mh));
+                    content.x_object(Name(format!("I{n}").as_bytes()));
                 }
             }
             content.restore_state();
@@ -215,8 +234,8 @@ pub fn place_marks(file: &Files, marks: &Marks<'_>) -> Result<Vec<u8>, Error> {
         }
         drop(font_dict);
         let mut x_objects = resources.x_objects();
-        for (i, &picture) in pictures.iter().enumerate() {
-            x_objects.pair(Name(format!("I{i}").as_bytes()), picture);
+        for &(n, picture) in &pictures {
+            x_objects.pair(Name(format!("I{n}").as_bytes()), picture);
         }
         drop(x_objects);
         drop(resources);
@@ -239,7 +258,7 @@ pub fn place_marks(file: &Files, marks: &Marks<'_>) -> Result<Vec<u8>, Error> {
 /// The largest side of a mark, in points (the largest page, Annex C).
 const MAX_SIDE: f32 = 14_400.0;
 
-fn check(mark: &Mark<'_>, count: usize) -> Result<(), Error> {
+fn check(mark: &Mark<'_>, count: usize, pictures: usize) -> Result<(), Error> {
     if mark.page >= count {
         return Err(Error::PageOutOfRange {
             page: mark.page,
@@ -252,6 +271,7 @@ fn check(mark: &Mark<'_>, count: usize) -> Result<(), Error> {
     let colour = mark.color.iter().all(|c| (0.0..=1.0).contains(c));
     let shape = match mark.kind {
         MarkKind::Text { text, size } => valid_size(size) && !text.trim().is_empty(),
+        MarkKind::Picture(n) => n < pictures && w > 0.0 && h > 0.0,
         _ => w > 0.0 && h > 0.0,
     };
     if place(x) && place(y) && side(w) && side(h) && colour && shape {
@@ -312,8 +332,17 @@ mod tests {
     }
 
     fn place(file: Vec<u8>, marks: &[Mark<'_>]) -> Result<Vec<u8>, Error> {
+        place_with(file, marks, &[])
+    }
+
+    fn place_with(
+        file: Vec<u8>,
+        marks: &[Mark<'_>],
+        pictures: &[Image<'_>],
+    ) -> Result<Vec<u8>, Error> {
         let marks = Marks {
             marks,
+            pictures,
             font: None,
             shaped: None,
         };
@@ -399,9 +428,10 @@ mod tests {
             rgb: &rgb,
             alpha: Some(&alpha),
         };
-        let pdf = place(
+        let pdf = place_with(
             fixture("text-2p.pdf"),
-            &[mark(0, MarkKind::Picture(signature))],
+            &[mark(0, MarkKind::Picture(0))],
+            &[signature],
         )
         .unwrap();
         qpdf_check(&pdf);
@@ -415,23 +445,47 @@ mod tests {
 
         // A photo turned by its EXIF orientation is drawn upright.
         let photo = fixture("photo-exif6.jpg");
-        let pdf = place(
+        let pdf = place_with(
             fixture("text-2p.pdf"),
-            &[mark(0, MarkKind::Picture(Image::Encoded(&photo)))],
+            &[mark(0, MarkKind::Picture(0))],
+            &[Image::Encoded(&photo)],
         )
         .unwrap();
         assert!(overlays(&pdf)[0].contains("0 -20 20 0 72 641.8898 cm"));
 
         let png = fixture("rgba.png");
-        let bad = [
-            mark(0, MarkKind::Check),
-            // A PNG with alpha must arrive decoded, as samples.
-            mark(0, MarkKind::Picture(Image::Encoded(&png))),
-        ];
+        // A PNG with alpha must arrive decoded, as samples.
+        let bad = [mark(0, MarkKind::Check), mark(0, MarkKind::Picture(1))];
+        let pictures = [Image::Encoded(&photo), Image::Encoded(&png)];
         assert_eq!(
-            place(fixture("text-2p.pdf"), &bad),
+            place_with(fixture("text-2p.pdf"), &bad, &pictures),
             Err(Error::InvalidImage { index: 1 })
         );
+        // A picture that isn't there.
+        assert_eq!(
+            place_with(
+                fixture("text-2p.pdf"),
+                &[mark(0, MarkKind::Picture(2))],
+                &pictures
+            ),
+            Err(Error::BadRequest)
+        );
+    }
+
+    #[test]
+    fn embeds_a_shared_picture_once() {
+        let photo = fixture("gray.jpg");
+        let marks = [
+            mark(0, MarkKind::Picture(0)),
+            mark(1, MarkKind::Picture(0)),
+            mark(1, MarkKind::Picture(0)),
+        ];
+        let pdf = place_with(fixture("text-2p.pdf"), &marks, &[Image::Encoded(&photo)]).unwrap();
+        qpdf_check(&pdf);
+        let images = pdf.windows(14).filter(|w| *w == b"/Subtype/Image").count();
+        assert_eq!(images, 1);
+        let overlay = overlays(&pdf);
+        assert_eq!(overlay[1].matches("/I0 Do").count(), 2);
     }
 
     #[test]
@@ -454,6 +508,7 @@ mod tests {
         );
         let options = Marks {
             marks: &marks,
+            pictures: &[],
             font: Some(&font),
             shaped: None,
         };
@@ -490,6 +545,7 @@ mod tests {
         let encoded = shaped.encode();
         let options = Marks {
             marks: &marks,
+            pictures: &[],
             font: None,
             shaped: Some(Shaped {
                 fonts: &fonts,
@@ -563,6 +619,7 @@ mod tests {
                 &Files::from_vecs(vec![]),
                 &Marks {
                     marks: &[],
+                    pictures: &[],
                     font: None,
                     shaped: None
                 }
