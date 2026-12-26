@@ -246,6 +246,10 @@ impl Opener {
             return None;
         }
         let stream_filter = encrypt.get::<SrcName<'_>>(b"StmF")?;
+        // Always no encryption to the parser, whatever `/CF` says of it.
+        if stream_filter.as_ref() == b"Identity" {
+            return None;
+        }
         let filter = encrypt
             .get::<SrcDict<'_>>(b"CF")?
             .get::<SrcDict<'_>>(stream_filter.as_ref())?;

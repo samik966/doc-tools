@@ -135,6 +135,7 @@ mod tests {
     use crate::pending::Direction;
     use crate::test_util::{build_with_trailer, fixture, qpdf, qpdf_check, stream};
     use crate::Permissions;
+    use hayro_syntax::reader::{Reader, ReaderExt};
 
     const SEED: [u8; 32] = [9; 32];
 
@@ -255,6 +256,33 @@ mod tests {
         let later = later.finish().unwrap();
         assert!(contains(&later, xmp));
         assert_eq!(later, parser.finish().unwrap());
+    }
+
+    #[test]
+    fn leaves_identity_streams_to_the_parser() {
+        let src = file("encrypted-user.pdf")
+            .open_with_password(0, "user-secret")
+            .unwrap();
+        let encrypt = |src: &Pdf| {
+            let trailer = trailer(src).unwrap();
+            let id = ObjectIdentifier::from(trailer.get_ref(b"Encrypt").unwrap());
+            src.xref().get::<Dict<'_>>(id).unwrap().data().to_vec()
+        };
+        let read = |text: &[u8]| {
+            let dict = Reader::new(text)
+                .read_without_context::<Dict<'_>>()
+                .unwrap();
+            Opener::new(&dict, b"user-secret", None, 0).is_some()
+        };
+        let original = encrypt(&src);
+        assert!(read(&original));
+        // Streams under /Identity, with an /Identity filter claiming AES-256:
+        // the parser copies them as they are, whatever /CF says.
+        let text = String::from_utf8_lossy(&original)
+            .replace("/StmF /StdCF", "/StmF /Identity")
+            .replace("/CF <<", "/CF << /Identity << /CFM /AESV3 >>");
+        assert!(text.contains("/StmF /Identity"), "{text}");
+        assert!(!read(text.as_bytes()));
     }
 
     #[test]
