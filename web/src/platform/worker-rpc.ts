@@ -128,6 +128,8 @@ export interface WorkerClient<T extends WorkerApi> {
   ): Promise<Awaited<ReturnType<T[K]>>>;
   /** End the worker if a call kept it asked to give back its memory, and none is pending. */
   release(): void;
+  /** Whether a worker is running: false before the first call and once it was ended. */
+  alive(): boolean;
 }
 
 export interface WorkerClientOptions {
@@ -211,6 +213,7 @@ export function createWorkerClient<T extends WorkerApi>(
     release() {
       if (worker && owed && pending.size === 0) discard(worker);
     },
+    alive: () => worker !== undefined,
     call(method, args, transfer = [], { onProgress, signal, keep } = {}) {
       if (signal?.aborted) return Promise.reject(cancelled());
       clearTimeout(idleTimer);

@@ -194,6 +194,15 @@ export async function toImages(
     opened.add(slot);
     return worker(slot).call('open', [id, file], [], { signal, keep: true });
   };
+  /** Close the document where it was opened; an ended worker (a cancel, a crash) holds nothing. */
+  const closeAll = () => {
+    for (const slot of opened) {
+      if (worker(slot).alive())
+        worker(slot)
+          .call('close', [id])
+          .catch(() => {});
+    }
+  };
   const render = (slots: number) =>
     inPool(
       pages,
@@ -226,10 +235,7 @@ export async function toImages(
       // A worker short of memory, the estimate being low for this file: the
       // pages again on one worker, as before the pool.
       if (slots === 1 || !shortOfMemory(error) || signal?.aborted) throw error;
-      for (const slot of opened)
-        worker(slot)
-          .call('close', [id])
-          .catch(() => {});
+      closeAll();
       opened.clear();
       await open(0);
       images = await render(1);
@@ -242,9 +248,6 @@ export async function toImages(
       mime: 'application/zip',
     };
   } finally {
-    for (const slot of opened)
-      worker(slot)
-        .call('close', [id])
-        .catch(() => {});
+    closeAll();
   }
 }
