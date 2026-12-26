@@ -1746,10 +1746,13 @@ impl Look {
         if field.multiline {
             let room = (w - 2.0 * PADDING).max(0.0);
             // Automatic size: the largest, to 12 pt, whose lines fit the box
-            // (the last line needs only its own size, not the leading).
+            // (the last line needs only its own size, not the leading), each
+            // as wide as it (a word that can't break may be wider).
             let fits = |size: f32| {
-                let lines = wrap(measure, value, size, room).len().max(1) as f32;
-                size * (1.0 + (lines - 1.0) * LEADING) <= h - 2.0 * PADDING
+                let lines = wrap(measure, value, size, room);
+                let count = lines.len().max(1) as f32;
+                size * (1.0 + (count - 1.0) * LEADING) <= h - 2.0 * PADDING
+                    && lines.iter().all(|l| measure.width(l) * size <= room)
             };
             let size = if self.size > 0.0 {
                 self.size
@@ -1907,6 +1910,12 @@ fn mark(c: char) -> bool {
     matches!(u32::from(c), 0x300..=0x36F | 0x483..=0x489 | 0xE30..=0xE3A | 0xE45..=0xE4E | 0xEB0..=0xEBC | 0xEC6 | 0xEC8..=0xECE | 0x102B..=0x103E | 0x1056..=0x1059 | 0x105E..=0x1060 | 0x1062..=0x1064 | 0x1067..=0x106D | 0x1071..=0x1074 | 0x1082..=0x108D | 0x108F | 0x109A..=0x109D | 0x1160..=0x11FF | 0x17B4..=0x17D3 | 0x17DD | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x200C..=0x200D | 0x20D0..=0x20FF | 0x3099..=0x309A | 0xA9E5 | 0xAA7B..=0xAA7D | 0xFE00..=0xFE0F | 0xFE20..=0xFE2F | 0xE0100..=0xE01EF)
 }
 
+/// Whether `c` ties the character after it to the one before: a Myanmar
+/// virama or Khmer coeng, stacking the next consonant under it.
+fn joiner(c: char) -> bool {
+    matches!(u32::from(c), 0x1039 | 0x17D2)
+}
+
 /// `word` split where a line may break: before each character but the
 /// [`mark`]s, closing punctuation and quotes, small kana, iteration marks
 /// and ellipses (which a line mustn't start with), and the characters a
@@ -1917,7 +1926,10 @@ fn clusters(word: &str) -> Vec<&str> {
         mark(c)
             || matches!(u32::from(c), 0x2019 | 0x201D | 0x2025..=0x2026 | 0x3001..=0x3002 | 0x3005 | 0x3009 | 0x300B | 0x300D | 0x300F | 0x3011 | 0x3015 | 0x3017 | 0x3019 | 0x301B | 0x3041 | 0x3043 | 0x3045 | 0x3047 | 0x3049 | 0x3063 | 0x3083 | 0x3085 | 0x3087 | 0x308E | 0x309D..=0x309E | 0x30A1 | 0x30A3 | 0x30A5 | 0x30A7 | 0x30A9 | 0x30C3 | 0x30E3 | 0x30E5 | 0x30E7 | 0x30EE | 0x30F5..=0x30F6 | 0x30FB..=0x30FE | 0xFF01 | 0xFF09 | 0xFF0C | 0xFF0E | 0xFF1A..=0xFF1B | 0xFF1F | 0xFF3D | 0xFF5D)
     };
-    let ties = |c: char| matches!(u32::from(c), 0xE40..=0xE44 | 0xEC0..=0xEC4 | 0x1039 | 0x17D2 | 0x2018 | 0x201C | 0x3008 | 0x300A | 0x300C | 0x300E | 0x3010 | 0x3014 | 0x3016 | 0x3018 | 0x301A | 0xFF08 | 0xFF3B | 0xFF5B);
+    let ties = |c: char| {
+        joiner(c)
+            || matches!(u32::from(c), 0xE40..=0xE44 | 0xEC0..=0xEC4 | 0x2018 | 0x201C | 0x3008 | 0x300A | 0x300C | 0x300E | 0x3010 | 0x3014 | 0x3016 | 0x3018 | 0x301A | 0xFF08 | 0xFF3B | 0xFF5B)
+    };
     split(word, attaches, ties)
 }
 
@@ -1941,9 +1953,10 @@ fn split(text: &str, attaches: impl Fn(char) -> bool, ties: impl Fn(char) -> boo
 }
 
 /// A comb field's cells: a character each, as viewers draw them; shaped,
-/// a character with its [`mark`]s, so marks stay on their letter.
+/// a character with its [`mark`]s, and the consonant a [`joiner`] stacks
+/// under it, so they stay together.
 fn cells(value: &str, shaped: bool) -> Vec<&str> {
-    split(value, |c| shaped && mark(c), |_| false)
+    split(value, |c| shaped && mark(c), |c| shaped && joiner(c))
 }
 
 /// Font size and fill colour of a default appearance string (`/DA`,
@@ -2303,6 +2316,39 @@ mod tests {
     }
 
     #[test]
+    fn shrinks_a_word_that_cannot_break_to_fit() {
+        let pdf = files(custom(
+            "/DA (/Helv 0 Tf 0 g)",
+            &["<< /FT /Tx /Ff 4096 /T (notes) /Type /Annot /Subtype /Widget /Rect [10 100 110 200] >>"],
+        ));
+        let values = [("notes", "والمستشفياتوالمستشفيات")];
+        let pieces = fill_pieces(&pdf, &values, false).unwrap();
+        let (_, measured) = shape_all(&pieces);
+        let lines = fill_lines(&pdf, &values, false, &measured).unwrap();
+        assert_eq!(lines, [values[0].1]);
+        let (fonts, shaped) = shape_all(&lines);
+        let refs: Vec<&[u8]> = fonts.iter().map(Vec::as_slice).collect();
+        let answers = ShapedAnswers {
+            pieces: &measured,
+            lines: Some(Shaped {
+                fonts: &refs,
+                lines: &shaped,
+            }),
+        };
+        let out = fill_form_shaped(&pdf, &values, false, &answers).unwrap();
+        let text = String::from_utf8_lossy(&out);
+        let size: f32 = text
+            .split(" Tf")
+            .next()
+            .and_then(|before| before.rsplit(' ').next())
+            .unwrap()
+            .parse()
+            .unwrap();
+        // One line fits the height at 12 pt, but not the width.
+        assert!((MIN_SIZE..12.0).contains(&size), "{size}");
+    }
+
+    #[test]
     fn puts_a_cluster_in_each_comb_cell_unless_letters_join() {
         let pdf = files(custom(
             "/DA (/Helv 10 Tf 0 g)",
@@ -2317,6 +2363,7 @@ mod tests {
         // Plain, a character per cell, as viewers draw them.
         assert_eq!(cells("O’Neil", false).len(), 6);
         assert_eq!(cells("“A”", true), ["“", "A", "”"]);
+        assert_eq!(cells("ក្កក", true), ["ក្ក", "ក"]);
         // Kana keep their cells too (the CJK fonts are cut at build time).
         assert!(breakable("ヤマダ"));
         assert_eq!(cells("ヤマダ", true), ["ヤ", "マ", "ダ"]);
