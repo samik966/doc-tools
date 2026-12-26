@@ -76,8 +76,9 @@ export async function inPool<T, R>(
     }
   };
   await Promise.all(Array.from({ length: Math.min(slots, items.length) }, (_, slot) => run(slot)));
-  if (failure !== undefined) throw failure;
+  // A cancel is a cancel, whatever failed while it landed.
   if (call.signal?.aborted) throw new EngineError('cancelled', 'Stopped.');
+  if (failure !== undefined) throw failure;
   return results;
 }
 

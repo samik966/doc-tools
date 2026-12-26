@@ -25,6 +25,12 @@ const MAX_PIXELS =
 /** Quality from which only an exact palette is made (Light is 85%). */
 const LOSSLESS_FROM = 0.85;
 
+/** Set once the module has trapped (out of memory): its state can't be trusted. */
+let broken = false;
+
+/** Whether the module trapped: the worker is ended after this call (worker-rpc's `spent`). */
+export const spent = () => broken;
+
 const load = loadOnce(async () => {
   const wasm = await import('./pkg/image.js');
   const { memory } = await wasm.default();
@@ -35,6 +41,7 @@ type Wasm = Awaited<ReturnType<typeof load>>['wasm'];
 type Result = ReturnType<Wasm['reduce_png']>;
 
 async function run(call: (wasm: Wasm) => Result): Promise<Reduction> {
+  if (broken) return { status: 'skipped' };
   let wasm: Wasm;
   try {
     ({ wasm } = await load());
@@ -47,10 +54,10 @@ async function run(call: (wasm: Wasm) => Result): Promise<Reduction> {
   try {
     result = call(wasm);
   } catch (error) {
-    // A reported error ("<code>: …") leaves the module usable: not reduced.
-    // A trap (out of memory) doesn't: it ends the worker (worker-rpc's
-    // fatal), so a batch on several workers goes on with one, afresh.
-    if (error instanceof WebAssembly.RuntimeError) throw error;
+    // A reported error ("<code>: …") leaves the module usable; anything else
+    // (a trap, out of memory) doesn't: the PNG is kept as it was, and the
+    // worker ends after this call, the next image getting a fresh module.
+    if (!(error instanceof Error && /^[a-z_]+: /.test(error.message))) broken = true;
     return { status: 'skipped' };
   }
   try {

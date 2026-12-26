@@ -11,7 +11,7 @@ import { exposeWorker } from '@/platform/worker-rpc';
 import { zipBlobs } from '@/platform/zip';
 import { GAMUT_HEAD, isWideGamut } from './gamut';
 import { isAnimated, pngColourProfile, sniffImage, stripMetadata } from './metadata';
-import { type Reduction, reducePixels, reducePng, reducible, wasmMemory } from './png';
+import { type Reduction, reducePixels, reducePng, reducible, spent, wasmMemory } from './png';
 
 export type { ImageFormat };
 
@@ -391,4 +391,4 @@ const api = {
 
 export type ImageWorkerApi = typeof api;
 // Ended once idle when PNG reduction has grown its memory (worker-rpc).
-exposeWorker(api, { memory: wasmMemory });
+exposeWorker(api, { memory: wasmMemory, spent });

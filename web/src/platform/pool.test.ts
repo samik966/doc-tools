@@ -51,6 +51,21 @@ describe('inPool', () => {
     expect(started).toEqual([1, 2]);
   });
 
+  it('rejects as cancelled when an item fails while the abort lands', async () => {
+    const controller = new AbortController();
+    const run = inPool(
+      [1, 2],
+      2,
+      async (n) => {
+        if (n === 1) throw new EngineError('worker_crashed', 'x');
+        controller.abort();
+        return n;
+      },
+      { signal: controller.signal },
+    );
+    await expect(run).rejects.toMatchObject({ code: 'cancelled' });
+  });
+
   it('stops on abort', async () => {
     const controller = new AbortController();
     const started: number[] = [];

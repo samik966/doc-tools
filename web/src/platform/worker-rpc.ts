@@ -43,8 +43,16 @@ interface Request {
 
 type Response =
   | { id: number; progress: [done: number, total: number] }
-  | { id: number; ok: true; value: unknown; release: boolean }
-  | { id: number; ok: false; code: string; message: string; fatal: boolean; release: boolean };
+  | { id: number; ok: true; value: unknown; release: boolean; spent: boolean }
+  | {
+      id: number;
+      ok: false;
+      code: string;
+      message: string;
+      fatal: boolean;
+      release: boolean;
+      spent: boolean;
+    };
 
 /**
  * Above this much wasm memory a worker asks to be ended once idle: wasm
@@ -58,10 +66,16 @@ export interface ExposeOptions {
    * before it loads, or while the worker keeps state between calls.
    */
   memory?: () => WebAssembly.Memory | undefined;
+  /**
+   * Whether the worker's state can't be trusted any more (a module that
+   * trapped and was given up on): it is ended after this call, kept or not.
+   */
+  spent?: () => boolean;
 }
 
 /** Worker side. Call once at the top of the worker module. */
-export function exposeWorker(api: WorkerApi, { memory }: ExposeOptions = {}): void {
+export function exposeWorker(api: WorkerApi, { memory, spent }: ExposeOptions = {}): void {
+  const isSpent = () => spent?.() ?? false;
   const release = () => (memory?.()?.buffer.byteLength ?? 0) > RELEASE_BYTES;
   self.onmessage = async (event: MessageEvent<Request>) => {
     const { id, method, args } = event.data;
@@ -72,9 +86,10 @@ export function exposeWorker(api: WorkerApi, { memory }: ExposeOptions = {}): vo
         self.postMessage({ id, progress: [done, total] } satisfies Response);
       const value = await fn(...args, progress);
       const transfer = transferables(value);
-      self.postMessage({ id, ok: true, value, release: release() } satisfies Response, {
-        transfer,
-      });
+      self.postMessage(
+        { id, ok: true, value, release: release(), spent: isSpent() } satisfies Response,
+        { transfer },
+      );
     } catch (error) {
       const e = EngineError.from(error);
       const fatal = error instanceof WebAssembly.RuntimeError;
@@ -85,6 +100,7 @@ export function exposeWorker(api: WorkerApi, { memory }: ExposeOptions = {}): vo
         message: e.message,
         fatal,
         release: release(),
+        spent: isSpent(),
       } satisfies Response);
     }
   };
@@ -201,7 +217,8 @@ export function createWorkerClient<T extends WorkerApi>(
       // A fatal error, or a worker holding a large peak's memory, is ended:
       // the next call starts a fresh one.
       if (res.release && entry.keep) owed = true;
-      if ((!res.ok && res.fatal) || (res.release && !entry.keep && pending.size === 0)) discard(w);
+      const ended = (!res.ok && res.fatal) || (res.spent && pending.size === 0);
+      if (ended || (res.release && !entry.keep && pending.size === 0)) discard(w);
       else settled(w);
     };
     w.onerror = (event) => {
