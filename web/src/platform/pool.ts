@@ -28,9 +28,14 @@ export function slotsWithin(bytes: number, budget = batchMemory(), most = poolSi
 /** Failures of a worker short of memory, which one worker at a time may avoid. */
 const SHORT = new Set(['worker_crashed', 'engine_stopped', 'out_of_memory']);
 
-/** Whether `error` is a worker running short of memory: worth a second try on one worker. */
-export function shortOfMemory(error: unknown): boolean {
-  return error instanceof EngineError && SHORT.has(error.code);
+/**
+ * Whether `error` is a worker running short of memory: worth a second try on
+ * one worker. With several running, a file that can't be read counts too:
+ * some browsers say so when they can't find the memory to read it.
+ */
+export function shortOfMemory(error: unknown, several = false): boolean {
+  if (!(error instanceof EngineError)) return false;
+  return SHORT.has(error.code) || (several && error.code === 'file_unreadable');
 }
 
 /**
@@ -101,7 +106,7 @@ export async function inPoolOrOne<T, R>(
     await run([...items.keys()], slots);
   } catch (error) {
     const several = Math.min(slots, items.length) > 1;
-    if (!several || !shortOfMemory(error) || call.signal?.aborted) throw error;
+    if (!several || !shortOfMemory(error, true) || call.signal?.aborted) throw error;
     await beforeRetry();
     await run(
       [...items.keys()].filter((index) => !done[index]),

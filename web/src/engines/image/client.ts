@@ -8,7 +8,7 @@ import { IMAGE_MIME } from '@/platform/image-encode';
 import { imageSize } from '@/platform/image-size';
 import { pixelLimit } from '@/platform/limits';
 import { outputNames } from '@/platform/names';
-import { inPool, inPoolOrOne, poolSize, shortOfMemory, slotsWithin } from '@/platform/pool';
+import { inPoolOrOne, poolSize, shortOfMemory, slotsWithin } from '@/platform/pool';
 import { type CallOptions, createWorkerClient } from '@/platform/worker-rpc';
 import type {
   Compressed,
@@ -152,26 +152,31 @@ async function compressBatch(
 ): Promise<CompressResult> {
   if (files.length === 0) throw badRequest();
   const signal = call.signal;
-  const one = async (file: File, slot: number) => {
-    try {
-      return await worker(slot).call('compressOne', [file, options], [], { signal, keep: true });
-    } catch (caught) {
-      const error = EngineError.from(caught);
-      // Stopping isn't one image failing.
-      if (error.code === 'cancelled' || signal?.aborted) throw error;
-      return error;
-    }
-  };
   const slots = await slotsFor(files, 'compress');
-  const settled = await inPool(files, slots, (file, _, slot) => one(file, slot), call);
-  // Images lost to a worker short of memory, the estimate being low: again
-  // one at a time, as before the pool.
-  if (Math.min(slots, files.length) > 1 && settled.some(shortOfMemory)) {
-    for (const w of workers) w.end();
-    for (const [index, result] of settled.entries()) {
-      if (shortOfMemory(result)) settled[index] = await one(files[index] as File, 0);
-    }
-  }
+  /** On one worker: the pool stopped short of memory, or it never had more. */
+  let alone = Math.min(slots, files.length) === 1;
+  const settled = await inPoolOrOne(
+    files,
+    slots,
+    async (file, _, slot) => {
+      try {
+        return await worker(slot).call('compressOne', [file, options], [], { signal, keep: true });
+      } catch (caught) {
+        const error = EngineError.from(caught);
+        // Stopping isn't one image failing; nor, with several running, is a
+        // shortage of memory: the pool stops and the rest run on one worker.
+        if (error.code === 'cancelled' || signal?.aborted) throw error;
+        if (!alone && shortOfMemory(error, true)) throw error;
+        return error;
+      }
+    },
+    call,
+    // No state between images: every worker ends, the rest starting afresh.
+    () => {
+      alone = true;
+      for (const w of workers) w.end();
+    },
+  );
   return compressResult(files, settled, (entries) =>
     worker(0).call('zip', [entries], [], { signal }),
   );

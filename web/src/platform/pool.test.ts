@@ -76,6 +76,9 @@ describe('shortOfMemory', () => {
     expect(shortOfMemory(new EngineError('out_of_memory', 'x'))).toBe(true);
     expect(shortOfMemory(new EngineError('cancelled', 'x'))).toBe(false);
     expect(shortOfMemory(new EngineError('invalid_pdf', 'x'))).toBe(false);
+    // An unreadable file, only with several running.
+    expect(shortOfMemory(new EngineError('file_unreadable', 'x'))).toBe(false);
+    expect(shortOfMemory(new EngineError('file_unreadable', 'x'), true)).toBe(true);
   });
 });
 

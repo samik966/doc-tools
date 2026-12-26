@@ -208,18 +208,7 @@ export async function toImages(
       pages,
       slots,
       async (page, _, slot) => {
-        if (!opened.has(slot)) {
-          try {
-            await open(slot);
-          } catch (error) {
-            // An extra worker's copy that can't be read, the browser being
-            // short of memory for it: the batch goes on with one worker.
-            if (slot > 0 && error instanceof EngineError && error.code === 'file_unreadable') {
-              throw new EngineError('out_of_memory', error.message);
-            }
-            throw error;
-          }
-        }
+        if (!opened.has(slot)) await open(slot);
         // Closing the document, once the batch is over, may end the worker for its memory.
         return worker(slot).call('image', [id, page, dpi, format, quality], [], {
           signal,
