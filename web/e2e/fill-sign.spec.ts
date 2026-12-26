@@ -41,6 +41,11 @@ test('fills the form and signs one signature on two places', async ({ page }) =>
   await page.getByRole('button', { name: 'Signature', exact: true }).click();
   await draw(page);
   await page.getByRole('button', { name: 'Use signature' }).click();
+  // The new mark takes the focus once the dialog has closed.
+  await expect(page.getByRole('button', { name: 'Signature on the page' })).toBeFocused();
+  // The bar fits its column: in a small window every button is in view.
+  await page.setViewportSize({ width: 960, height: 800 });
+  await expect(page.getByRole('button', { name: 'New signature' })).toBeInViewport({ ratio: 1 });
   // The same signature again: placed at once, embedded once.
   await page.getByRole('button', { name: 'Signature', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Signature on the page' })).toHaveCount(2);
@@ -66,6 +71,7 @@ test('places text and a date, edits and removes marks by keyboard, and locks the
   // Nudged by the arrow keys, 10 points a press with Shift.
   await page.keyboard.press('Shift+ArrowDown');
   await page.getByRole('button', { name: 'Cross', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Cross on the page' })).toBeFocused();
   await page.keyboard.press('Delete');
   await expect(page.getByRole('button', { name: 'Cross on the page' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Date', exact: true }).click();

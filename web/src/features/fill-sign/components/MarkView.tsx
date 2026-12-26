@@ -43,7 +43,11 @@ export function MarkView({ mark, page, selected, picture, dispatch, onSelect }: 
   // A new mark mounts selected: take the focus, so keys act on it at once (text edits instead).
   // biome-ignore lint/correctness/useExhaustiveDependencies: only as the mark is added.
   useEffect(() => {
-    if (selected && !editing) box.current?.focus({ preventScroll: true });
+    if (!selected || editing) return;
+    // After this frame's work: a mark added from the signature dialog mounts while the dialog,
+    // which makes the rest of the page inert, is still open, and closing it moves the focus back.
+    const frame = requestAnimationFrame(() => box.current?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(frame);
   }, []);
 
   // Text made larger or longer stays on the page: fit it back in once laid out.

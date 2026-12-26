@@ -1,5 +1,7 @@
 .viewer {
   margin-top: var(--space-4);
+  /* The bar's buttons follow the column's width, not the window's. */
+  container-type: inline-size;
 }
 /* Flat on the desk, held at the top while the pages scroll under it. */
 .toolbar {
@@ -45,8 +47,9 @@
     background: var(--paper);
   }
 }
-/* Phones: icons alone, so every button fits; the name stays as the button's label. */
-@media (max-width: 639px) {
+/* A narrow column (phones, small windows): icons alone, so every button fits; the name stays
+   as the button's label. Six buttons with names take about 680 px. */
+@container (max-width: 720px) {
   .toolbar {
     justify-content: space-between;
   }
