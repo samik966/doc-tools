@@ -971,14 +971,16 @@ impl Pager {
         let (first, number) = self.info.last().map_or((true, 1), |i| (i.first, i.number));
         let page = (self.section, number, first);
         let [header, footer] = self.totals.as_ref().map_or([0.0; 2], |t| {
-            let room = |page| t.taller.iter().find(|t| t.0 == page).map(|t| t.1);
+            let room =
+                |found: &dyn Fn(&Taller) -> bool| t.taller.iter().find(|t| found(t)).map(|t| t.1);
             // A page past the section's last one so far (text that room
-            // pushed on) is taken to need what that last page needed.
+            // pushed on) is taken to need what that last page needed, the
+            // section's first or not; the next pass measures it.
             let last = t.last.get(self.section).copied().unwrap_or(0);
-            room(page)
+            room(&|t| t.0 == page)
                 .or_else(|| {
                     (number > last)
-                        .then(|| room((self.section, last, false)))
+                        .then(|| room(&|t| t.0 .0 == self.section && t.0 .1 == last))
                         .flatten()
                 })
                 .unwrap_or([0.0; 2])
