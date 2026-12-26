@@ -40,6 +40,11 @@ describe('deflatePieces', () => {
     expect(view.getUint32(22, true)).toBe(whole.length);
   });
 
+  it('refuses an entry larger than ZIP holds without ZIP64', async () => {
+    const entry = { name: 'big.xml', packed: text('x'), size: 2 ** 32, crc: 0 };
+    await expect(zipDeflated([entry])).rejects.toMatchObject({ code: 'too_large' });
+  });
+
   it("gives the source's failure", async () => {
     let i = 0;
     const run = deflatePieces('x', () => {

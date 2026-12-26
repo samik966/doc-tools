@@ -80,7 +80,8 @@ function layout(members: Member[], date: Date): { headers: Uint8Array[]; central
       'That would make more than 65,535 files. Put more pages in each file.',
     );
   }
-  if (localSize + centralSize + 22 > 0xffffffff) {
+  // Without ZIP64, a member's size, like the archive's, fits in 32 bits.
+  if (localSize + centralSize + 22 > 0xffffffff || files.some((f) => f.size > 0xffffffff)) {
     throw new EngineError(
       'too_large',
       'The files add up to more than 4 GB, the most a ZIP file can hold.',

@@ -537,8 +537,8 @@ impl Document {
         }
     }
 
-    /// The document's next piece: whole blocks, until `size` bytes or more
-    /// are written; empty once the document is written whole.
+    /// The document's next piece: whole blocks, at least one, until `size`
+    /// bytes or more are written; empty once the document is written whole.
     pub fn next(&mut self, flow: &Flow, fonts: &[Font], size: usize) -> String {
         if self.done {
             return String::new();
@@ -568,10 +568,8 @@ impl Document {
                 0
             }
         };
+        // At least one block a call, so a piece is empty only at the end.
         while let Some(block) = blocks.get(i) {
-            if w.out.len() >= size {
-                break;
-            }
             let setup = setups.get(page(block));
             let next = blocks.get(i + 1);
             let end = match (setup, next.and_then(|n| setups.get(page(n)))) {
@@ -592,6 +590,9 @@ impl Document {
                 }
             }
             i += 1;
+            if w.out.len() >= size {
+                break;
+            }
         }
         if i >= blocks.len() {
             if blocks.is_empty() {

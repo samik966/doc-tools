@@ -468,6 +468,15 @@ fn writes_the_document_a_piece_at_a_time() {
             .filter(|p| p.0 != "word/document.xml")
             .collect();
         assert_eq!(parts.iter().collect::<Vec<_>>(), expected, "{name}");
+        // Pieces of no size still move on, a block at a time.
+        let mut zero = start(fixture(name)).unwrap();
+        let none = std::iter::from_fn(|| Some(zero.document(0)).filter(|p| !p.is_empty()))
+            .flatten()
+            .collect::<Vec<u8>>();
+        assert_eq!(
+            String::from_utf8(none).unwrap(),
+            part(&whole, "word/document.xml")
+        );
         // Asked for before the document is read out: it is written first.
         let early = start(fixture(name)).unwrap().parts();
         assert_eq!(early.iter().collect::<Vec<_>>(), expected, "{name}");
