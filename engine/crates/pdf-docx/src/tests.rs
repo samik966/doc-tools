@@ -468,5 +468,8 @@ fn writes_the_document_a_piece_at_a_time() {
             .filter(|p| p.0 != "word/document.xml")
             .collect();
         assert_eq!(parts.iter().collect::<Vec<_>>(), expected, "{name}");
+        // Asked for before the document is read out: it is written first.
+        let early = start(fixture(name)).unwrap().parts();
+        assert_eq!(early.iter().collect::<Vec<_>>(), expected, "{name}");
     }
 }

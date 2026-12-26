@@ -131,7 +131,7 @@ impl Conversion {
     /// document is written whole; the rest of it is written first otherwise.
     pub fn parts(mut self) -> Vec<(String, Vec<u8>)> {
         while !self.document.done() {
-            self.document.next(&self.flow, &self.fonts, usize::MAX);
+            self.document.next(&self.flow, &self.fonts, 1 << 20);
         }
         write::package(
             &self.flow,

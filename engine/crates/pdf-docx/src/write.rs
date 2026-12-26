@@ -545,7 +545,8 @@ impl Document {
         }
         let (blocks, setups) = (&flow.blocks, &flow.setups);
         let mut w = Writer {
-            out: String::with_capacity(size + size / 4),
+            // A piece passes `size` by up to a block; past a few megabytes, it grows.
+            out: String::with_capacity(size.min(4 << 20).saturating_add(size.min(4 << 20) / 4)),
             fonts,
             defaults: &self.defaults,
             package: &mut self.package,
