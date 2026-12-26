@@ -13,6 +13,7 @@ Regenerate them all with `./generate.sh` (needs python3, qpdf, LibreOffice).
 | `encrypted-owner.pdf` | AES-256, owner password only (opens without a password) |
 | `encrypted-user.pdf` | AES-256, user password `user-secret` (must be rejected with a clear error) |
 | `encrypted-legacy.pdf` | AES-128 (revision 4), user password `5µm`, stored in PDFDocEncoding |
+| `encrypted-clear-metadata.pdf` | AES-256 (user `user-secret`), `/EncryptMetadata false`: the catalog's metadata stream is in the clear and has no `/Type`, known only by the catalog's reference |
 | `article.pdf` | PDF written by LibreOffice: a centred title, headings at three sizes, justified paragraphs with bold, italic and red words, a two-column section whose paragraph runs on from the first column into the second, and a page break; A4, 2 pages |
 | `lists.pdf` | `lists.docx` printed by LibreOffice: a contents page with dot leaders, numbered lists with a lettered level, bullets in OpenSymbol (mapped to U+F0B7); A4, 5 pages |
 | `tables.pdf` | `tables.docx` printed by LibreOffice: tables drawn with lines and shaded header rows, cells merged across rows and columns, a table inside a cell, and a 90-row table over three pages with its header repeated; A4, 3 pages |

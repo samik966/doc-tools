@@ -17,9 +17,11 @@ mod outline;
 pub(crate) use forms::text as text_string;
 
 use crate::content::Tokens;
-use crate::crypt::Crypt;
+use crate::crypt::{Crypt, Opener};
 use crate::input::trailer;
+use crate::pending::{Direction, Job, Pending};
 use crate::pictures::Replacement;
+use crate::Error;
 use hayro_syntax::object::{
     Array, Dict, MaybeRef, Name as SrcName, Number, Object, ObjectIdentifier, Rect as SrcRect,
     String as SrcString,
@@ -107,6 +109,18 @@ pub struct Output {
     outline: Vec<Item>,
     /// Form fields gathered from the sources, written by [`Output::finish`].
     form: Form,
+    /// AES left to the caller.
+    later: Later,
+}
+
+/// Large streams whose AES is left to the caller (ADR 0030).
+#[derive(Default)]
+struct Later {
+    /// Decrypts the source's large streams, for a copy without encryption.
+    opener: Option<Opener>,
+    jobs: Vec<Job>,
+    /// A stream left to the caller wasn't found where it was written.
+    lost: bool,
 }
 
 impl Default for Output {
@@ -151,6 +165,7 @@ impl Output {
             has_id: false,
             outline: Vec::new(),
             form: Form::default(),
+            later: Later::default(),
         }
     }
 
@@ -161,6 +176,37 @@ impl Output {
             crypt: Some(crypt),
             ..Self::sized_for(bytes)
         }
+    }
+
+    /// Leave the decryption of the source's large streams to the caller;
+    /// see [`Output::finish_pending`]. For an output without encryption.
+    pub(crate) fn opening(mut self, opener: Opener) -> Self {
+        debug_assert!(self.crypt.is_none(), "decrypted for an encrypted copy");
+        self.later.opener = Some(opener);
+        self
+    }
+
+    /// Finish the document, with the AES of the large streams still to do:
+    /// those an [`Opener`] decrypts, or those a deferring [`Crypt`] seals.
+    ///
+    /// Errors: [`Error::BadRequest`] if a stream left to the caller can't be
+    /// found in the output (never with the pinned writer).
+    pub(crate) fn finish_pending(mut self) -> Result<Pending, Error> {
+        let later = std::mem::take(&mut self.later);
+        let (key, direction) = match (&self.crypt, &later.opener) {
+            (Some(crypt), _) => (Some(crypt.key()), Direction::Encrypt),
+            (None, Some(opener)) => (Some(opener.key()), Direction::Decrypt),
+            (None, None) => (None, Direction::Decrypt),
+        };
+        if later.lost {
+            return Err(Error::BadRequest);
+        }
+        Ok(Pending {
+            bytes: self.finish(),
+            key,
+            direction,
+            jobs: later.jobs,
+        })
     }
 
     /// Number of pages added so far.
@@ -504,7 +550,11 @@ impl<'a> Importer<'a> {
         }
         while let Some((id, target)) = self.queue.pop() {
             let Output {
-                pdf, next, crypt, ..
+                pdf,
+                next,
+                crypt,
+                later,
+                ..
             } = &mut *self.out;
             let mut ctx = Ctx {
                 map: &mut self.map,
@@ -515,7 +565,7 @@ impl<'a> Importer<'a> {
                 rewrites: &self.rewrites,
             };
             let replaced = self.replaced.and_then(|r| r.get(&id));
-            write_indirect(pdf, &mut ctx, self.src, id, target, replaced);
+            write_indirect(pdf, &mut ctx, later, self.src, id, target, replaced);
         }
         // Referenced pages that were never selected.
         let mut dangling: Vec<Ref> = self
@@ -891,6 +941,7 @@ fn write_resources(
 fn write_indirect(
     pdf: &mut Pdf,
     ctx: &mut Ctx<'_>,
+    later: &mut Later,
     src: &Source,
     id: ObjectIdentifier,
     target: Ref,
@@ -911,8 +962,42 @@ fn write_indirect(
     match object {
         Object::Stream(stream) => {
             // Decrypted but still compressed: copied without re-encoding.
-            let raw = stream.raw_data();
-            let data = seal(ctx.crypt.as_deref_mut(), &raw);
+            // Large streams' AES is left to the caller (ADR 0030): what is
+            // written is the source's ciphertext, or the plaintext and room
+            // for its padding, which the caller turns over in place.
+            let file: &[u8] = src.data().as_ref();
+            let opened = later
+                .opener
+                .as_ref()
+                .and_then(|opener| opener.open_later(file, &stream));
+            let raw;
+            let (data, job) = match opened {
+                Some((iv, start, tail)) => (
+                    Cow::Borrowed(start),
+                    Some(Job {
+                        at: 0,
+                        len: start.len(),
+                        iv,
+                        tail: tail.to_vec(),
+                    }),
+                ),
+                None => {
+                    raw = stream.raw_data();
+                    match ctx.crypt.as_deref_mut() {
+                        Some(crypt) if crypt.defers(raw.len()) => {
+                            let (iv, sealed) = crypt.seal_later(&raw);
+                            let job = Job {
+                                at: 16, // after the IV
+                                len: raw.len(),
+                                iv,
+                                tail: Vec::new(),
+                            };
+                            (Cow::Owned(sealed), Some(job))
+                        }
+                        crypt => (seal(crypt, &raw), None),
+                    }
+                }
+            };
             let dict = stream.dict();
             let mut out = pdf.stream(target, &data);
             for (key, value) in dict.entries() {
@@ -923,6 +1008,16 @@ fn write_indirect(
                 }
             }
             write_filters(&mut out, dict, ctx);
+            drop(out);
+            if let Some(mut job) = job {
+                match placed(pdf.as_bytes(), &data) {
+                    Some(at) => {
+                        job.at += at;
+                        later.jobs.push(job);
+                    }
+                    None => later.lost = true,
+                }
+            }
         }
         // Reached through a stray reference: never drag in another page tree.
         Object::Dict(dict)
@@ -1133,6 +1228,18 @@ fn write_entries(
 }
 
 /// `data` encrypted when the output is, unchanged otherwise.
+/// Where the stream data just written starts: pdf-writer ends a stream with
+/// its data, then this.
+fn placed(written: &[u8], data: &[u8]) -> Option<usize> {
+    const END: &[u8] = b"\nendstream\nendobj\n";
+    let at = written.len().checked_sub(END.len() + data.len())?;
+    let head = data.len().min(16);
+    let found = written.get(at.checked_sub(7)?..at) == Some(b"stream\n")
+        && written.get(at + data.len()..) == Some(END)
+        && written.get(at..at + head) == data.get(..head);
+    found.then_some(at)
+}
+
 fn seal<'d>(crypt: Option<&mut Crypt>, data: &'d [u8]) -> Cow<'d, [u8]> {
     match crypt {
         Some(crypt) => Cow::Owned(crypt.seal(data)),

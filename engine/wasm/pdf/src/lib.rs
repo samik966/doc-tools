@@ -298,14 +298,67 @@ pub fn encryption(data: Vec<u8>) -> Result<u8, JsError> {
     })
 }
 
-/// Remove encryption. `password`: the user or owner password, or empty.
+/// A document whose large streams' AES is still to do (ADR 0030), done by
+/// the worker with Web Crypto before the document is used. Free it with
+/// `free()` once the document is taken out.
 #[wasm_bindgen]
-pub fn unlock(data: Vec<u8>, password: &str) -> Result<Vec<u8>, JsError> {
-    pdf_ops::unlock(&single(data), password).map_err(to_js)
+pub struct Pending {
+    inner: pdf_ops::pending::Pending,
+}
+
+#[wasm_bindgen]
+impl Pending {
+    /// The AES-256 key of every job; empty without jobs.
+    pub fn key(&self) -> Vec<u8> {
+        self.inner.key.map(|k| k.to_vec()).unwrap_or_default()
+    }
+
+    /// The jobs decrypt (else they encrypt).
+    pub fn decrypt(&self) -> bool {
+        self.inner.direction == pdf_ops::pending::Direction::Decrypt
+    }
+
+    /// Three numbers a job: where it starts in the document, the
+    /// plaintext's length and its tail's length.
+    pub fn places(&self) -> Vec<u32> {
+        // usize is 32 bits on wasm32.
+        let jobs = &self.inner.jobs;
+        jobs.iter()
+            .flat_map(|j| [j.at as u32, j.len as u32, j.tail.len() as u32])
+            .collect()
+    }
+
+    /// The jobs' IVs, 16 bytes each.
+    pub fn ivs(&self) -> Vec<u8> {
+        self.inner.jobs.iter().flat_map(|j| j.iv).collect()
+    }
+
+    /// The jobs' tails, one after another.
+    pub fn tails(&self) -> Vec<u8> {
+        self.inner
+            .jobs
+            .iter()
+            .flat_map(|j| j.tail.iter().copied())
+            .collect()
+    }
+
+    /// The document, taken out: not to be used before the jobs are done.
+    pub fn take(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.inner.bytes)
+    }
+}
+
+/// Remove encryption. `password`: the user or owner password, or empty.
+/// The decryption of streams of `min` bytes or more is left to the caller.
+#[wasm_bindgen]
+pub fn unlock(data: Vec<u8>, password: &str, min: u32) -> Result<Pending, JsError> {
+    let inner = pdf_ops::unlock_pending(&single(data), password, min as usize).map_err(to_js)?;
+    Ok(Pending { inner })
 }
 
 /// Encrypt with AES-256. `allow` bits: 1 print, 2 copy, 4 edit. `seed`: 32
-/// bytes from `crypto.getRandomValues`.
+/// bytes from `crypto.getRandomValues`. The encryption of streams of `min`
+/// bytes or more is left to the caller.
 #[wasm_bindgen]
 pub fn protect(
     data: Vec<u8>,
@@ -313,7 +366,8 @@ pub fn protect(
     owner: &str,
     allow: u8,
     seed: &[u8],
-) -> Result<Vec<u8>, JsError> {
+    min: u32,
+) -> Result<Pending, JsError> {
     let seed: [u8; 32] = seed.try_into().map_err(|_| to_js(Error::BadRequest))?;
     let protection = pdf_ops::Protection {
         user: user.as_bytes(),
@@ -324,7 +378,9 @@ pub fn protect(
             edit: allow & 4 != 0,
         },
     };
-    pdf_ops::protect(&single(data), protection, seed).map_err(to_js)
+    let inner =
+        pdf_ops::protect_pending(&single(data), protection, seed, min as usize).map_err(to_js)?;
+    Ok(Pending { inner })
 }
 
 /// One file, without copying its bytes.
