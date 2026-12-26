@@ -102,6 +102,8 @@ export function MarkView({ mark, page, selected, picture, dispatch, onSelect }: 
     const start = { cx: e.clientX, cy: e.clientY, ...mark };
     let moved = false;
     const move = (m: globalThis.PointerEvent) => {
+      // Only the pointer that began the drag moves the mark.
+      if (m.pointerId !== e.pointerId) return;
       const dx = (m.clientX - start.cx) * scale;
       const dy = (m.clientY - start.cy) * scale;
       if (!moved && Math.hypot(m.clientX - start.cx, m.clientY - start.cy) < DRAG_PX) return;
@@ -118,7 +120,8 @@ export function MarkView({ mark, page, selected, picture, dispatch, onSelect }: 
       );
       dispatch({ type: 'place', id: mark.id, x: start.x, y: start.y, w, h: w / aspect });
     };
-    const end = () => {
+    const end = (u: globalThis.PointerEvent) => {
+      if (u.pointerId !== e.pointerId) return;
       element.removeEventListener('pointermove', move);
       element.removeEventListener('pointerup', end);
       element.removeEventListener('pointercancel', end);

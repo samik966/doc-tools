@@ -30,6 +30,7 @@ import { type Signature, SignatureDialog } from './components/SignatureDialog';
 import { changedValues, fillable, initialValues, shown, signedFields } from './lib/fields';
 import {
   clampBox,
+  covered,
   freeSpot,
   marksReducer,
   type NewMark,
@@ -137,8 +138,12 @@ export default function FillSign() {
     [],
   );
 
-  const add = (mark: NewMark) =>
-    act({ type: 'add', mark: freeSpot(mark, state.marks, sizes[mark.page] ?? [0, 0]) });
+  /** Add a mark, moved off the marks it would cover unless it was fitted to a place on purpose. */
+  const add = (mark: NewMark, fitted = false) =>
+    act({
+      type: 'add',
+      mark: fitted ? mark : freeSpot(mark, state.marks, sizes[mark.page] ?? [0, 0]),
+    });
 
   const place = (tool: Tool) => {
     if (!viewer.current || sizes.length === 0) return;
@@ -188,15 +193,18 @@ export default function FillSign() {
       x = bx + (bw - w) / 2;
       y = by + (bh - h) / 2;
     }
-    add({
-      kind: 'picture',
-      picture: s.id,
-      page,
-      ink: 'black',
-      ...clampBox(x, y, w, h, size),
-      w,
-      h,
-    });
+    add(
+      {
+        kind: 'picture',
+        picture: s.id,
+        page,
+        ink: 'black',
+        ...clampBox(x, y, w, h, size),
+        w,
+        h,
+      },
+      box !== undefined,
+    );
   };
 
   const signed = (s: Signature) => {
@@ -357,7 +365,13 @@ export default function FillSign() {
               >
                 {fields.flatMap((field) =>
                   field.widgets
-                    .filter((w) => w.page === page && shown(w))
+                    .filter(
+                      (w) =>
+                        w.page === page &&
+                        shown(w) &&
+                        // A signed field shows the signature alone, as the saved page will.
+                        !(field.kind === 'signature' && covered(w.box, page, state.marks)),
+                    )
                     .map((widget, i) => (
                       <FieldBox
                         // biome-ignore lint/suspicious/noArrayIndexKey: a field's widgets are fixed.

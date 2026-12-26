@@ -137,6 +137,21 @@ export function today(locale?: string): string {
   return new Intl.DateTimeFormat(locale, { dateStyle: 'long' }).format(new Date());
 }
 
+/** Whether a picture mark on `page` has its centre inside `box`: a signature put in a field. */
+export function covered(
+  box: [number, number, number, number],
+  page: number,
+  marks: Mark[],
+): boolean {
+  const [x, y, w, h] = box;
+  return marks.some((m) => {
+    if (m.kind !== 'picture' || m.page !== page) return false;
+    const cx = m.x + m.w / 2;
+    const cy = m.y + m.h / 2;
+    return cx >= x && cx <= x + w && cy >= y && cy <= y + h;
+  });
+}
+
 /** Whether a mark has something to place: text that isn't blank, or any other mark. */
 export function placeable(mark: Mark): boolean {
   return mark.kind !== 'text' || mark.text.trim() !== '';

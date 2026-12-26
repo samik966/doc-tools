@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { clampBox, freeSpot, marksReducer, type NewMark, NO_MARKS, toSpecs } from './marks';
+import {
+  clampBox,
+  covered,
+  freeSpot,
+  marksReducer,
+  type NewMark,
+  NO_MARKS,
+  toSpecs,
+} from './marks';
 
 const A4: [number, number] = [595, 842];
 const tick: NewMark = { kind: 'check', page: 0, x: 100, y: 100, w: 14, h: 14, ink: 'black' };
@@ -32,6 +40,23 @@ describe('marks', () => {
     expect(state.marks).toEqual([]);
     // Ids are never reused, so a stale reference can't reach a new mark.
     expect(marksReducer(state, { type: 'add', mark: tick }).marks[0]?.id).toBe(3);
+  });
+
+  it('finds a signature put in a field', () => {
+    const sig = {
+      id: 1,
+      kind: 'picture',
+      picture: 1,
+      page: 0,
+      x: 110,
+      y: 102,
+      w: 80,
+      h: 16,
+      ink: 'black',
+    } as const;
+    expect(covered([100, 100, 100, 20], 0, [sig])).toBe(true);
+    expect(covered([100, 100, 100, 20], 1, [sig])).toBe(false);
+    expect(covered([300, 100, 100, 20], 0, [sig])).toBe(false);
   });
 
   it('keeps boxes on the page', () => {

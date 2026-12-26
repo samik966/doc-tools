@@ -142,6 +142,8 @@ function useSignaturePad(ink: Ink) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const bounds = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const [empty, setEmpty] = useState(true);
+  // A stroke under way: other pointers (a palm, a second finger) don't start one.
+  const stroking = useRef(false);
 
   const clear = useRef(() => {
     const element = canvas.current;
@@ -151,6 +153,7 @@ function useSignaturePad(ink: Ink) {
   }).current;
 
   const down = (e: PointerEvent<HTMLCanvasElement>) => {
+    if (stroking.current) return;
     const element = e.currentTarget;
     const ratio = Math.min(globalThis.devicePixelRatio || 1, 3);
     // Size the backing store to the box: on first use, and after the pad was resized (a turned
@@ -179,6 +182,7 @@ function useSignaturePad(ink: Ink) {
     context.lineCap = 'round';
     context.lineJoin = 'round';
     context.strokeStyle = `rgb(${INKS[ink].map((c) => Math.round(c * 255)).join(' ')})`;
+    stroking.current = true;
     element.setPointerCapture(e.pointerId);
     const rect = element.getBoundingClientRect();
     const at = (p: {
@@ -213,6 +217,8 @@ function useSignaturePad(ink: Ink) {
     grow(last.x, last.y);
     setEmpty(false);
     const move = (m: globalThis.PointerEvent) => {
+      // Only the pointer that began the stroke draws it: not a resting palm or second finger.
+      if (m.pointerId !== e.pointerId) return;
       for (const p of m.getCoalescedEvents?.() ?? [m]) {
         const next = at(p);
         const nextMid = { x: (last.x + next.x) / 2, y: (last.y + next.y) / 2 };
@@ -226,7 +232,9 @@ function useSignaturePad(ink: Ink) {
         mid = nextMid;
       }
     };
-    const up = () => {
+    const up = (u: globalThis.PointerEvent) => {
+      if (u.pointerId !== e.pointerId) return;
+      stroking.current = false;
       element.removeEventListener('pointermove', move);
       element.removeEventListener('pointerup', up);
       element.removeEventListener('pointercancel', up);
