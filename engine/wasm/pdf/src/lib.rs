@@ -349,15 +349,16 @@ impl Pending {
 }
 
 /// Remove encryption. `password`: the user or owner password, or empty.
+/// The decryption of streams of `min` bytes or more is left to the caller.
 #[wasm_bindgen]
-pub fn unlock(data: Vec<u8>, password: &str) -> Result<Pending, JsError> {
-    let inner = pdf_ops::unlock_pending(&single(data), password, pdf_ops::pending::BROWSER_MIN)
-        .map_err(to_js)?;
+pub fn unlock(data: Vec<u8>, password: &str, min: u32) -> Result<Pending, JsError> {
+    let inner = pdf_ops::unlock_pending(&single(data), password, min as usize).map_err(to_js)?;
     Ok(Pending { inner })
 }
 
 /// Encrypt with AES-256. `allow` bits: 1 print, 2 copy, 4 edit. `seed`: 32
-/// bytes from `crypto.getRandomValues`.
+/// bytes from `crypto.getRandomValues`. The encryption of streams of `min`
+/// bytes or more is left to the caller.
 #[wasm_bindgen]
 pub fn protect(
     data: Vec<u8>,
@@ -365,6 +366,7 @@ pub fn protect(
     owner: &str,
     allow: u8,
     seed: &[u8],
+    min: u32,
 ) -> Result<Pending, JsError> {
     let seed: [u8; 32] = seed.try_into().map_err(|_| to_js(Error::BadRequest))?;
     let protection = pdf_ops::Protection {
@@ -376,8 +378,8 @@ pub fn protect(
             edit: allow & 4 != 0,
         },
     };
-    let min = pdf_ops::pending::BROWSER_MIN;
-    let inner = pdf_ops::protect_pending(&single(data), protection, seed, min).map_err(to_js)?;
+    let inner =
+        pdf_ops::protect_pending(&single(data), protection, seed, min as usize).map_err(to_js)?;
     Ok(Pending { inner })
 }
 

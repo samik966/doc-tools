@@ -11,7 +11,7 @@ import { imageSamples } from '@/platform/image-samples';
 import { loadOnce } from '@/platform/load-once';
 import { exposeWorker, type Progress } from '@/platform/worker-rpc';
 import { zip } from '@/platform/zip';
-import { runAes } from './aes';
+import { aesInBrowserFrom, runAes } from './aes';
 import { unpack } from './packed';
 import { preparePassword } from './password';
 import { type PictureSource, pictureToJpeg } from './picture-jpeg';
@@ -524,15 +524,16 @@ const api = {
     await load();
     const data = new Uint8Array(file);
     const prepared = preparePassword(password);
-    if (prepared === password) return finished(wasm.unlock(data, password));
+    const min = aesInBrowserFrom();
+    if (prepared === password) return finished(wasm.unlock(data, password, min));
     // Revision 2–4 files take the password as typed (PDFDocEncoding), so try
     // that too. wasm-bindgen copies `data` in, so it can be passed twice.
     let pending: wasm.Pending;
     try {
-      pending = wasm.unlock(data, prepared);
+      pending = wasm.unlock(data, prepared, min);
     } catch (error) {
       if (EngineError.from(error).code !== 'wrong_password') throw error;
-      pending = wasm.unlock(data, password);
+      pending = wasm.unlock(data, password, min);
     }
     return finished(pending);
   },
@@ -547,6 +548,7 @@ const api = {
       preparePassword(o.ownerPassword),
       allow,
       crypto.getRandomValues(new Uint8Array(32)),
+      aesInBrowserFrom(),
     );
     return finished(pending);
   },

@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { runAes } from './aes';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { aesInBrowserFrom, runAes } from './aes';
 
 const key = new Uint8Array(32).fill(3);
 const iv = new Uint8Array(16).fill(5);
@@ -65,5 +65,16 @@ describe('runAes', () => {
       tails: new Uint8Array(),
     });
     expect(out).toBe(bytes);
+  });
+});
+
+describe('aesInBrowserFrom', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('leaves large streams to Web Crypto, and none without it', () => {
+    expect(aesInBrowserFrom()).toBe(16 * 1024);
+    // Not served securely: no `crypto.subtle`.
+    vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) });
+    expect(aesInBrowserFrom()).toBe(0xffffffff);
   });
 });

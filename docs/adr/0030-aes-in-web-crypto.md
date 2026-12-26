@@ -13,7 +13,7 @@ Protecting a 100 MB PDF of photos took 4.3 s in Chromium and unlocking it 2.5 s,
 ## Decision
 The engine writes the document around its large streams and returns the AES still to do (`pdf_ops::pending`); the PDF worker does it with Web Crypto (`engines/pdf/aes.ts`) before the document is used.
 
-- Streams of 16 KB or more (`BROWSER_MIN`) are left; smaller ones, strings and the key derivation stay in the engine.
+- Streams of 16 KB or more are left (`aesInBrowserFrom`); smaller ones, strings and the key derivation stay in the engine. Without Web Crypto (a page not served securely) none are.
 - A job is the stream's place in the output, its plaintext length and IV, all under the document's one AES-256 key, CBC with PKCS #7 padding.
   - Protect writes the IV, the plaintext and room for the padding; the ciphertext replaces them. The `/Length` is the ciphertext's, known in advance.
   - Unlock writes the ciphertext's first bytes, as long as the plaintext, and keeps the rest (up to a block) with the job; the plaintext replaces them. The engine decrypts the last block to learn the padding, so `/Length` is right.

@@ -7,10 +7,6 @@ use aes::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit};
 use aes::Aes256;
 use cbc::cipher::block_padding::Pkcs7;
 
-/// Streams this long or longer are left to the caller in the browser: below
-/// it, a call to Web Crypto costs more than AES in wasm.
-pub const BROWSER_MIN: usize = 16 * 1024;
-
 /// What the jobs of one document do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {

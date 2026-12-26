@@ -20,6 +20,15 @@ export interface PendingAes {
   tails: Uint8Array;
 }
 
+/**
+ * Streams this long or longer are left to Web Crypto, below it a call costs
+ * more than AES in wasm. Without Web Crypto (a page not served securely),
+ * none are.
+ */
+export function aesInBrowserFrom(): number {
+  return globalThis.crypto?.subtle ? 16 * 1024 : 0xffffffff;
+}
+
 const broken = () =>
   new EngineError(
     'invalid_pdf',

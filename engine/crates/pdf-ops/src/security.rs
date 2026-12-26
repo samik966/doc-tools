@@ -73,7 +73,11 @@ fn opener(src: &Pdf, password: &str, min: usize) -> Option<Opener> {
         Some(id) => src.xref().get::<Dict<'_>>(ObjectIdentifier::from(id))?,
         None => trailer.get::<Dict<'_>>(b"Encrypt")?,
     };
-    Opener::new(&encrypt, password.as_bytes(), min)
+    let catalog = src.xref().get::<Dict<'_>>(src.xref().root_id());
+    let metadata = catalog
+        .and_then(|c| c.get_ref(b"Metadata"))
+        .map(ObjectIdentifier::from);
+    Opener::new(&encrypt, password.as_bytes(), metadata, min)
 }
 
 /// The document encrypted with AES-256 (PDF 2.0). An encrypted file is
@@ -129,7 +133,7 @@ fn copy(src: &Pdf, mut out: Output) -> Result<Pending, Error> {
 mod tests {
     use super::*;
     use crate::pending::Direction;
-    use crate::test_util::{build_with_trailer, fixture, qpdf, qpdf_check, stream};
+    use crate::test_util::{build, build_with_trailer, fixture, qpdf, qpdf_check, stream};
     use crate::Permissions;
 
     const SEED: [u8; 32] = [9; 32];
@@ -235,6 +239,53 @@ mod tests {
         // AES-128 is left to the parser.
         let legacy = unlock_pending(&file("encrypted-legacy.pdf"), "5\u{b5}m", 0).unwrap();
         assert!(legacy.jobs.is_empty());
+    }
+
+    #[test]
+    fn leaves_clear_metadata_to_the_parser() {
+        // The catalog's metadata, a whole number of blocks long. qpdf leaves
+        // it in the clear for its /Type, taken out afterwards: the parser
+        // knows it by the catalog's reference.
+        let xmp = "<x:xmpmeta>Clear metadata, 48 bytes long.</x:xmpmeta>";
+        let xmp = &xmp[..48];
+        let pdf = build(&[
+            "<< /Type /Catalog /Pages 2 0 R /Metadata 5 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+            &stream(&"BT /F1 12 Tf (Secret words) Tj ET ".repeat(8)),
+            &format!("<< /Type /Metadata /Length 48 >>\nstream\n{xmp}\nendstream"),
+        ]);
+        let dir = std::env::temp_dir().join(format!("pdf-ops-meta-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (plain, sealed) = (dir.join("plain.pdf"), dir.join("sealed.pdf"));
+        std::fs::write(&plain, &pdf).unwrap();
+        let made = std::process::Command::new("qpdf")
+            .args([
+                "--compress-streams=n",
+                "--encrypt",
+                "u",
+                "o",
+                "256",
+                "--cleartext-metadata",
+                "--",
+            ])
+            .args([&plain, &sealed])
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("qpdf not found: skipped");
+            return;
+        }
+        let mut sealed = std::fs::read(&sealed).unwrap();
+        assert!(contains(&sealed, xmp.as_bytes()));
+        let kind = b"/Type /Metadata";
+        let at = sealed.windows(kind.len()).position(|w| w == kind).unwrap();
+        sealed[at..at + kind.len()].fill(b' ');
+        let parser = unlock_pending(&one(sealed.clone()), "u", usize::MAX).unwrap();
+        let later = unlock_pending(&one(sealed), "u", 0).unwrap();
+        assert!(!later.jobs.is_empty());
+        let later = later.finish().unwrap();
+        assert!(contains(&later, xmp.as_bytes()));
+        assert_eq!(later, parser.finish().unwrap());
     }
 
     #[test]

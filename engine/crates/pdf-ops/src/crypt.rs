@@ -10,7 +10,9 @@ use aes::cipher::{
 };
 use aes::{Aes128, Aes256};
 use cbc::cipher::block_padding::{NoPadding, Pkcs7};
-use hayro_syntax::object::{Array, Dict as SrcDict, Name as SrcName, Stream, String as SrcString};
+use hayro_syntax::object::{
+    Array, Dict as SrcDict, Name as SrcName, ObjectIdentifier, Stream, String as SrcString,
+};
 use hayro_syntax::reader::{Reader, ReaderExt};
 use pdf_writer::{Name, Pdf, Ref, Str};
 use sha2::{Digest, Sha256, Sha384, Sha512};
@@ -220,16 +222,23 @@ impl Crypt {
 pub struct Opener {
     key: [u8; 32],
     cipher: Aes256,
-    /// `/EncryptMetadata false`: metadata streams aren't encrypted.
-    plain_metadata: bool,
+    /// `/EncryptMetadata false`: the catalog's `/Metadata` stream, which
+    /// isn't encrypted then.
+    plain_metadata: Option<ObjectIdentifier>,
     min: usize,
 }
 
 impl Opener {
     /// The file key `password` (or, failing it, the empty password) unwraps,
-    /// for streams of `min` bytes or more. `None` for other encryption, or a
-    /// password this can't check.
-    pub fn new(encrypt: &SrcDict<'_>, password: &[u8], min: usize) -> Option<Self> {
+    /// for streams of `min` bytes or more. `metadata`: the catalog's
+    /// `/Metadata` stream. `None` for other encryption, or a password this
+    /// can't check.
+    pub fn new(
+        encrypt: &SrcDict<'_>,
+        password: &[u8],
+        metadata: Option<ObjectIdentifier>,
+        min: usize,
+    ) -> Option<Self> {
         // Read again without the parser's context: its strings stay as stored.
         let encrypt = Reader::new(encrypt.data()).read_without_context::<SrcDict<'_>>()?;
         let int = |key: &[u8]| encrypt.get::<i64>(key);
@@ -266,7 +275,10 @@ impl Opener {
         Some(Self {
             key,
             cipher: Aes256::new(&key.into()),
-            plain_metadata: encrypt.get::<bool>(b"EncryptMetadata") == Some(false),
+            // Left to the parser, which leaves it as it is, whether or not
+            // the catalog names one.
+            plain_metadata: (encrypt.get::<bool>(b"EncryptMetadata") == Some(false))
+                .then_some(metadata.unwrap_or(ObjectIdentifier::new(0, 0))),
             min,
         })
     }
@@ -285,8 +297,11 @@ impl Opener {
     ) -> Option<([u8; 16], &'a [u8], &'a [u8])> {
         let dict = stream.dict();
         let kind = dict.get::<SrcName<'_>>(b"Type");
+        let metadata = self
+            .plain_metadata
+            .is_some_and(|id| dict.obj_id() == Some(id) || kind.as_deref() == Some(b"Metadata"));
         if kind.as_deref() == Some(b"XRef")
-            || (self.plain_metadata && kind.as_deref() == Some(b"Metadata"))
+            || metadata
             || first_filter(dict).as_deref() == Some(b"Crypt")
         {
             return None;
