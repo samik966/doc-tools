@@ -200,6 +200,7 @@ export async function toImages(
       slots,
       async (page, _, slot) => {
         if (!opened.has(slot)) await open(slot);
+        // Closing the document, once the batch is over, may end the worker for its memory.
         return worker(slot).call('image', [id, page, dpi, format, quality], [], {
           signal,
           keep: true,

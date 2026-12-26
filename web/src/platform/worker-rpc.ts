@@ -114,7 +114,7 @@ export type CallArgs<F extends AnyFn> =
 export interface ClientCallOptions extends CallOptions {
   /**
    * More calls follow at once (a batch's items): the worker isn't ended for
-   * its memory after this one, only once idle.
+   * its memory after this one; `release` does it once the batch is over.
    */
   keep?: boolean;
 }
@@ -126,6 +126,8 @@ export interface WorkerClient<T extends WorkerApi> {
     transfer?: Transferable[],
     options?: ClientCallOptions,
   ): Promise<Awaited<ReturnType<T[K]>>>;
+  /** End the worker if a call kept it asked to give back its memory, and none is pending. */
+  release(): void;
 }
 
 export interface WorkerClientOptions {
@@ -141,6 +143,8 @@ export function createWorkerClient<T extends WorkerApi>(
   let worker: Worker | undefined;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let nextId = 0;
+  /** A kept call's worker asked to give back its memory. */
+  let owed = false;
   const pending = new Map<
     number,
     {
@@ -163,7 +167,10 @@ export function createWorkerClient<T extends WorkerApi>(
     for (const entry of pending.values()) entry.reject(error());
     pending.clear();
     w.terminate();
-    if (worker === w) worker = undefined;
+    if (worker === w) {
+      worker = undefined;
+      owed = false;
+    }
   };
 
   /** Arm the idle timer once the last pending call settles. */
@@ -189,6 +196,7 @@ export function createWorkerClient<T extends WorkerApi>(
       else entry.reject(new EngineError(res.code, res.message));
       // A fatal error, or a worker holding a large peak's memory, is ended:
       // the next call starts a fresh one.
+      if (res.release && entry.keep) owed = true;
       if ((!res.ok && res.fatal) || (res.release && !entry.keep && pending.size === 0)) discard(w);
       else settled(w);
     };
@@ -200,6 +208,9 @@ export function createWorkerClient<T extends WorkerApi>(
   };
 
   return {
+    release() {
+      if (worker && owed && pending.size === 0) discard(worker);
+    },
     call(method, args, transfer = [], { onProgress, signal, keep } = {}) {
       if (signal?.aborted) return Promise.reject(cancelled());
       clearTimeout(idleTimer);

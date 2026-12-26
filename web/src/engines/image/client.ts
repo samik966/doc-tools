@@ -51,24 +51,43 @@ const workers = Array.from({ length: poolSize() }, () =>
 const worker = (slot: number) => workers[slot] as (typeof workers)[number];
 
 /**
- * Bytes a pixel a worker holds at once: converting, a decoded bitmap and a
- * canvas; compressing, also a scaled copy and, for PNG, the pixels in wasm
- * memory with the quantiser's buffers.
+ * What a worker holds at once for an image, by the job: converting, a
+ * decoded bitmap and a canvas (8 bytes a pixel) and the file as read;
+ * compressing, also a scaled copy and, for PNG, the pixels in wasm memory
+ * with the quantiser's buffers (20 bytes a pixel), and the file twice where
+ * it is kept without its metadata (animations, PNGs).
  */
-const PIXEL_BYTES = { convert: 8, compress: 20 } as const;
+const NEEDS = {
+  convert: { pixel: 8, file: 1 },
+  compress: { pixel: 20, file: 2 },
+} as const;
 
 /**
  * Workers for a batch: as many as the largest image fits in the batch's
  * memory. Headers are read one file at a time; an image whose size can't be
  * read counts as the largest allowed, and fails on its own later.
  */
-async function slotsFor(files: File[], job: keyof typeof PIXEL_BYTES): Promise<number> {
-  let pixels = 0;
+async function slotsFor(files: File[], job: keyof typeof NEEDS): Promise<number> {
+  const need = NEEDS[job];
+  let most = 0;
   for (const file of files) {
     const size = await imageSize(file).catch(() => undefined);
-    pixels = Math.max(pixels, size ? size[0] * size[1] : pixelLimit());
+    const pixels = size ? size[0] * size[1] : pixelLimit();
+    most = Math.max(most, pixels * need.pixel + file.size * need.file);
   }
-  return Math.min(workers.length, slotsWithin(pixels * PIXEL_BYTES[job]));
+  return Math.min(workers.length, slotsWithin(most));
+}
+
+/**
+ * The batch's result, once it is over (succeeded or not) giving back the
+ * memory of the workers that asked to: the batch's calls keep them.
+ */
+async function released<T>(batch: Promise<T>): Promise<T> {
+  try {
+    return await batch;
+  } finally {
+    for (const w of workers) w.release();
+  }
 }
 
 const badRequest = () =>
@@ -79,7 +98,15 @@ const badRequest = () =>
  * give a ZIP. Stops when `call.signal` aborts, rejecting with code
  * `cancelled`.
  */
-export async function convertImages(
+export function convertImages(
+  files: File[],
+  options: ConvertOptions,
+  call: CallOptions = {},
+): Promise<ConvertResult> {
+  return released(convertBatch(files, options, call));
+}
+
+async function convertBatch(
   files: File[],
   options: ConvertOptions,
   call: CallOptions = {},
@@ -106,7 +133,15 @@ export async function convertImages(
  * also come as a ZIP. One image that fails doesn't cost the others. Stops
  * when `call.signal` aborts.
  */
-export async function compressImages(
+export function compressImages(
+  files: File[],
+  options: CompressOptions,
+  call: CallOptions = {},
+): Promise<CompressResult> {
+  return released(compressBatch(files, options, call));
+}
+
+async function compressBatch(
   files: File[],
   options: CompressOptions,
   call: CallOptions = {},

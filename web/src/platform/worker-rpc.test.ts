@@ -52,7 +52,7 @@ describe('createWorkerClient', () => {
     expect(spawned).toHaveLength(2);
   });
 
-  it("keeps a batch's worker asking to release, until a call that doesn't keep it", async () => {
+  it("keeps a batch's worker asking to release, until the batch releases it", async () => {
     const spawned: FakeWorker[] = [];
     const client = createWorkerClient<{ count: () => number }>(() => {
       const w = new FakeWorker(() => ({ ok: true, value: 7, release: true }));
@@ -64,7 +64,7 @@ describe('createWorkerClient', () => {
     await client.call('count', [], [], { keep: true });
     expect(spawned).toHaveLength(1);
     expect(spawned[0]?.terminated).toBe(false);
-    await client.call('count', []);
+    client.release();
     expect(spawned[0]?.terminated).toBe(true);
   });
 
