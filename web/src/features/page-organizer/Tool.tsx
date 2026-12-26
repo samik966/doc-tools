@@ -8,8 +8,9 @@ import { ResultCard } from '@/components/ResultCard';
 import { Status } from '@/components/Status';
 import { ToolLayout } from '@/components/ToolLayout';
 import { organize } from '@/engines/pdf/client';
-import { openDocument, type RenderDocument } from '@/engines/render/client';
+import { openDocument } from '@/engines/render/client';
 import { useJob } from '@/hooks/useJob';
+import { useOpenDocument } from '@/hooks/useOpenDocument';
 import { useSingleFile } from '@/hooks/useSingleFile';
 import { EngineError } from '@/platform/errors';
 import { isPdf, stripExtension } from '@/platform/files';
@@ -22,43 +23,12 @@ const THUMBNAIL_PX = Math.round(160 * Math.min(globalThis.devicePixelRatio || 1,
 
 const missing = () => Promise.reject(new EngineError('bad_request', 'No such page.'));
 
-/** Opens `file` in the render engine while it is chosen; closes it after. `reopen` tries again after an error. */
-function useRenderDocument(file: File | undefined) {
-  const [doc, setDoc] = useState<RenderDocument>();
-  const [error, setError] = useState<EngineError>();
-  // A new object for each attempt, so reopening the same file runs the effect again.
-  const [attempt, setAttempt] = useState<{ file: File }>();
-  useEffect(() => setAttempt(file && { file }), [file]);
-  useEffect(() => {
-    setDoc(undefined);
-    setError(undefined);
-    const file = attempt?.file;
-    if (!file) return;
-    let opened: RenderDocument | undefined;
-    let cancelled = false;
-    openDocument(file).then(
-      (d) => {
-        if (cancelled) return d.close();
-        opened = d;
-        setDoc(d);
-      },
-      (e: unknown) => !cancelled && setError(EngineError.from(e)),
-    );
-    return () => {
-      cancelled = true;
-      opened?.close();
-    };
-  }, [attempt]);
-  const reopen = () => setAttempt(file && { file });
-  return { doc, error, reopen };
-}
-
 export default function PageOrganizer() {
   const [list, dispatchEdit] = useReducer(edit, []);
   const job = useJob<Uint8Array>();
   const input = useSingleFile({ accept: isPdf, onChange: job.reset });
   const { file } = input;
-  const { doc, error, reopen } = useRenderDocument(file);
+  const { doc, error, reopen } = useOpenDocument(file, openDocument);
 
   const { reset } = job;
   /** Any edit makes an earlier result stale. */

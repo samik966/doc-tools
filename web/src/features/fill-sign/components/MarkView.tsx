@@ -1,0 +1,279 @@
+import {
+  type KeyboardEvent,
+  type PointerEvent,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
+import { Icon } from '@/components/Icon';
+import { clampBox, INKS, type Ink, type Mark, type MarkAction, TEXT_SIZES } from '../lib/marks';
+import styles from './MarkView.module.css';
+
+interface Props {
+  mark: Mark;
+  /** The page's displayed size in points. */
+  page: [number, number];
+  selected: boolean;
+  /** Object URL of a picture mark's picture. */
+  picture?: string | undefined;
+  dispatch: (action: MarkAction) => void;
+  onSelect: (id: number) => void;
+}
+
+/** Pointer travel, in pixels, before a press becomes a drag. */
+const DRAG_PX = 3;
+/** Smallest side a picture can be resized to, in points. */
+const MIN_SIDE = 8;
+
+const css = (ink: Ink) => `rgb(${INKS[ink].map((c) => Math.round(c * 255)).join(' ')})`;
+const pt = (n: number) => `calc(var(--pt) * ${n})`;
+
+const NAMES = { text: 'Text', check: 'Tick', cross: 'Cross', picture: 'Signature' } as const;
+
+/**
+ * A mark on the page: dragged to move it, arrow keys to nudge it (Shift for 10 points), Delete to
+ * remove it. Text is edited in place: double-click or Enter. A selected mark shows its tools.
+ */
+export function MarkView({ mark, page, selected, picture, dispatch, onSelect }: Props) {
+  const box = useRef<HTMLDivElement>(null);
+  const text = useRef<HTMLSpanElement>(null);
+  const [editing, setEditing] = useState(mark.kind === 'text' && mark.text === '');
+
+  // A new mark mounts selected: take the focus, so keys act on it at once (text edits instead).
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only as the mark is added.
+  useEffect(() => {
+    if (selected && !editing) box.current?.focus({ preventScroll: true });
+  }, []);
+
+  // Start editing new text with the caret in it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: fills the span once, as editing starts.
+  useEffect(() => {
+    if (!editing || !text.current) return;
+    // The editing span is its own element (keyed), filled here, so React never writes into it.
+    text.current.textContent = mark.kind === 'text' ? mark.text : '';
+    text.current.focus();
+    const range = document.createRange();
+    range.selectNodeContents(text.current);
+    range.collapse(false);
+    getSelection()?.removeAllRanges();
+    getSelection()?.addRange(range);
+  }, [editing]);
+
+  /** Points per CSS pixel, and the mark's size in points as laid out. */
+  const measure = () => {
+    const element = box.current;
+    const sheet = element?.offsetParent as HTMLElement | null;
+    const scale = sheet ? page[0] / sheet.clientWidth : 1;
+    return {
+      scale,
+      w: mark.kind === 'text' ? (element?.offsetWidth ?? 0) * scale : mark.w,
+      h: mark.kind === 'text' ? (element?.offsetHeight ?? 0) * scale : mark.h,
+    };
+  };
+  const moveTo = (x: number, y: number) => {
+    const { w, h } = measure();
+    dispatch({ type: 'place', id: mark.id, ...clampBox(x, y, w, h, page), w, h });
+  };
+
+  const drag = (e: PointerEvent, resize: boolean) => {
+    if (editing || e.button !== 0) return;
+    e.stopPropagation();
+    onSelect(mark.id);
+    const element = e.currentTarget as HTMLElement;
+    element.setPointerCapture(e.pointerId);
+    const { scale } = measure();
+    const start = { cx: e.clientX, cy: e.clientY, ...mark };
+    let moved = false;
+    const move = (m: globalThis.PointerEvent) => {
+      const dx = (m.clientX - start.cx) * scale;
+      const dy = (m.clientY - start.cy) * scale;
+      if (!moved && Math.hypot(m.clientX - start.cx, m.clientY - start.cy) < DRAG_PX) return;
+      moved = true;
+      if (!resize) return moveTo(start.x + dx, start.y + dy);
+      // Pictures keep their shape; ticks and crosses stay square.
+      const aspect = start.w / start.h;
+      const w = Math.min(Math.max(start.w + dx, MIN_SIDE), page[0] - start.x);
+      const h = Math.min(w / aspect, page[1] - start.y);
+      dispatch({ type: 'place', id: mark.id, x: start.x, y: start.y, w: h * aspect, h });
+    };
+    const end = () => {
+      element.removeEventListener('pointermove', move);
+      element.removeEventListener('pointerup', end);
+      element.removeEventListener('pointercancel', end);
+    };
+    element.addEventListener('pointermove', move);
+    element.addEventListener('pointerup', end);
+    element.addEventListener('pointercancel', end);
+  };
+
+  const keys = (e: KeyboardEvent) => {
+    if (editing) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setEditing(false);
+        box.current?.focus();
+      }
+      return;
+    }
+    const step = e.shiftKey ? 10 : 1;
+    const by: Record<string, [number, number]> = {
+      ArrowLeft: [-step, 0],
+      ArrowRight: [step, 0],
+      ArrowUp: [0, -step],
+      ArrowDown: [0, step],
+    };
+    const delta = by[e.key];
+    if (delta) {
+      e.preventDefault();
+      moveTo(mark.x + delta[0], mark.y + delta[1]);
+    } else if (e.key === 'Delete' || e.key === 'Backspace') {
+      e.preventDefault();
+      dispatch({ type: 'remove', id: mark.id });
+    } else if (e.key === 'Enter' && mark.kind === 'text') {
+      e.preventDefault();
+      setEditing(true);
+    }
+  };
+
+  const label =
+    mark.kind === 'text' ? `Text: ${mark.text || 'empty'}` : `${NAMES[mark.kind]} on the page`;
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: a draggable box that holds editable text, so not a <button>.
+    <div
+      ref={box}
+      role="button"
+      tabIndex={0}
+      aria-label={label}
+      aria-pressed={selected}
+      className={styles.mark}
+      data-kind={mark.kind}
+      data-selected={selected || undefined}
+      data-editing={editing || undefined}
+      // Open the tools below the mark near the top of the page, where there's no room above.
+      data-tools-below={mark.y < 48 || undefined}
+      style={{
+        left: pt(mark.x),
+        top: pt(mark.y),
+        ...(mark.kind === 'text'
+          ? { fontSize: pt(mark.size) }
+          : { width: pt(mark.w), height: pt(mark.h) }),
+        color: css(mark.ink),
+      }}
+      onPointerDown={(e) => drag(e, false)}
+      onDoubleClick={() => mark.kind === 'text' && setEditing(true)}
+      onFocus={() => onSelect(mark.id)}
+      onKeyDown={keys}
+    >
+      {mark.kind === 'text' &&
+        (editing ? (
+          // biome-ignore lint/a11y/useSemanticElements: laid out as the engine lays text out, which a <textarea> can't be.
+          <span
+            key="editing"
+            ref={text}
+            className={styles.text}
+            contentEditable="plaintext-only"
+            role="textbox"
+            aria-multiline="true"
+            aria-label="Text"
+            tabIndex={0}
+            onInput={(e) =>
+              dispatch({ type: 'text', id: mark.id, text: e.currentTarget.textContent ?? '' })
+            }
+            onBlur={() => setEditing(false)}
+          />
+        ) : (
+          <span key="view" className={styles.text}>
+            {mark.text || '\u00a0'}
+          </span>
+        ))}
+      {mark.kind === 'check' && (
+        <svg viewBox="0 0 10 10" className={styles.stroke} aria-hidden="true">
+          <path d="M1.1 5.4L3.9 8.6 8.9 1.4" />
+        </svg>
+      )}
+      {mark.kind === 'cross' && (
+        <svg viewBox="0 0 10 10" className={styles.stroke} aria-hidden="true">
+          <path d="M1.4 1.4l7.2 7.2M8.6 1.4L1.4 8.6" />
+        </svg>
+      )}
+      {mark.kind === 'picture' && picture && (
+        <img src={picture} alt="" className={styles.picture} draggable={false} />
+      )}
+      {selected && !editing && mark.kind !== 'text' && (
+        <span className={styles.resize} aria-hidden="true" onPointerDown={(e) => drag(e, true)} />
+      )}
+      {selected && !editing && (
+        <MarkTools mark={mark} dispatch={dispatch} onEdit={() => setEditing(true)} />
+      )}
+    </div>
+  );
+}
+
+/** Tools for the selected mark, above it: text size, ink, edit, remove. */
+function MarkTools({
+  mark,
+  dispatch,
+  onEdit,
+}: {
+  mark: Mark;
+  dispatch: (action: MarkAction) => void;
+  onEdit: () => void;
+}) {
+  const tools = useRef<HTMLDivElement>(null);
+  // Keep the tools inside the page: shift them back from either edge.
+  useLayoutEffect(() => {
+    const element = tools.current;
+    const sheet = element?.closest('[data-page]');
+    if (!element || !sheet) return;
+    element.style.translate = '';
+    const r = element.getBoundingClientRect();
+    const s = sheet.getBoundingClientRect();
+    const shift = Math.max(Math.min(s.right - r.right, 0), s.left - r.left);
+    if (shift) element.style.translate = `${shift}px 0`;
+  });
+  return (
+    // Presses on the tools don't drag the mark.
+    <div ref={tools} className={styles.tools} onPointerDown={(e) => e.stopPropagation()}>
+      {mark.kind === 'text' && (
+        <>
+          <button type="button" className={styles.tool} onClick={onEdit}>
+            Edit
+          </button>
+          <select
+            className={styles.tool}
+            aria-label="Text size"
+            value={mark.size}
+            onChange={(e) => dispatch({ type: 'size', id: mark.id, size: Number(e.target.value) })}
+          >
+            {TEXT_SIZES.map((s) => (
+              <option key={s} value={s}>
+                {s} pt
+              </option>
+            ))}
+          </select>
+        </>
+      )}
+      {mark.kind !== 'picture' &&
+        (Object.keys(INKS) as Ink[]).map((ink) => (
+          <button
+            key={ink}
+            type="button"
+            className={styles.ink}
+            aria-label={ink === 'black' ? 'Black ink' : 'Blue ink'}
+            aria-pressed={mark.ink === ink}
+            style={{ color: css(ink) }}
+            onClick={() => dispatch({ type: 'ink', id: mark.id, ink })}
+          />
+        ))}
+      <button
+        type="button"
+        className={styles.tool}
+        aria-label="Remove"
+        onClick={() => dispatch({ type: 'remove', id: mark.id })}
+      >
+        <Icon name="close" />
+      </button>
+    </div>
+  );
+}

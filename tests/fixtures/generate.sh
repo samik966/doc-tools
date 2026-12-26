@@ -651,3 +651,47 @@ for y in range(h):
                 255 if x < w // 2 else int(255 * y / h))
 r.save("gradient.png")
 PY
+
+# 22. form.pdf: an application form with no answers, for Fill & Sign: a
+# heading, text fields for name, email and date (no appearances, so viewers
+# and the engine draw them), a check box with Yes and Off appearances, a
+# drop-down, and a signature and a date line drawn on the page; A4, 1 page.
+python3 - "$tmp/form-raw.pdf" <<'PY'
+import sys
+text = b"""BT /F1 22 Tf 72 760 Td (Membership application) Tj ET
+BT /F1 11 Tf 72 712 Td (Full name) Tj ET
+BT /F1 11 Tf 72 670 Td (Email) Tj ET
+BT /F1 11 Tf 72 628 Td (Plan) Tj ET
+BT /F1 11 Tf 96 590 Td (Send me the newsletter) Tj ET
+BT /F1 11 Tf 72 540 Td (I agree to the terms of membership.) Tj ET
+0.4 G 0.75 w 150 470 m 380 470 l S 420 470 m 523 470 l S
+BT /F1 9 Tf 150 456 Td (Signature) Tj ET BT /F1 9 Tf 420 456 Td (Date) Tj ET"""
+check = b"0 G 1.5 w 1 J 1 j 3 7.5 m 6 4 l 11 10.5 l S"
+box = b"0.6 G 0.75 w 0.5 0.5 13 13 re S"
+objs = [
+  b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 4 0 R /ZaDb 13 0 R >> >> >> >>",
+  b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+  b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] /Contents 10 0 R /Resources << /Font << /F1 4 0 R >> >> /Annots [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] >>",
+  b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+  b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [150 704 523 724] /P 3 0 R /F 4 /DA (/Helv 11 Tf 0 g) /MK << /BC [0.6 0.6 0.6] >> >>",
+  b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (email) /Rect [150 662 523 682] /P 3 0 R /F 4 /DA (/Helv 11 Tf 0 g) /MK << /BC [0.6 0.6 0.6] >> >>",
+  b"<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 131072 /T (plan) /Opt [(Monthly) (Yearly)] /V (Monthly) /Rect [150 620 300 640] /P 3 0 R /F 4 /DA (/Helv 11 Tf 0 g) /MK << /BC [0.6 0.6 0.6] >> >>",
+  b"<< /Type /Annot /Subtype /Widget /FT /Btn /T (newsletter) /V /Off /AS /Off /Rect [72 586 86 600] /P 3 0 R /F 4 /MK << /BC [0.6 0.6 0.6] >> /AP << /N << /Yes 11 0 R /Off 12 0 R >> >> >>",
+  b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (date) /Rect [420 474 523 492] /P 3 0 R /F 4 /DA (/Helv 11 Tf 0 g) >>",
+]
+def stream(data, extra=b""):
+  return b"<< /Length %d %s>>\nstream\n" % (len(data), extra) + data + b"\nendstream"
+objs.append(stream(text))
+form = b"/Type /XObject /Subtype /Form /BBox [0 0 14 14] "
+objs.append(stream(box + b"\n" + check, form))
+objs.append(stream(box, form))
+objs.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /ZapfDingbats >>")
+out = bytearray(b"%PDF-1.7\n"); offs = []
+for i, o in enumerate(objs, 1):
+  offs.append(len(out)); out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+x = len(out); out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+for o in offs: out += b"%010d 00000 n \n" % o
+out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, x)
+open(sys.argv[1], "wb").write(out)
+PY
+qpdf --object-streams=disable "$tmp/form-raw.pdf" form.pdf

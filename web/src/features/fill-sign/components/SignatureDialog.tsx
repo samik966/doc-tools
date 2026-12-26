@@ -1,0 +1,229 @@
+import { type PointerEvent, useEffect, useRef, useState } from 'react';
+import { Button } from '@/components/Button';
+import { Choice } from '@/components/Choice';
+import { INKS, type Ink } from '../lib/marks';
+import styles from './SignatureDialog.module.css';
+
+/** A signature, ready to place: a PNG with a transparent ground, or a picture chosen. */
+export interface Signature {
+  data: ArrayBuffer;
+  /** Width over height. */
+  aspect: number;
+}
+
+interface Props {
+  open: boolean;
+  onClose: () => void;
+  onDone: (signature: Signature) => void;
+}
+
+const MODES = [
+  { value: 'draw', label: 'Draw' },
+  { value: 'picture', label: 'Use a picture' },
+] as const;
+const INK_OPTIONS = [
+  { value: 'black', label: 'Black' },
+  { value: 'blue', label: 'Blue' },
+] as const;
+
+/** Space kept around the drawn strokes, in canvas pixels. */
+const PAD = 8;
+
+/** A modal to draw a signature with a finger, pen or mouse, or to pick a picture of one. */
+export function SignatureDialog({ open, onClose, onDone }: Props) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [mode, setMode] = useState<(typeof MODES)[number]['value']>('draw');
+  const [ink, setInk] = useState<Ink>('black');
+  const [error, setError] = useState<string>();
+  const pad = useSignaturePad(ink);
+
+  useEffect(() => {
+    const element = dialog.current;
+    if (!element) return;
+    if (open && !element.open) {
+      setError(undefined);
+      pad.clear();
+      element.showModal();
+    }
+    if (!open && element.open) element.close();
+  }, [open, pad.clear]);
+
+  const finishDrawing = async () => {
+    const signature = await pad.export();
+    if (signature) onDone(signature);
+  };
+  const choosePicture = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const bitmap = await createImageBitmap(file);
+      const aspect = bitmap.width / bitmap.height;
+      bitmap.close();
+      onDone({ data: await file.arrayBuffer(), aspect });
+    } catch {
+      setError("That picture can't be read. Try a JPEG or PNG.");
+    }
+  };
+
+  return (
+    <dialog
+      ref={dialog}
+      className={styles.dialog}
+      aria-labelledby="signature-title"
+      onClose={onClose}
+    >
+      <h2 id="signature-title" className={styles.title}>
+        Your signature
+      </h2>
+      <Choice label="How" value={mode} options={MODES} onChange={setMode} />
+      {mode === 'draw' ? (
+        <>
+          <div className={styles.pad}>
+            <canvas
+              ref={pad.canvas}
+              className={styles.canvas}
+              aria-label="Signature pad: draw your signature"
+              onPointerDown={pad.down}
+            />
+            <span className={styles.line} aria-hidden="true" />
+          </div>
+          <div className={styles.row}>
+            <Choice label="Ink" value={ink} options={INK_OPTIONS} onChange={setInk} />
+            <Button variant="quiet" onClick={pad.clear} disabled={pad.empty}>
+              Clear
+            </Button>
+          </div>
+        </>
+      ) : (
+        <label className={styles.file}>
+          <span>A photo or scan of your signature, ideally on white or a clear ground.</span>
+          <input
+            type="file"
+            accept="image/*"
+            onChange={(e) => choosePicture(e.currentTarget.files?.[0])}
+          />
+        </label>
+      )}
+      {error && (
+        <p className={styles.error} role="alert">
+          {error}
+        </p>
+      )}
+      <div className={styles.actions}>
+        <Button variant="quiet" onClick={onClose}>
+          Cancel
+        </Button>
+        {mode === 'draw' && (
+          <Button variant="primary" disabled={pad.empty} onClick={finishDrawing}>
+            Use signature
+          </Button>
+        )}
+      </div>
+    </dialog>
+  );
+}
+
+/** Drawing on a canvas with smoothed strokes, and exporting what was drawn, cropped. */
+function useSignaturePad(ink: Ink) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const bounds = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const [empty, setEmpty] = useState(true);
+
+  const clear = useRef(() => {
+    const element = canvas.current;
+    element?.getContext('2d')?.clearRect(0, 0, element.width, element.height);
+    bounds.current = null;
+    setEmpty(true);
+  }).current;
+
+  const down = (e: PointerEvent<HTMLCanvasElement>) => {
+    const element = e.currentTarget;
+    const ratio = Math.min(globalThis.devicePixelRatio || 1, 3);
+    // Size the backing store to the box on first use (a resize clears it).
+    const w = Math.round(element.clientWidth * ratio);
+    const h = Math.round(element.clientHeight * ratio);
+    if (element.width !== w || element.height !== h) {
+      element.width = w;
+      element.height = h;
+      bounds.current = null;
+    }
+    const context = element.getContext('2d');
+    if (!context) return;
+    context.lineCap = 'round';
+    context.lineJoin = 'round';
+    context.strokeStyle = `rgb(${INKS[ink].map((c) => Math.round(c * 255)).join(' ')})`;
+    element.setPointerCapture(e.pointerId);
+    const rect = element.getBoundingClientRect();
+    const at = (p: {
+      clientX: number;
+      clientY: number;
+      pressure: number;
+      pointerType: string;
+    }) => ({
+      x: (p.clientX - rect.left) * ratio,
+      y: (p.clientY - rect.top) * ratio,
+      // A pen's pressure thickens the line; a mouse or finger draws evenly.
+      width: (p.pointerType === 'pen' ? 1.5 + 2.5 * p.pressure : 2.5) * ratio,
+    });
+    const grow = (x: number, y: number) => {
+      const b = bounds.current;
+      bounds.current = b
+        ? {
+            x0: Math.min(b.x0, x),
+            y0: Math.min(b.y0, y),
+            x1: Math.max(b.x1, x),
+            y1: Math.max(b.y1, y),
+          }
+        : { x0: x, y0: y, x1: x, y1: y };
+    };
+    let last = at(e);
+    let mid = { x: last.x, y: last.y };
+    // A dot for a tap.
+    context.beginPath();
+    context.fillStyle = context.strokeStyle;
+    context.arc(last.x, last.y, last.width / 2, 0, Math.PI * 2);
+    context.fill();
+    grow(last.x, last.y);
+    setEmpty(false);
+    const move = (m: globalThis.PointerEvent) => {
+      for (const p of m.getCoalescedEvents?.() ?? [m]) {
+        const next = at(p);
+        const nextMid = { x: (last.x + next.x) / 2, y: (last.y + next.y) / 2 };
+        context.beginPath();
+        context.lineWidth = next.width;
+        context.moveTo(mid.x, mid.y);
+        context.quadraticCurveTo(last.x, last.y, nextMid.x, nextMid.y);
+        context.stroke();
+        grow(next.x, next.y);
+        last = next;
+        mid = nextMid;
+      }
+    };
+    const up = () => {
+      element.removeEventListener('pointermove', move);
+      element.removeEventListener('pointerup', up);
+      element.removeEventListener('pointercancel', up);
+    };
+    element.addEventListener('pointermove', move);
+    element.addEventListener('pointerup', up);
+    element.addEventListener('pointercancel', up);
+  };
+
+  /** The strokes, cropped to what was drawn, as a PNG. */
+  const exportPng = async (): Promise<Signature | undefined> => {
+    const element = canvas.current;
+    const b = bounds.current;
+    if (!element || !b) return undefined;
+    const x = Math.max(Math.floor(b.x0) - PAD, 0);
+    const y = Math.max(Math.floor(b.y0) - PAD, 0);
+    const w = Math.min(Math.ceil(b.x1) + PAD, element.width) - x;
+    const h = Math.min(Math.ceil(b.y1) + PAD, element.height) - y;
+    const crop = document.createElement('canvas');
+    crop.width = w;
+    crop.height = h;
+    crop.getContext('2d')?.drawImage(element, x, y, w, h, 0, 0, w, h);
+    const blob = await new Promise<Blob | null>((resolve) => crop.toBlob(resolve, 'image/png'));
+    return blob ? { data: await blob.arrayBuffer(), aspect: w / h } : undefined;
+  };
+
+  return { canvas, empty, clear, down, export: exportPng };
+}

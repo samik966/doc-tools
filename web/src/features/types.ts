@@ -19,6 +19,7 @@ export type ToolIcon =
   | 'unlock'
   | 'numbers'
   | 'stamp'
+  | 'sign'
   | 'compress'
   | 'shrinkPicture';
 
