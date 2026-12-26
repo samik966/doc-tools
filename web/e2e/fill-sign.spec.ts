@@ -79,6 +79,9 @@ test('places text and a date, edits and removes marks by keyboard, and locks the
   expect(pdf).toMatch(/\/F\d+ 18 Tf/);
   // Locked: the form is gone.
   expect(pdf).not.toContain('/AcroForm');
+  // Picking the page only deselects: the result stays.
+  await page.locator('[data-page="0"]').click({ position: { x: 5, y: 5 } });
+  await expect(page.getByRole('region', { name: 'Result' })).toBeVisible();
 });
 
 test('uses a picture as the signature, and explains one that cannot be read', async ({ page }) => {

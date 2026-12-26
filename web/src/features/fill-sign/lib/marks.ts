@@ -137,6 +137,11 @@ export function today(locale?: string): string {
   return new Intl.DateTimeFormat(locale, { dateStyle: 'long' }).format(new Date());
 }
 
+/** Whether a mark has something to place: text that isn't blank, or any other mark. */
+export function placeable(mark: Mark): boolean {
+  return mark.kind !== 'text' || mark.text.trim() !== '';
+}
+
 /**
  * The marks as the PDF engine takes them, skipping text left empty. Each picture is copied once,
  * as the engine call takes the buffers it is given.
@@ -151,7 +156,7 @@ export function toSpecs(marks: Mark[], pictures: ReadonlyMap<number, ArrayBuffer
     };
     switch (m.kind) {
       case 'text':
-        return m.text.trim() ? [{ ...base, kind: 'text', text: m.text, size: m.size }] : [];
+        return placeable(m) ? [{ ...base, kind: 'text', text: m.text, size: m.size }] : [];
       case 'picture': {
         const source = pictures.get(m.picture);
         if (!source) return [];

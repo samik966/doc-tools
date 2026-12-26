@@ -34,6 +34,7 @@ import {
   marksReducer,
   type NewMark,
   NO_MARKS,
+  placeable,
   today,
   toSpecs,
 } from './lib/marks';
@@ -212,8 +213,8 @@ export default function FillSign() {
 
   const changed = changedValues(fields, values);
   const editable = fields.filter((f) => fillable(f) && f.widgets.some(shown)).length;
-  const specs = toSpecs(state.marks, pictures);
-  const ready = doc !== undefined && (specs.length > 0 || Object.keys(changed).length > 0 || lock);
+  const ready =
+    doc !== undefined && (state.marks.some(placeable) || Object.keys(changed).length > 0 || lock);
 
   const run = () => {
     if (!file || !ready) return;
@@ -351,7 +352,8 @@ export default function FillSign() {
                 index={page}
                 size={size}
                 render={renders[page] ?? missing}
-                onBackground={() => state.selected !== null && act({ type: 'select', id: null })}
+                // Selecting changes nothing saved, so it keeps any result.
+                onBackground={() => dispatch({ type: 'select', id: null })}
               >
                 {fields.flatMap((field) =>
                   field.widgets
