@@ -11,6 +11,8 @@ const MAX_PX = 1024;
 interface Props {
   /** 0-based. */
   index: number;
+  /** Offset from the column's top in pixels: only some pages are rendered, each placed. */
+  top: number;
   /** Displayed size in points. */
   size: [number, number];
   render: (width: number, signal: AbortSignal) => Promise<ImageBitmap>;
@@ -24,7 +26,7 @@ interface Props {
  * One page as a sheet: its picture, loaded only near the viewport, under an overlay where
  * `--pt` is one point of the page, so its children are laid out in page points.
  */
-export function PageView({ index, size, render, children, onBackground }: Props) {
+export function PageView({ index, top, size, render, children, onBackground }: Props) {
   const sheet = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [failed, setFailed] = useState(false);
@@ -91,7 +93,8 @@ export function PageView({ index, size, render, children, onBackground }: Props)
       className={styles.sheet}
       aria-label={`Page ${index + 1}`}
       data-page={index}
-      style={{ aspectRatio: `${width} / ${height}`, ['--page-width' as string]: width }}
+      data-item={index}
+      style={{ top, aspectRatio: `${width} / ${height}`, ['--page-width' as string]: width }}
       onPointerDown={(e) => {
         if (e.target === e.currentTarget || e.target === canvas.current) onBackground();
       }}

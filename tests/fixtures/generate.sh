@@ -41,6 +41,9 @@ qpdf --object-streams=disable "$tmp/inherited-raw.pdf" inherited-3p.pdf
 # 3. xref-stream.pdf: object streams + cross-reference stream (PDF 1.5+).
 qpdf --object-streams=generate text-2p.pdf xref-stream.pdf
 
+# 3b. long-300p.pdf: text-2p.pdf 150 times, for lists that render only part of their pages.
+qpdf --empty --pages $(for _ in $(seq 150); do printf 'text-2p.pdf '; done) -- long-300p.pdf
+
 # 4. broken-xref.pdf: valid objects, wrong startxref offset (needs repair).
 python3 - <<'PY'
 d = open("text-2p.pdf", "rb").read()

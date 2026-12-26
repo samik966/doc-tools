@@ -111,3 +111,23 @@ test('uses a picture as the signature, and explains one that cannot be read', as
   expect(pdf).toContain('/SMask');
   expect(pdf.match(/\/Subtype ?\/Image/g)?.length).toBeGreaterThanOrEqual(3);
 });
+
+test('renders only the pages near view of a long PDF, keeping those with marks', async ({
+  page,
+}) => {
+  await page.goto('./#/fill-sign');
+  await opened(page, 'Fill & Sign PDF');
+  await page.locator('input[type=file]').setInputFiles(fixture('long-300p.pdf'));
+  const sheets = page.locator('[data-page]');
+  await expect(sheets.first()).toHaveAccessibleName('Page 1');
+  expect(await sheets.count()).toBeLessThan(20);
+
+  await page.getByRole('button', { name: 'Tick', exact: true }).click();
+  await expect(page.getByText('1 mark on 1 page')).toBeVisible();
+  await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
+  await expect(page.getByRole('region', { name: 'Page 300', exact: true })).toBeVisible();
+  // The marked page stays, far from view; the pages between are gone.
+  await expect(page.getByRole('region', { name: 'Page 1', exact: true })).toBeAttached();
+  await expect(page.getByRole('region', { name: 'Page 150', exact: true })).not.toBeAttached();
+  expect(await sheets.count()).toBeLessThan(20);
+});

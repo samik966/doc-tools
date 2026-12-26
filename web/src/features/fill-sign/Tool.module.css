@@ -63,7 +63,10 @@
   }
 }
 .pages {
+  /* The gap between pages, read by the layout (useColumn); pages are placed by offset. */
   display: grid;
-  gap: var(--space-8);
+  row-gap: var(--space-8);
+  position: relative;
+  box-sizing: content-box;
   padding: var(--space-5) 0 var(--space-6);
 }
