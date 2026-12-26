@@ -29,13 +29,20 @@ export function slotsWithin(bytes: number, budget = batchMemory(), most = poolSi
 const SHORT = new Set(['worker_crashed', 'engine_stopped', 'out_of_memory']);
 
 /**
+ * Failures that, with several workers running, may only mean memory ran
+ * short: a file the browser can't find the memory to read, a canvas it
+ * can't allocate. A damaged image (`unreadable_image`) isn't counted: one
+ * would cost the rest of its batch the pool.
+ */
+const SHORT_WITH_SEVERAL = new Set(['file_unreadable', 'too_large']);
+
+/**
  * Whether `error` is a worker running short of memory: worth a second try on
- * one worker. With several running, a file that can't be read counts too:
- * some browsers say so when they can't find the memory to read it.
+ * one worker, where the failures in `SHORT_WITH_SEVERAL` are the item's own.
  */
 export function shortOfMemory(error: unknown, several = false): boolean {
   if (!(error instanceof EngineError)) return false;
-  return SHORT.has(error.code) || (several && error.code === 'file_unreadable');
+  return SHORT.has(error.code) || (several && SHORT_WITH_SEVERAL.has(error.code));
 }
 
 /**

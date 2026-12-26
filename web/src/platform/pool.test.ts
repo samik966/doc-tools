@@ -79,6 +79,8 @@ describe('shortOfMemory', () => {
     // An unreadable file, only with several running.
     expect(shortOfMemory(new EngineError('file_unreadable', 'x'))).toBe(false);
     expect(shortOfMemory(new EngineError('file_unreadable', 'x'), true)).toBe(true);
+    expect(shortOfMemory(new EngineError('too_large', 'x'), true)).toBe(true);
+    expect(shortOfMemory(new EngineError('unreadable_image', 'x'), true)).toBe(false);
   });
 });
 
