@@ -131,6 +131,17 @@ pub struct PageText {
     pub skewed: usize,
 }
 
+impl PageText {
+    /// Give back the room its lists kept while growing: every page's text is
+    /// held until the document is rebuilt.
+    pub fn shrink(&mut self) {
+        self.glyphs.shrink_to_fit();
+        self.rules.shrink_to_fit();
+        self.fills.shrink_to_fit();
+        self.pictures.shrink_to_fit();
+    }
+}
+
 /// Fonts met so far, shared by every page, with the dictionary each was
 /// read from: pages that share a font object share its index.
 #[derive(Default)]

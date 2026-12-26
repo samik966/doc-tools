@@ -486,87 +486,139 @@ fn band_parts(band: Option<&Margin>) -> [Option<(&[MarginLine], f32)>; 3] {
     })
 }
 
-/// `word/document.xml`: the blocks, in a section per run of pages of one
-/// size, with its relationships to pictures and links.
-fn document(
-    flow: &Flow,
-    fonts: &[Font],
-    defaults: &Defaults,
-    package: &mut Package,
-) -> (String, Vec<Rel>) {
-    let (blocks, setups) = (&flow.blocks, &flow.setups);
-    let m = &flow.margins;
-    let mut refs = String::new();
-    let present = margin_parts(m).map(|p| p.is_some());
-    for ((kind, page, id), here) in MARGIN_PARTS.iter().zip(present) {
-        if here {
-            let _ = write!(refs, r#"<w:{kind}Reference w:type="{page}" r:id="{id}"/>"#);
-        }
-    }
-    let mut after = String::new();
-    if let Some(start) = m.start {
-        let _ = write!(after, r#"<w:pgNumType w:start="{start}"/>"#);
-    }
-    if present[1] || present[4] {
-        after.push_str("<w:titlePg/>");
-    }
-    let mut w = Writer {
-        out: String::with_capacity(blocks.len() * 400 + 1024),
-        fonts,
-        defaults,
-        package,
-        rels: Vec::new(),
-        first: Some((refs, after)),
-        distances: (m.header.is_some() || m.footer.is_some()).then(|| {
-            let d = |x: Option<f32>, s: f32| x.unwrap_or(s);
-            let s = setups.first().copied().unwrap_or(DEFAULT);
-            (
-                d(m.header.as_ref().map(|h| h.distance), s.top / 2.0),
-                d(m.footer.as_ref().map(|f| f.distance), s.bottom / 2.0),
-            )
-        }),
-    };
-    let _ = write!(
-        w.out,
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="{W}" xmlns:r="{R}" xmlns:wp="{WP}"><w:body>"#
-    );
-    let page = |b: &Block| match b {
-        Block::Paragraph(p) => p.page,
-        Block::Table(t) => t.page,
-    };
-    for (i, block) in blocks.iter().enumerate() {
-        let setup = setups.get(page(block));
-        let next = blocks.get(i + 1);
-        let end = match (setup, next.and_then(|n| setups.get(page(n)))) {
-            (Some(a), Some(b)) if !Writer::same_size(a, b) => Some(a),
-            _ => None,
-        };
-        match block {
-            Block::Paragraph(p) => w.paragraph(p, end),
-            Block::Table(t) => {
-                let after_table = i > 0 && matches!(blocks.get(i - 1), Some(Block::Table(_)));
-                if t.page_break || t.before >= 2.0 || after_table {
-                    w.spacer(t.page_break, t.before, None);
-                }
-                w.table(t);
-                if end.is_some() {
-                    w.spacer(false, 1.0, end);
-                }
+/// `word/document.xml`, written a piece at a time (`next`), so that the
+/// whole of it never needs to be held: a document of thousands of pages is
+/// hundreds of megabytes of XML. What it records on the way (its
+/// relationships, its pictures) the other parts are written from.
+pub struct Document {
+    defaults: Defaults,
+    package: Package,
+    rels: Vec<Rel>,
+    /// What the first section's properties add, until it is written.
+    first: Option<(String, String)>,
+    distances: Option<(f32, f32)>,
+    /// The next block to write; `None` before the document's start.
+    next: Option<usize>,
+    done: bool,
+}
+
+impl Document {
+    pub fn new(flow: &Flow) -> Self {
+        let m = &flow.margins;
+        let mut refs = String::new();
+        let present = margin_parts(m).map(|p| p.is_some());
+        for ((kind, page, id), here) in MARGIN_PARTS.iter().zip(present) {
+            if here {
+                let _ = write!(refs, r#"<w:{kind}Reference w:type="{page}" r:id="{id}"/>"#);
             }
         }
+        let mut after = String::new();
+        if let Some(start) = m.start {
+            let _ = write!(after, r#"<w:pgNumType w:start="{start}"/>"#);
+        }
+        if present[1] || present[4] {
+            after.push_str("<w:titlePg/>");
+        }
+        Document {
+            defaults: defaults(&flow.paragraphs()),
+            package: Package::default(),
+            rels: Vec::new(),
+            first: Some((refs, after)),
+            distances: (m.header.is_some() || m.footer.is_some()).then(|| {
+                let d = |x: Option<f32>, s: f32| x.unwrap_or(s);
+                let s = flow.setups.first().copied().unwrap_or(DEFAULT);
+                (
+                    d(m.header.as_ref().map(|h| h.distance), s.top / 2.0),
+                    d(m.footer.as_ref().map(|f| f.distance), s.bottom / 2.0),
+                )
+            }),
+            next: None,
+            done: false,
+        }
     }
-    if blocks.is_empty() {
-        w.out.push_str("<w:p/>");
+
+    /// The document's next piece: whole blocks, until `size` bytes or more
+    /// are written; empty once the document is written whole.
+    pub fn next(&mut self, flow: &Flow, fonts: &[Font], size: usize) -> String {
+        if self.done {
+            return String::new();
+        }
+        let (blocks, setups) = (&flow.blocks, &flow.setups);
+        let mut w = Writer {
+            out: String::with_capacity(size + size / 4),
+            fonts,
+            defaults: &self.defaults,
+            package: &mut self.package,
+            rels: std::mem::take(&mut self.rels),
+            first: self.first.take(),
+            distances: self.distances,
+        };
+        let page = |b: &Block| match b {
+            Block::Paragraph(p) => p.page,
+            Block::Table(t) => t.page,
+        };
+        let mut i = match self.next {
+            Some(i) => i,
+            None => {
+                let _ = write!(
+                    w.out,
+                    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="{W}" xmlns:r="{R}" xmlns:wp="{WP}"><w:body>"#
+                );
+                0
+            }
+        };
+        while let Some(block) = blocks.get(i) {
+            if w.out.len() >= size {
+                break;
+            }
+            let setup = setups.get(page(block));
+            let next = blocks.get(i + 1);
+            let end = match (setup, next.and_then(|n| setups.get(page(n)))) {
+                (Some(a), Some(b)) if !Writer::same_size(a, b) => Some(a),
+                _ => None,
+            };
+            match block {
+                Block::Paragraph(p) => w.paragraph(p, end),
+                Block::Table(t) => {
+                    let after_table = i > 0 && matches!(blocks.get(i - 1), Some(Block::Table(_)));
+                    if t.page_break || t.before >= 2.0 || after_table {
+                        w.spacer(t.page_break, t.before, None);
+                    }
+                    w.table(t);
+                    if end.is_some() {
+                        w.spacer(false, 1.0, end);
+                    }
+                }
+            }
+            i += 1;
+        }
+        if i >= blocks.len() {
+            if blocks.is_empty() {
+                w.out.push_str("<w:p/>");
+            }
+            let last = blocks
+                .last()
+                .and_then(|b| setups.get(page(b)))
+                .or(setups.first())
+                .copied()
+                .unwrap_or(DEFAULT);
+            w.section(&last);
+            w.out.push_str("</w:body></w:document>");
+            self.done = true;
+        }
+        self.next = Some(i);
+        let Writer {
+            out, rels, first, ..
+        } = w;
+        self.rels = rels;
+        self.first = first;
+        out
     }
-    let last = blocks
-        .last()
-        .and_then(|b| setups.get(page(b)))
-        .or(setups.first())
-        .copied()
-        .unwrap_or(DEFAULT);
-    w.section(&last);
-    w.out.push_str("</w:body></w:document>");
-    (w.out, w.rels)
+
+    /// Whether the document is written whole.
+    pub fn done(&self) -> bool {
+        self.done
+    }
 }
 
 const DEFAULT: Setup = Setup {
@@ -827,17 +879,22 @@ fn settings(even: bool) -> String {
     )
 }
 
-/// The Word package for `flow`: each part's name and contents. Pictures
-/// written are taken out of `images`.
+/// The Word package's parts but `word/document.xml`, once `document` is
+/// written whole: each part's name and contents. Pictures written are taken
+/// out of `images`.
 pub fn package(
     flow: &Flow,
     fonts: &[Font],
     images: &mut [Option<Media>],
     links: &[String],
+    document: Document,
 ) -> Vec<(String, Vec<u8>)> {
-    let defaults = defaults(&flow.paragraphs());
-    let mut package = Package::default();
-    let (document, document_rels) = document(flow, fonts, &defaults, &mut package);
+    let Document {
+        defaults,
+        mut package,
+        rels: document_rels,
+        ..
+    } = document;
     let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
     // The header and footer variants present, each a part.
     let mut fixed = String::from(DOCUMENT_RELS);
@@ -869,7 +926,6 @@ pub fn package(
             content_types(&margins).into_bytes(),
         ),
         ("_rels/.rels".into(), PACKAGE_RELS.as_bytes().to_vec()),
-        ("word/document.xml".into(), document.into_bytes()),
         (
             "word/styles.xml".into(),
             styles(fonts, &defaults).into_bytes(),

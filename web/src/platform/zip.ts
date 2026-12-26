@@ -14,6 +14,14 @@ export interface ZipEntry {
   store?: boolean;
 }
 
+/** An entry deflated already (`deflatePieces`): its raw DEFLATE data, size and CRC-32. */
+export interface DeflatedEntry {
+  name: string;
+  packed: Uint8Array;
+  size: number;
+  crc: number;
+}
+
 /** An entry whose data stays in a Blob (e.g. from `convertToBlob`). */
 export interface BlobZipEntry {
   name: string;
@@ -26,9 +34,12 @@ const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
   return c >>> 0;
 });
 
-/** CRC-32 (IEEE 802.3), as ZIP requires. */
-export function crc32(data: Uint8Array): number {
-  let crc = 0xffffffff;
+/**
+ * CRC-32 (IEEE 802.3), as ZIP requires. Given the CRC of the data before,
+ * that of the two together: data can be checked a piece at a time.
+ */
+export function crc32(data: Uint8Array, before = 0): number {
+  let crc = (before ^ 0xffffffff) >>> 0;
   // Indexed: several times faster than for…of on large buffers.
   for (let i = 0; i < data.length; i++) {
     crc = (CRC_TABLE[(crc ^ (data[i] as number)) & 0xff] as number) ^ (crc >>> 8);
@@ -170,20 +181,65 @@ export function zip(entries: ZipEntry[], date = new Date()): Uint8Array {
   );
 }
 
-/** Build a ZIP archive in memory with every entry deflated, but those to `store`. */
-export async function zipDeflated(entries: ZipEntry[], date = new Date()): Promise<Uint8Array> {
+/**
+ * Build a ZIP archive in memory with every entry deflated, but those to
+ * `store`; entries deflated already (`deflatePieces`) are written as they are.
+ */
+export async function zipDeflated(
+  entries: (ZipEntry | DeflatedEntry)[],
+  date = new Date(),
+): Promise<Uint8Array> {
   const packed = await Promise.all(
-    entries.map((e) => (e.store ? Promise.resolve(e.data) : deflateRaw(e.data))),
+    entries.map((e) =>
+      'packed' in e ? e.packed : e.store ? Promise.resolve(e.data) : deflateRaw(e.data),
+    ),
   );
   const members = entries.map(
-    (e, i): Member => ({
-      name: e.name,
-      size: e.data.length,
-      crc: crc32(e.data),
-      ...(e.store ? {} : { packed: packed[i]?.length ?? 0 }),
-    }),
+    (e, i): Member =>
+      'packed' in e
+        ? { name: e.name, size: e.size, crc: e.crc, packed: e.packed.length }
+        : {
+            name: e.name,
+            size: e.data.length,
+            crc: crc32(e.data),
+            ...(e.store ? {} : { packed: packed[i]?.length ?? 0 }),
+          },
   );
   return write(members, packed, date);
+}
+
+/**
+ * Deflate data given a piece at a time by `next` (empty once there is no
+ * more), for a ZIP entry: only the compressed data is held, and each piece
+ * is asked for once the compressor has taken the one before.
+ */
+export async function deflatePieces(name: string, next: () => Uint8Array): Promise<DeflatedEntry> {
+  const { readable, writable } = new CompressionStream('deflate-raw');
+  const writer = writable.getWriter();
+  let size = 0;
+  let crc = 0;
+  const written = (async () => {
+    for (let piece = next(); piece.length > 0; piece = next()) {
+      size += piece.length;
+      crc = crc32(piece, crc);
+      await writer.ready;
+      // Its failure shows in the next `ready` or in `close`.
+      writer.write(piece as Uint8Array<ArrayBuffer>).catch(() => {});
+    }
+    await writer.close();
+  })();
+  // Read while written, so backpressure can't stall it. A failure to write
+  // (the engine's, say) ends the reading, and is the one given.
+  written.catch((error: unknown) => writer.abort(error).catch(() => {}));
+  let packed: Uint8Array;
+  try {
+    packed = new Uint8Array(await new Response(readable).arrayBuffer());
+  } catch (error) {
+    await written;
+    throw error;
+  }
+  await written;
+  return { name, packed, size, crc };
 }
 
 /**
