@@ -1924,8 +1924,12 @@ fn clusters(word: &str) -> Vec<&str> {
                 | 0x1AB0..=0x1AFF
                 | 0x1DC0..=0x1DFF
                 | 0x200C..=0x200D
+                | 0x2019
+                | 0x201D
+                | 0x2025..=0x2026
                 | 0x20D0..=0x20FF
                 | 0x3001..=0x3002
+                | 0x3005
                 | 0x3009
                 | 0x300B
                 | 0x300D
@@ -1933,7 +1937,11 @@ fn clusters(word: &str) -> Vec<&str> {
                 | 0x3011
                 | 0x3015
                 | 0x3017
+                | 0x3019
+                | 0x301B
                 | 0x3099..=0x309A
+                | 0x309D..=0x309E
+                | 0x308E
                 | 0x3041
                 | 0x3043
                 | 0x3045
@@ -1952,7 +1960,9 @@ fn clusters(word: &str) -> Vec<&str> {
                 | 0x30E3
                 | 0x30E5
                 | 0x30E7
-                | 0x30FC
+                | 0x30EE
+                | 0x30F5..=0x30F6
+                | 0x30FB..=0x30FE
                 | 0xA9E5
                 | 0xAA7B..=0xAA7D
                 | 0xFE00..=0xFE0F
@@ -1975,6 +1985,8 @@ fn clusters(word: &str) -> Vec<&str> {
                 | 0xEC0..=0xEC4
                 | 0x1039
                 | 0x17D2
+                | 0x2018
+                | 0x201C
                 | 0x3008
                 | 0x300A
                 | 0x300C
@@ -1982,6 +1994,8 @@ fn clusters(word: &str) -> Vec<&str> {
                 | 0x3010
                 | 0x3014
                 | 0x3016
+                | 0x3018
+                | 0x301A
                 | 0xFF08
                 | 0xFF3B
                 | 0xFF5B
@@ -2383,6 +2397,7 @@ mod tests {
         assert_eq!(clusters("เก"), ["เก"]);
         assert_eq!(clusters("กา"), ["กา"]);
         assert_eq!(clusters("「表」。"), ["「表」。"]);
+        assert_eq!(clusters("“你”…人々"), ["“你”…", "人々"]);
         assert_eq!(clusters("申请"), ["申", "请"]);
         assert!(breakable("สวัสดี") && breakable("中文") && !breakable("نموذج"));
     }
