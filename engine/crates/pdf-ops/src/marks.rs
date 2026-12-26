@@ -56,8 +56,9 @@ pub struct Marks<'a> {
 }
 
 /// First baseline below the top of a text mark, per point of size: the
-/// ascent of Arial and Liberation Sans (1854/2048).
-pub const ASCENT: f32 = 0.905;
+/// ascent of Arial and Liberation Sans, below half the line gap, as CSS
+/// splits it above and below a line ((1854 + 67/2)/2048).
+pub const ASCENT: f32 = 0.9216;
 /// Distance between text lines per point of size: ascent, descent and line
 /// gap of Arial and Liberation Sans ((1854 + 434 + 67)/2048).
 pub const LINE_HEIGHT: f32 = 1.15;

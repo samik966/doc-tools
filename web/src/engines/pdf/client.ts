@@ -173,7 +173,8 @@ export function placeMarks(
   call?: CallOptions,
 ): Promise<Uint8Array> {
   const pictures = options.marks.flatMap((m) => (m.kind === 'picture' ? [m.image] : []));
-  return client.call('placeMarks', [file, options], [file, ...pictures], call);
+  // One picture can serve several marks (a signature on every page): each buffer once.
+  return client.call('placeMarks', [file, options], [...new Set([file, ...pictures])], call);
 }
 
 /** Add a semi-transparent text watermark to every page. The buffer is transferred. */

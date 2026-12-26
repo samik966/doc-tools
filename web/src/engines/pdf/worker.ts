@@ -550,7 +550,9 @@ const api = {
   /** The lines of text marks' `texts`, in order: what the shape engine shapes for `placeMarks`. */
   async markLines(texts: string[]): Promise<string[]> {
     await load();
-    return texts.length === 0 ? [] : wasm.mark_lines(texts.join('\0')).split('\n');
+    // As `placeMarks` sends them: NUL separates the texts, so none may hold one.
+    const joined = texts.map((t) => t.replaceAll('\0', '')).join('\0');
+    return texts.length === 0 ? [] : wasm.mark_lines(joined).split('\n');
   },
 
   async placeMarks(file: ArrayBuffer, o: MarkOptions): Promise<Uint8Array> {
