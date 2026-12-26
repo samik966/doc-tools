@@ -9,7 +9,7 @@ Fill & Sign refused form answers in scripts that need shaping (Indic, Thai, Arab
 ## Decision
 Filling such answers takes three engine calls, with the shape engine between them:
 
-1. `fill_pieces` lists the texts whose widths the layout needs: each answer's paragraphs as laid out, their words alone and with the space after them (in the word's font, as a line shapes it), the clusters of words that may break, a single-line answer's clusters (for comb cells), and a space; sorted, once each. It lists none when the answers need no shaping, and filling then goes on as before.
+1. `fill_pieces` lists the texts whose widths the layout needs: each answer's paragraphs as laid out, their words alone and with the space after them (in the word's font, as a line shapes it), the clusters of words that may break, a single-line answer's comb cells, and a space; sorted, once each. It lists none when the answers need no shaping, and filling then goes on as before.
 2. The shape engine shapes them; `fill_lines` lays the answers out with their widths and lists the lines drawn, in order.
    - A paragraph that fits is measured as shaped. Text that doesn't is broken between words, and a candidate line is measured as its words with their spaces.
    - A word too wide for the box breaks between clusters (a character with the marks and following vowels attached to it, and the characters a joiner ties to the next), as Latin text does. Closing punctuation and quotes, small kana, iteration marks and ellipses stay with the character before, and opening punctuation and quotes with the one after: the main rules of Chinese and Japanese line breaking (`clusters` lists the characters). Scripts written without spaces (Chinese, Japanese, Korean, Thai, Lao, Khmer, Myanmar) wrap this way. Words in Hebrew, Arabic and the scripts after it to Sinhala never break, as their letters join or reorder across a break: one wider than the box runs past it and is clipped.
@@ -17,7 +17,7 @@ Filling such answers takes three engine calls, with the shape engine between the
 
 - Shaping whole lines last keeps runs of both directions in their order (the Unicode Bidirectional Algorithm runs per line in the shape engine).
 - When any answer drawn needs shaping, every answer drawn is shaped, as for placed text: a stamp's lines share one set of fonts. A single-line answer is centred on the cap height of the font its first glyph is drawn in.
-- A comb field draws a cluster per cell, so marks stay on their letter; Chinese, Japanese and Korean answers keep their cells. An answer in Hebrew, Arabic or the scripts after it to Sinhala is drawn as one line, as its letters join.
+- A comb field draws a character per cell, as viewers do, with its combining marks and vowel signs, so they stay on their letter; Chinese, Japanese and Korean answers keep their cells. An answer in Hebrew, Arabic or the scripts after it to Sinhala is drawn as one line, as its letters join.
 - Alignment follows the field's `/Q`, as for other answers: a right-to-left answer in a left-aligned field starts at the left.
 - Shaped lines or widths whose count doesn't match the answers are refused. Their text isn't compared: the page shapes exactly what the engine listed.
 

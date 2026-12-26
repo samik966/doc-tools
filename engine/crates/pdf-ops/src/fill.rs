@@ -253,8 +253,8 @@ impl<'n, 'a> Plan<'n, 'a> {
     /// The texts whose widths lay out shaped answers ([`fill_pieces`]):
     /// each answer's paragraphs, as laid out, their words, alone and with
     /// the space after them, and the clusters of words that may break
-    /// ([`breakable`]); a single-line answer's clusters too, for comb
-    /// cells; and a space. Sorted, once each.
+    /// ([`breakable`]); a single-line answer's comb [`cells`] too; and a
+    /// space. Sorted, once each.
     fn pieces(&self) -> Vec<String> {
         // Kept sorted as it grows: a sort would cost more engine code.
         let mut pieces: Vec<String> = Vec::new();
@@ -274,7 +274,7 @@ impl<'n, 'a> Plan<'n, 'a> {
                 vec![single_line(&shown)]
             };
             if !node.field.multiline && breakable(&shown) {
-                clusters(&single_line(&shown))
+                cells(&single_line(&shown), true)
                     .into_iter()
                     .for_each(&mut add);
             }
@@ -1732,7 +1732,7 @@ impl Look {
 
     /// The lines of `value` drawn in the widget: none for a password field.
     /// Shaped text is broken inside words only where [`breakable`]; a comb
-    /// field draws a cluster per cell, or, shaped and not [`breakable`], one
+    /// field draws its [`cells`], or, shaped and not [`breakable`], one
     /// line, as its letters join.
     fn lines(&self, measure: &Measure<'_>, field: &Field, value: &str) -> Vec<Line> {
         if self.flags & PASSWORD != 0 || value.is_empty() {
@@ -1790,8 +1790,7 @@ impl Look {
             };
             if comb {
                 let cell = w / field.max_len as f32;
-                // A cluster per cell, so marks stay on their letter.
-                for (i, c) in clusters(&value).into_iter().enumerate() {
+                for (i, c) in cells(&value, measure.shaped()).into_iter().enumerate() {
                     let s = c.to_owned();
                     let x = cell * i as f32 + (cell - measure.width(&s) * size) / 2.0;
                     out.push(Line {
@@ -1904,128 +1903,49 @@ fn breakable(word: &str) -> bool {
         .any(|c| matches!(u32::from(c), 0x590..=0xDFF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF))
 }
 
+/// Whether `c` is drawn on or beside the character before it: a combining
+/// mark, a vowel sign, a joiner or a variation selector.
+fn mark(c: char) -> bool {
+    matches!(u32::from(c), 0x300..=0x36F | 0x483..=0x489 | 0xE30..=0xE3A | 0xE45..=0xE4E | 0xEB0..=0xEBC | 0xEC6 | 0xEC8..=0xECE | 0x102B..=0x103E | 0x1056..=0x1059 | 0x105E..=0x1060 | 0x1062..=0x1064 | 0x1067..=0x106D | 0x1071..=0x1074 | 0x1082..=0x108D | 0x108F | 0x109A..=0x109D | 0x1160..=0x11FF | 0x17B4..=0x17D3 | 0x17DD | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x200C..=0x200D | 0x20D0..=0x20FF | 0x3099..=0x309A | 0xA9E5 | 0xAA7B..=0xAA7D | 0xFE00..=0xFE0F | 0xFE20..=0xFE2F | 0xE0100..=0xE01EF)
+}
+
 /// `word` split where a line may break: before each character but the
-/// marks and following vowels that attach to the one before (with closing
-/// punctuation and small kana, which a line mustn't start with), and the
-/// characters a joiner (Khmer coeng, Myanmar virama, a Thai or Lao vowel
-/// written before its consonant, opening punctuation) ties to the one after.
+/// [`mark`]s, closing punctuation and quotes, small kana, iteration marks
+/// and ellipses (which a line mustn't start with), and the characters a
+/// joiner (Khmer coeng, Myanmar virama, a Thai or Lao vowel written before
+/// its consonant, opening punctuation and quotes) ties to the one after.
 fn clusters(word: &str) -> Vec<&str> {
     let attaches = |c: char| {
-        matches!(
-            u32::from(c),
-            0x300..=0x36F
-                | 0x483..=0x489
-                | 0xE30..=0xE3A
-                | 0xE45..=0xE4E
-                | 0xEB0..=0xEBC
-                | 0xEC6
-                | 0xEC8..=0xECE
-                | 0x102B..=0x103E
-                | 0x1056..=0x1059
-                | 0x105E..=0x1060
-                | 0x1062..=0x1064
-                | 0x1067..=0x106D
-                | 0x1071..=0x1074
-                | 0x1082..=0x108D
-                | 0x108F
-                | 0x109A..=0x109D
-                | 0x1160..=0x11FF
-                | 0x17B4..=0x17D3
-                | 0x17DD
-                | 0x1AB0..=0x1AFF
-                | 0x1DC0..=0x1DFF
-                | 0x200C..=0x200D
-                | 0x2019
-                | 0x201D
-                | 0x2025..=0x2026
-                | 0x20D0..=0x20FF
-                | 0x3001..=0x3002
-                | 0x3005
-                | 0x3009
-                | 0x300B
-                | 0x300D
-                | 0x300F
-                | 0x3011
-                | 0x3015
-                | 0x3017
-                | 0x3019
-                | 0x301B
-                | 0x3099..=0x309A
-                | 0x309D..=0x309E
-                | 0x308E
-                | 0x3041
-                | 0x3043
-                | 0x3045
-                | 0x3047
-                | 0x3049
-                | 0x3063
-                | 0x3083
-                | 0x3085
-                | 0x3087
-                | 0x30A1
-                | 0x30A3
-                | 0x30A5
-                | 0x30A7
-                | 0x30A9
-                | 0x30C3
-                | 0x30E3
-                | 0x30E5
-                | 0x30E7
-                | 0x30EE
-                | 0x30F5..=0x30F6
-                | 0x30FB..=0x30FE
-                | 0xA9E5
-                | 0xAA7B..=0xAA7D
-                | 0xFE00..=0xFE0F
-                | 0xFE20..=0xFE2F
-                | 0xFF01
-                | 0xFF09
-                | 0xFF0C
-                | 0xFF0E
-                | 0xFF1A..=0xFF1B
-                | 0xFF1F
-                | 0xFF3D
-                | 0xFF5D
-                | 0xE0100..=0xE01EF
-        )
+        mark(c)
+            || matches!(u32::from(c), 0x2019 | 0x201D | 0x2025..=0x2026 | 0x3001..=0x3002 | 0x3005 | 0x3009 | 0x300B | 0x300D | 0x300F | 0x3011 | 0x3015 | 0x3017 | 0x3019 | 0x301B | 0x3041 | 0x3043 | 0x3045 | 0x3047 | 0x3049 | 0x3063 | 0x3083 | 0x3085 | 0x3087 | 0x308E | 0x309D..=0x309E | 0x30A1 | 0x30A3 | 0x30A5 | 0x30A7 | 0x30A9 | 0x30C3 | 0x30E3 | 0x30E5 | 0x30E7 | 0x30EE | 0x30F5..=0x30F6 | 0x30FB..=0x30FE | 0xFF01 | 0xFF09 | 0xFF0C | 0xFF0E | 0xFF1A..=0xFF1B | 0xFF1F | 0xFF3D | 0xFF5D)
     };
-    let ties = |c: char| {
-        matches!(
-            u32::from(c),
-            0xE40..=0xE44
-                | 0xEC0..=0xEC4
-                | 0x1039
-                | 0x17D2
-                | 0x2018
-                | 0x201C
-                | 0x3008
-                | 0x300A
-                | 0x300C
-                | 0x300E
-                | 0x3010
-                | 0x3014
-                | 0x3016
-                | 0x3018
-                | 0x301A
-                | 0xFF08
-                | 0xFF3B
-                | 0xFF5B
-        )
-    };
+    let ties = |c: char| matches!(u32::from(c), 0xE40..=0xE44 | 0xEC0..=0xEC4 | 0x1039 | 0x17D2 | 0x2018 | 0x201C | 0x3008 | 0x300A | 0x300C | 0x300E | 0x3010 | 0x3014 | 0x3016 | 0x3018 | 0x301A | 0xFF08 | 0xFF3B | 0xFF5B);
+    split(word, attaches, ties)
+}
+
+/// `text` split before each character but those `attaches` keeps with the
+/// one before, and those after a character `ties` keeps with the next.
+fn split(text: &str, attaches: impl Fn(char) -> bool, ties: impl Fn(char) -> bool) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = 0;
     let mut tied = false;
-    for (at, c) in word.char_indices() {
+    for (at, c) in text.char_indices() {
         if at > start && !attaches(c) && !tied {
-            out.push(&word[start..at]);
+            out.push(&text[start..at]);
             start = at;
         }
         tied = ties(c);
     }
-    if start < word.len() {
-        out.push(&word[start..]);
+    if start < text.len() {
+        out.push(&text[start..]);
     }
     out
+}
+
+/// A comb field's cells: a character each, as viewers draw them; shaped,
+/// a character with its [`mark`]s, so marks stay on their letter.
+fn cells(value: &str, shaped: bool) -> Vec<&str> {
+    split(value, |c| shaped && mark(c), |_| false)
 }
 
 /// Font size and fill colour of a default appearance string (`/DA`,
@@ -2396,9 +2316,12 @@ mod tests {
             fill_lines(&pdf, &values, false, &shape_all(&pieces).1).unwrap()
         };
         assert_eq!(lines("สวัสดี"), ["ส", "วั", "ส", "ดี"]);
+        // Plain, a character per cell, as viewers draw them.
+        assert_eq!(cells("O’Neil", false).len(), 6);
+        assert_eq!(cells("“A”", true), ["“", "A", "”"]);
         // Kana keep their cells too (the CJK fonts are cut at build time).
         assert!(breakable("ヤマダ"));
-        assert_eq!(clusters("ヤマダ"), ["ヤ", "マ", "ダ"]);
+        assert_eq!(cells("ヤマダ", true), ["ヤ", "マ", "ダ"]);
         assert_eq!(lines("مرحبا"), ["مرحبا"]);
     }
 
