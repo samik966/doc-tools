@@ -3,6 +3,7 @@
  * encodes in about a third of the time on four cores (ADR 0027).
  */
 import { EngineError } from './errors';
+import { batchMemory } from './limits';
 import type { CallOptions } from './worker-rpc';
 
 /** Most workers a pool starts: beyond four, memory grows faster than speed. */
@@ -14,6 +15,14 @@ const MOST = 4;
  */
 export function poolSize(cores = globalThis.navigator?.hardwareConcurrency): number {
   return Math.max(1, Math.min(MOST, (cores || 3) - 1));
+}
+
+/**
+ * Workers for a batch whose workers each need `bytes` at once: as many as
+ * fit `budget`, at most `most`, always one.
+ */
+export function slotsWithin(bytes: number, budget = batchMemory(), most = poolSize()): number {
+  return Math.max(1, Math.min(most, Math.floor(budget / Math.max(bytes, 1))));
 }
 
 /**

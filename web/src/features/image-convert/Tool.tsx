@@ -56,7 +56,8 @@ export default function ImageConvert() {
   const add = (files: File[]) => {
     const images = files.filter(isImage);
     setSkipped(files.length - images.length);
-    // Images are converted one at a time, so the limit is per image.
+    // Each image is converted by itself (several at once only as their decoding fits in memory,
+    // ADR 0027), so the limit is per image.
     const { fit, problem } = fitting([], images, 'each');
     setTooBig(problem);
     edit(setItems)([...items, ...toFileItems(fit)]);

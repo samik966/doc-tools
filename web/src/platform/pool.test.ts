@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { inPool, poolSize } from './pool';
+import { inPool, poolSize, slotsWithin } from './pool';
 
 const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -65,5 +65,13 @@ describe('inPool', () => {
     );
     await expect(run).rejects.toMatchObject({ code: 'cancelled' });
     expect(started).toEqual([1, 2]);
+  });
+});
+
+describe('slotsWithin', () => {
+  it('fits the workers to the memory each needs', () => {
+    expect(slotsWithin(100, 1000, 4)).toBe(4);
+    expect(slotsWithin(300, 1000, 4)).toBe(3);
+    expect(slotsWithin(2000, 1000, 4)).toBe(1);
   });
 });

@@ -6,7 +6,7 @@
 
 import { EngineError } from '@/platform/errors';
 import { IMAGE_MIME } from '@/platform/image-encode';
-import { inPool, poolSize } from '@/platform/pool';
+import { inPool, poolSize, slotsWithin } from '@/platform/pool';
 import { type CallOptions, createWorkerClient, type WorkerClient } from '@/platform/worker-rpc';
 import type { ImageFormat, ImageOptions, ImagesResult, RenderWorkerApi } from './worker';
 
@@ -162,15 +162,13 @@ const pool = [
 ];
 
 /**
- * Memory the copies of a document may take together: each worker reads its
- * own, and its renderer keeps about as much again. A large document is
- * rendered by fewer workers, or one, as before.
+ * Workers for rendering a document of `bytes`: each holds its own copy and
+ * the renderer's caches (measured at about twice as much again), and a page of `pagePixels`
+ * twice over (in wasm memory and on a canvas, 4 bytes a pixel). As many as
+ * fit the batch's memory: a large document or page gets one, as before.
  */
-const COPIES_BYTES = 320 * 1024 * 1024;
-
-/** Workers for a document of `bytes`: as many as fit `COPIES_BYTES`, at least one. */
-export function renderSlots(bytes: number, workers = pool.length): number {
-  return Math.max(1, Math.min(workers, Math.floor(COPIES_BYTES / Math.max(bytes, 1))));
+export function renderSlots(bytes: number, pagePixels: number, workers = pool.length): number {
+  return slotsWithin(bytes * 3 + pagePixels * 8, undefined, workers);
 }
 
 /**
@@ -192,15 +190,25 @@ export async function toImages(
   const signal = call.signal;
   const opened = new Set<number>();
   const worker = (slot: number) => pool[slot] as WorkerClient<RenderWorkerApi>;
+  const open = (slot: number) => {
+    opened.add(slot);
+    return worker(slot).call('open', [id, file], [], { signal });
+  };
   try {
+    // The first worker's page sizes say how large the pages render.
+    const sizes = await open(0);
+    let pagePixels = 0;
+    for (const page of pages) {
+      const scale = dpi / 72;
+      const w = (sizes[2 * page] ?? 0) * scale;
+      const h = (sizes[2 * page + 1] ?? 0) * scale;
+      pagePixels = Math.max(pagePixels, w * h);
+    }
     const images = await inPool(
       pages,
-      renderSlots(file.size),
+      renderSlots(file.size, pagePixels),
       async (page, _, slot) => {
-        if (!opened.has(slot)) {
-          opened.add(slot);
-          await worker(slot).call('open', [id, file], [], { signal });
-        }
+        if (!opened.has(slot)) await open(slot);
         return worker(slot).call('image', [id, page, dpi, format, quality], [], { signal });
       },
       call,
