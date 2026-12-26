@@ -627,9 +627,14 @@ type Heights = PerPage<f32>;
 struct Totals {
     pages: u32,
     section_pages: Vec<u32>,
-    /// Each section's page number with the longest label.
-    longest: Vec<u32>,
+    /// Header and footer heights of the pages that need more than the
+    /// section's estimate.
+    taller: Vec<Taller>,
 }
+
+/// A page, by section, number and whether it is the section's first, and
+/// its header and footer heights where taller than estimated (else 0).
+type Taller = ((usize, u32, bool), [f32; 2]);
 
 struct Pager {
     pages: Vec<Page>,
@@ -947,16 +952,24 @@ impl Pager {
     /// header or footer that reaches past them.
     fn frame(&mut self) {
         let (first, number) = self.info.last().map_or((true, 1), |i| (i.first, i.number));
+        let page = (self.section, number, first);
+        let [header, footer] = self
+            .totals
+            .as_ref()
+            .and_then(|t| t.taller.iter().find(|t| t.0 == page))
+            .map_or([0.0; 2], |t| t.1);
         let s = self.setup;
         self.top = if s.top_fixed {
             s.top
         } else {
-            s.top.max(s.header + self.headers.for_page(first, number))
+            s.top
+                .max(s.header + self.headers.for_page(first, number).max(header))
         };
         self.bottom = if s.bottom_fixed {
             s.height - s.bottom
         } else {
-            (s.height - s.bottom).min(s.height - s.footer - self.footers.for_page(first, number))
+            (s.height - s.bottom)
+                .min(s.height - s.footer - self.footers.for_page(first, number).max(footer))
         };
         self.y = self.top;
         if let Some(notes) = self.notes.last_mut() {
@@ -1167,21 +1180,13 @@ pub fn layout(document: &Document, fonts: &Fonts) -> Layout {
     });
     // Until the counts settle: rarely more than once, as a count's width
     // seldom moves a page break.
-    let mut totals = totals(document, &info);
-    // Headers and footers measured at page 1 may need more room for a
-    // longer page number or count: once more if they do.
-    let margins = |totals: &Totals| {
-        let mut layout = Layout::default();
-        document.sections.iter().enumerate().any(|(i, section)| {
-            let long = Some(long_values(section, i, totals));
-            margin_heights(fonts, &mut layout, section, None)
-                != margin_heights(fonts, &mut layout, section, long)
-        })
-    };
-    let again = counts || margins(&totals);
+    // Headers and footers taller on some pages than at page 1 (a page
+    // number in words) also take another pass, with room on those pages.
+    let mut totals = totals(document, fonts, &info);
+    let again = counts || !totals.taller.is_empty();
     for _ in 0..if again { 3 } else { 0 } {
         (laid, info, notes, pieces) = pass(document, fonts, Some(totals.clone()));
-        let again = self::totals(document, &info);
+        let again = self::totals(document, fonts, &info);
         if again == totals {
             break;
         }
@@ -1196,26 +1201,20 @@ pub fn layout(document: &Document, fonts: &Fonts) -> Layout {
 }
 
 /// Page counts of the document and of each section.
-fn totals(document: &Document, info: &[PageInfo]) -> Totals {
-    let sections = document.sections.len();
-    let mut section_pages = vec![0u32; sections];
-    let mut longest = vec![(1u32, 0usize); sections];
+fn totals(document: &Document, fonts: &Fonts, info: &[PageInfo]) -> Totals {
+    let mut section_pages = vec![0u32; document.sections.len()];
     for page in info {
         if let Some(n) = section_pages.get_mut(page.section) {
             *n += 1;
         }
-        if let Some(l) = longest.get_mut(page.section) {
-            let length = page.format.format(page.number).chars().count();
-            if length > l.1 {
-                *l = (page.number, length);
-            }
-        }
     }
-    Totals {
+    let mut totals = Totals {
         pages: u32::try_from(info.len()).unwrap_or(u32::MAX),
         section_pages,
-        longest: longest.into_iter().map(|l| l.0).collect(),
-    }
+        taller: Vec::new(),
+    };
+    totals.taller = taller(document, fonts, info, &totals);
+    totals
 }
 
 /// Consecutive paragraphs, or a table.
@@ -1360,12 +1359,7 @@ fn draw_flow(
 }
 
 /// Heights of a section's headers and footers, with fields estimated.
-fn margin_heights(
-    fonts: &Fonts,
-    layout: &mut Layout,
-    section: &Section,
-    long: Option<FieldValues>,
-) -> [Heights; 2] {
+fn margin_heights(fonts: &Fonts, layout: &mut Layout, section: &Section) -> [Heights; 2] {
     let values = FieldValues {
         page: 1,
         format: section.numbering.format,
@@ -1373,21 +1367,10 @@ fn margin_heights(
         section_pages: 1,
     };
     let mut height = |blocks: &[Block]| {
-        let height = |layout: &mut Layout, values| {
-            measure_blocks(fonts, layout, section.page, blocks, values)
-                .iter()
-                .map(Piece::height)
-                .sum::<f32>()
-        };
-        let first = height(layout, values);
-        let Some(long) = long else {
-            return first;
-        };
-        // Missing glyphs are counted once, at page 1.
-        let missing = layout.missing;
-        let long = height(layout, long);
-        layout.missing = missing;
-        first.max(long)
+        measure_blocks(fonts, layout, section.page, blocks, values)
+            .iter()
+            .map(Piece::height)
+            .sum::<f32>()
     };
     [
         section.headers.map(|b| height(b)),
@@ -1395,16 +1378,59 @@ fn margin_heights(
     ]
 }
 
-/// Field values for measuring a section's headers and footers once an
-/// earlier pass gave the counts: its longest page number, so that one in
-/// words ("One hundred seventy-three") gets the lines it takes.
-fn long_values(section: &Section, index: usize, totals: &Totals) -> FieldValues {
-    FieldValues {
-        page: totals.longest.get(index).copied().unwrap_or(1),
-        format: section.numbering.format,
-        pages: totals.pages,
-        section_pages: totals.section_pages.get(index).copied().unwrap_or(1),
+/// Pages whose header or footer, measured with the page's own number and
+/// the counts, is taller than at page 1 (a number in words, a long count):
+/// by section, page number and whether it is the section's first page.
+fn taller(document: &Document, fonts: &Fonts, info: &[PageInfo], totals: &Totals) -> Vec<Taller> {
+    let mut layout = Layout::default();
+    let estimates: Vec<[Heights; 2]> = document
+        .sections
+        .iter()
+        .map(|section| margin_heights(fonts, &mut layout, section))
+        .collect();
+    let mut taller = Vec::new();
+    for page in info {
+        let (Some(section), Some(estimate)) = (
+            document.sections.get(page.section),
+            estimates.get(page.section),
+        ) else {
+            continue;
+        };
+        let values = FieldValues {
+            page: page.number,
+            format: page.format,
+            pages: totals.pages,
+            section_pages: totals.section_pages.get(page.section).copied().unwrap_or(1),
+        };
+        let mut heights = [0.0f32; 2];
+        for ((margins, estimate), height) in [&section.headers, &section.footers]
+            .into_iter()
+            .zip(estimate)
+            .zip(&mut heights)
+        {
+            let blocks = margins.for_page(page.first, page.number);
+            if fields_in(blocks) {
+                let pieces = measure_blocks(fonts, &mut layout, section.page, blocks, values);
+                let measured: f32 = pieces.iter().map(Piece::height).sum();
+                if measured > *estimate.for_page(page.first, page.number) {
+                    *height = measured;
+                }
+            }
+        }
+        if heights != [0.0; 2] {
+            taller.push(((page.section, page.number, page.first), heights));
+        }
     }
+    taller
+}
+
+/// Whether `blocks` hold a field, whose text changes from page to page.
+fn fields_in(blocks: &[Block]) -> bool {
+    let mut paragraphs = Vec::new();
+    collect_paragraphs(blocks, &mut paragraphs);
+    paragraphs
+        .iter()
+        .any(|p| p.inlines.iter().any(|i| matches!(i, Inline::Field(..))))
 }
 
 /// Footnotes measured in the text area of `setup`, with fields estimated.
@@ -1441,18 +1467,11 @@ fn pass<'a>(
         .first()
         .map(|s| s.page)
         .unwrap_or_default();
-    let long: Vec<Option<FieldValues>> = document
-        .sections
-        .iter()
-        .enumerate()
-        .map(|(i, section)| totals.as_ref().map(|t| long_values(section, i, t)))
-        .collect();
     let mut pager = Pager::new(first, totals);
     let pieces = measure_notes(fonts, &mut layout, first, document);
     pager.shapes = pieces.iter().map(|p| shape(p)).collect();
     for (index, section) in document.sections.iter().enumerate() {
-        let long = long.get(index).copied().flatten();
-        let heights = margin_heights(fonts, &mut layout, section, long);
+        let heights = margin_heights(fonts, &mut layout, section);
         pager.start_section(index, section, heights);
         place_blocks(
             &mut pager,
@@ -2965,7 +2984,7 @@ mod tests {
         // Room below the body for one footer line, not two.
         section.page.width = 2.0 * 72.0 + 100.0;
         section.page.bottom = section.page.footer + 18.0;
-        section.numbering.start = Some(173);
+        section.numbering.start = Some(99);
         section.numbering.format = NumberFormat::CardinalText;
         section.footers.default = vec![Block::Paragraph(Paragraph {
             inlines: vec![
@@ -2976,21 +2995,30 @@ mod tests {
         })]
         .into();
         let laid = layout(&doc, &fonts);
-        // "Page One" fits a line; "Page One hundred seventy-three" doesn't,
-        // and the body stops a line above it.
-        let page = &laid.pages[0];
         let text = |run: &TextRun| -> String {
             let map = &laid.text[&run.face];
             run.glyphs.iter().filter_map(|(g, _)| map.get(g)).collect()
         };
-        let (body, footer): (Vec<&TextRun>, Vec<&TextRun>) =
-            page.runs.iter().partition(|r| text(r).starts_with("line"));
-        let bottom = body.iter().map(|r| r.y).fold(0.0, f32::max);
-        let top = footer.iter().map(|r| r.y).fold(f32::MAX, f32::min);
-        let lines = footer.iter().map(|r| r.y.to_bits()).collect::<HashSet<_>>();
-        assert_eq!(lines.len(), 2, "the number takes a second line");
+        // Body bottom, footer top and footer lines of a page.
+        let page = |index: usize| {
+            let (body, footer): (Vec<&TextRun>, Vec<&TextRun>) = laid.pages[index]
+                .runs
+                .iter()
+                .partition(|r| text(r).starts_with("line"));
+            let bottom = body.iter().map(|r| r.y).fold(0.0, f32::max);
+            let top = footer.iter().map(|r| r.y).fold(f32::MAX, f32::min);
+            let lines = footer.iter().map(|r| r.y.to_bits()).collect::<HashSet<_>>();
+            (bottom, top, lines.len())
+        };
+        // "Page Ninety-nine" fits a line, and its page keeps its body.
+        let (full, _, lines) = page(0);
+        assert_eq!(lines, 1);
+        // "Page One hundred" doesn't: the body stops a line above it.
+        let (bottom, top, lines) = page(1);
+        assert_eq!(lines, 2, "the number takes a second line");
         // A line (about 12.7 pt) between the baselines would be touching.
         assert!(bottom + 20.0 < top, "body {bottom}, footer {top}");
+        assert!(full > bottom + 10.0, "page 99's body keeps its room");
     }
 
     #[test]
