@@ -67,7 +67,7 @@ export default function PdfToImage() {
     const { pages, names } = plan;
     job.run(async (call) => {
       const options = { format, dpi: Number(dpi), pages, names, quality: QUALITY };
-      const { data, mime } = await toImages(await file.arrayBuffer(), options, call);
+      const { data, mime } = await toImages(file, options, call);
       const name = pages.length > 1 ? `${base}-images.zip` : (names[0] as string);
       return { name, data, mime, count: pages.length };
     });

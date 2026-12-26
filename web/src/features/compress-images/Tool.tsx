@@ -80,7 +80,8 @@ export default function CompressImages() {
   const add = (files: File[]) => {
     const images = files.filter(isImage);
     setSkipped(files.length - images.length);
-    // Images are compressed one at a time, so the limit is per image.
+    // Each image is compressed by itself (several at once only as their decoding fits in memory,
+    // ADR 0027), so the limit is per image.
     const { fit, problem } = fitting([], images, 'each');
     setTooBig(problem);
     // Nothing added: an earlier result stays.

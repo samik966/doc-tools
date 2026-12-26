@@ -43,8 +43,16 @@ interface Request {
 
 type Response =
   | { id: number; progress: [done: number, total: number] }
-  | { id: number; ok: true; value: unknown; release: boolean }
-  | { id: number; ok: false; code: string; message: string; fatal: boolean; release: boolean };
+  | { id: number; ok: true; value: unknown; release: boolean; spent: boolean }
+  | {
+      id: number;
+      ok: false;
+      code: string;
+      message: string;
+      fatal: boolean;
+      release: boolean;
+      spent: boolean;
+    };
 
 /**
  * Above this much wasm memory a worker asks to be ended once idle: wasm
@@ -58,10 +66,16 @@ export interface ExposeOptions {
    * before it loads, or while the worker keeps state between calls.
    */
   memory?: () => WebAssembly.Memory | undefined;
+  /**
+   * Whether the worker's state can't be trusted any more (a module that
+   * trapped and was given up on): it is ended after this call, kept or not.
+   */
+  spent?: () => boolean;
 }
 
 /** Worker side. Call once at the top of the worker module. */
-export function exposeWorker(api: WorkerApi, { memory }: ExposeOptions = {}): void {
+export function exposeWorker(api: WorkerApi, { memory, spent }: ExposeOptions = {}): void {
+  const isSpent = () => spent?.() ?? false;
   const release = () => (memory?.()?.buffer.byteLength ?? 0) > RELEASE_BYTES;
   self.onmessage = async (event: MessageEvent<Request>) => {
     const { id, method, args } = event.data;
@@ -72,9 +86,10 @@ export function exposeWorker(api: WorkerApi, { memory }: ExposeOptions = {}): vo
         self.postMessage({ id, progress: [done, total] } satisfies Response);
       const value = await fn(...args, progress);
       const transfer = transferables(value);
-      self.postMessage({ id, ok: true, value, release: release() } satisfies Response, {
-        transfer,
-      });
+      self.postMessage(
+        { id, ok: true, value, release: release(), spent: isSpent() } satisfies Response,
+        { transfer },
+      );
     } catch (error) {
       const e = EngineError.from(error);
       const fatal = error instanceof WebAssembly.RuntimeError;
@@ -85,6 +100,7 @@ export function exposeWorker(api: WorkerApi, { memory }: ExposeOptions = {}): vo
         message: e.message,
         fatal,
         release: release(),
+        spent: isSpent(),
       } satisfies Response);
     }
   };
@@ -110,13 +126,28 @@ export type CallArgs<F extends AnyFn> =
       : Parameters<F>
     : Parameters<F>;
 
+/** A call's options as an engine client gives them. */
+export interface ClientCallOptions extends CallOptions {
+  /**
+   * More calls follow at once (a batch's items): the worker isn't ended for
+   * its memory after this one; `release` does it once the batch is over.
+   */
+  keep?: boolean;
+}
+
 export interface WorkerClient<T extends WorkerApi> {
   call<K extends keyof T & string>(
     method: K,
     args: CallArgs<T[K]>,
     transfer?: Transferable[],
-    options?: CallOptions,
+    options?: ClientCallOptions,
   ): Promise<Awaited<ReturnType<T[K]>>>;
+  /** End the worker if a call kept it asked to give back its memory, and none is pending. */
+  release(): void;
+  /** Whether a worker is running: false before the first call and once it was ended. */
+  alive(): boolean;
+  /** End the worker now, giving back all its memory, if no call is pending. */
+  end(): void;
 }
 
 export interface WorkerClientOptions {
@@ -132,9 +163,16 @@ export function createWorkerClient<T extends WorkerApi>(
   let worker: Worker | undefined;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let nextId = 0;
+  /** A kept call's worker asked to give back its memory. */
+  let owed = false;
   const pending = new Map<
     number,
-    { resolve: (v: unknown) => void; reject: (e: Error) => void; onProgress?: Progress | undefined }
+    {
+      resolve: (v: unknown) => void;
+      reject: (e: Error) => void;
+      onProgress?: Progress | undefined;
+      keep?: boolean | undefined;
+    }
   >();
 
   /** Fail every pending call and start a fresh worker on the next one. */
@@ -149,7 +187,10 @@ export function createWorkerClient<T extends WorkerApi>(
     for (const entry of pending.values()) entry.reject(error());
     pending.clear();
     w.terminate();
-    if (worker === w) worker = undefined;
+    if (worker === w) {
+      worker = undefined;
+      owed = false;
+    }
   };
 
   /** Arm the idle timer once the last pending call settles. */
@@ -175,7 +216,9 @@ export function createWorkerClient<T extends WorkerApi>(
       else entry.reject(new EngineError(res.code, res.message));
       // A fatal error, or a worker holding a large peak's memory, is ended:
       // the next call starts a fresh one.
-      if ((!res.ok && res.fatal) || (res.release && pending.size === 0)) discard(w);
+      if (res.release && entry.keep) owed = true;
+      const ended = (!res.ok && res.fatal) || (res.spent && pending.size === 0);
+      if (ended || (res.release && !entry.keep && pending.size === 0)) discard(w);
       else settled(w);
     };
     w.onerror = (event) => {
@@ -186,7 +229,14 @@ export function createWorkerClient<T extends WorkerApi>(
   };
 
   return {
-    call(method, args, transfer = [], { onProgress, signal } = {}) {
+    release() {
+      if (worker && owed && pending.size === 0) discard(worker);
+    },
+    alive: () => worker !== undefined,
+    end() {
+      if (worker && pending.size === 0) discard(worker);
+    },
+    call(method, args, transfer = [], { onProgress, signal, keep } = {}) {
       if (signal?.aborted) return Promise.reject(cancelled());
       clearTimeout(idleTimer);
       worker ??= start();
@@ -211,6 +261,7 @@ export function createWorkerClient<T extends WorkerApi>(
           resolve: done(resolve as (v: unknown) => void),
           reject: done(reject),
           onProgress,
+          keep,
         });
         w.postMessage({ id, method, args } satisfies Request, { transfer });
       });

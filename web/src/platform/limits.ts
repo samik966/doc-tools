@@ -11,6 +11,14 @@ export const COMPUTER_LIMIT = 250 * MB;
 /** Devices that report 4 GB or less, and touch devices that report nothing. */
 export const SMALL_DEVICE_LIMIT = 100 * MB;
 
+/**
+ * Memory the workers of a batch may spend at once (ADR 0027): a batch runs
+ * on fewer workers, or one as before, where its items need more.
+ */
+export function batchMemory(): number {
+  return smallDevice() ? 320 * MB : 1024 * MB;
+}
+
 /** Largest input a tool takes on this device, in bytes: one file, or several together. */
 export function inputLimit(): number {
   return smallDevice() ? SMALL_DEVICE_LIMIT : COMPUTER_LIMIT;

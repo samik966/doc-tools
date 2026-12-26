@@ -4,9 +4,9 @@
  * browser encodes them (`OffscreenCanvas.convertToBlob`). See ADR 0005.
  */
 import { EngineError } from '@/platform/errors';
-import { canvas2d, encodeCanvas, IMAGE_MIME, type ImageFormat } from '@/platform/image-encode';
+import { canvas2d, encodeCanvas, type ImageFormat } from '@/platform/image-encode';
 import { loadOnce } from '@/platform/load-once';
-import { exposeWorker, type Progress } from '@/platform/worker-rpc';
+import { exposeWorker } from '@/platform/worker-rpc';
 import { zipBlobs } from '@/platform/zip';
 import init, { type Bitmap, Document, type InitOutput } from './pkg/render.js';
 
@@ -122,33 +122,27 @@ const api = {
     open.delete(id);
   },
 
-  /** Render pages to images, one page at a time to bound memory. */
-  async toImages(
-    file: ArrayBuffer,
-    options: ImageOptions,
-    progress?: Progress,
-  ): Promise<ImagesResult> {
-    const { format, dpi, pages, names, quality } = options;
-    if (pages.length === 0 || names.length !== pages.length) {
+  /**
+   * Render page `page` of an open document at `dpi` pixels per inch, as an
+   * image. The client spreads a document's pages over several workers.
+   */
+  async image(
+    id: number,
+    page: number,
+    dpi: number,
+    format: ImageFormat,
+    quality: number | undefined,
+  ): Promise<Blob> {
+    const entry = open.get(id);
+    if (!entry) throw new EngineError('not_open', 'The document is no longer open.');
+    if (!(Number.isInteger(page) && page >= 0 && page < entry.sizes.length / 2) || !(dpi > 0)) {
       throw new EngineError('bad_request', 'Something went wrong. Reload the page and try again.');
     }
-    await load();
-    const doc = new Document(new Uint8Array(file));
-    try {
-      const entries = [];
-      for (const [i, page] of pages.entries()) {
-        const data = await encode(doc.render(page, dpi / 72), format, quality);
-        entries.push({ name: names[i] as string, data });
-        progress?.(i + 1, pages.length);
-      }
-      const [only] = entries;
-      return only && entries.length === 1
-        ? { data: only.data, mime: IMAGE_MIME[format] }
-        : { data: await zipBlobs(entries), mime: 'application/zip' };
-    } finally {
-      doc.free();
-    }
+    return encode(entry.doc.render(page, dpi / 72), format, quality);
   },
+
+  /** A ZIP of the images; their Blobs arrive by reference. */
+  zip: (entries: { name: string; data: Blob }[]) => zipBlobs(entries),
 };
 
 export type RenderWorkerApi = typeof api;

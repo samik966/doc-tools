@@ -52,6 +52,39 @@ describe('createWorkerClient', () => {
     expect(spawned).toHaveLength(2);
   });
 
+  it('ends a spent worker after its call, even a kept one', async () => {
+    const spawned: FakeWorker[] = [];
+    const client = createWorkerClient<{ count: () => number }>(() => {
+      const w = new FakeWorker(() => ({ ok: true, value: 7, release: false, spent: true }));
+      spawned.push(w);
+      return w as unknown as Worker;
+    });
+
+    await expect(client.call('count', [], [], { keep: true })).resolves.toBe(7);
+    expect(spawned[0]?.terminated).toBe(true);
+  });
+
+  it("keeps a batch's worker asking to release, until the batch releases it", async () => {
+    const spawned: FakeWorker[] = [];
+    const client = createWorkerClient<{ count: () => number }>(() => {
+      const w = new FakeWorker(() => ({ ok: true, value: 7, release: true }));
+      spawned.push(w);
+      return w as unknown as Worker;
+    });
+
+    await client.call('count', [], [], { keep: true });
+    await client.call('count', [], [], { keep: true });
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0]?.terminated).toBe(false);
+    expect(client.alive()).toBe(true);
+    client.release();
+    expect(spawned[0]?.terminated).toBe(true);
+    expect(client.alive()).toBe(false);
+    await client.call('count', []);
+    client.end();
+    expect(spawned[1]?.terminated).toBe(true);
+  });
+
   it('also ends a worker that failed holding a large job memory', async () => {
     const spawned: FakeWorker[] = [];
     const client = createWorkerClient<{ count: () => number }>(() => {

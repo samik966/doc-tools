@@ -7,12 +7,11 @@
 import { EngineError } from '@/platform/errors';
 import { canvas2d, encodeCanvas, IMAGE_MIME, type ImageFormat } from '@/platform/image-encode';
 import { sizeFromHeader } from '@/platform/image-size';
-import { outputNames } from '@/platform/names';
-import { exposeWorker, type Progress } from '@/platform/worker-rpc';
+import { exposeWorker } from '@/platform/worker-rpc';
 import { zipBlobs } from '@/platform/zip';
 import { GAMUT_HEAD, isWideGamut } from './gamut';
 import { isAnimated, pngColourProfile, sniffImage, stripMetadata } from './metadata';
-import { type Reduction, reducePixels, reducePng, reducible, wasmMemory } from './png';
+import { type Reduction, reducePixels, reducePng, reducible, spent, wasmMemory } from './png';
 
 export type { ImageFormat };
 
@@ -43,7 +42,11 @@ async function decode(file: File): Promise<ImageBitmap> {
 }
 
 /** Holds two decoded copies at a time, briefly: the bitmap and its canvas. */
-async function convertOne(file: File, format: ImageFormat, quality?: number): Promise<Blob> {
+async function convertOne(
+  file: File,
+  format: ImageFormat,
+  quality: number | undefined,
+): Promise<Blob> {
   const space = await colourSpace(file);
   return encodeCanvas(toCanvas(await decode(file), format, space), format, quality);
 }
@@ -127,7 +130,6 @@ export interface CompressResult {
   zip?: Blob;
 }
 
-const EXTENSION = { jpeg: 'jpg', png: 'png', webp: 'webp' } as const;
 const LABEL = { jpeg: 'JPEG', png: 'PNG', webp: 'WebP' } as const;
 
 /** Width and height scaled so the longer side is at most `max`. */
@@ -136,7 +138,8 @@ function fitWithin(width: number, height: number, max = Infinity): [number, numb
   return [Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale))];
 }
 
-type Compressed = Omit<CompressedImage, 'name' | 'index'> & { format: ImageFormat };
+/** One image made smaller, before it is named. */
+export type Compressed = Omit<CompressedImage, 'name' | 'index'> & { format: ImageFormat };
 
 /**
  * The bitmap at `width` × `height`: resized by the browser, or by drawing
@@ -373,79 +376,19 @@ async function reduceCanvas(
 
 const api = {
   /**
-   * Make images smaller one at a time: scaled to `maxSide`, re-encoded, and
-   * stripped of metadata. Several are also given as a ZIP.
+   * Make one image smaller: scaled to `maxSide`, re-encoded, and stripped of
+   * metadata. The file arrives by reference, not copied. A batch is spread
+   * over several workers by the client.
    */
-  async compress(
-    files: File[],
-    options: CompressOptions,
-    progress?: Progress,
-  ): Promise<CompressResult> {
-    if (files.length === 0) {
-      throw new EngineError('bad_request', 'Something went wrong. Reload the page and try again.');
-    }
-    const done: (Compressed & { index: number })[] = [];
-    const failed: CompressResult['failed'] = [];
-    let firstError: EngineError | undefined;
-    for (const [index, file] of files.entries()) {
-      try {
-        done.push({ ...(await compressOne(file, options)), index });
-      } catch (caught) {
-        // One image the browser can't open doesn't cost the others. Every
-        // message names its image, for a batch.
-        const error = EngineError.from(caught);
-        const message = error.message.startsWith(`${file.name} `)
-          ? error.message
-          : `${file.name}: ${error.message}`;
-        firstError ??= new EngineError(error.code, message);
-        failed.push({ name: file.name, message });
-      }
-      progress?.(index + 1, files.length);
-    }
-    if (firstError && done.length === 0) {
-      if (failed.length === 1) throw firstError;
-      throw new EngineError(
-        firstError.code,
-        `None of the images could be compressed. ${failed.map((f) => f.message).join(' ')}`,
-      );
-    }
-    // Named here, not by the caller as in `convert`: each extension follows
-    // the format found in the file.
-    const names = outputNames(
-      done.map((d) => files[d.index]?.name ?? ''),
-      done.map((d) => EXTENSION[d.format]),
-    );
-    const images = done.map(({ format: _, ...d }, i) => ({ ...d, name: names[i] as string }));
-    if (images.length === 1) return { images, failed };
-    return {
-      images,
-      failed,
-      zip: await zipBlobs(images.map(({ name, data }) => ({ name, data }))),
-    };
-  },
+  compressOne,
 
-  /** Re-encode images one at a time. Files arrive by reference, not copied. */
-  async convert(
-    files: File[],
-    options: ConvertOptions,
-    progress?: Progress,
-  ): Promise<ConvertResult> {
-    const { format, names, quality } = options;
-    if (files.length === 0 || names.length !== files.length) {
-      throw new EngineError('bad_request', 'Something went wrong. Reload the page and try again.');
-    }
-    const entries = [];
-    for (const [i, file] of files.entries()) {
-      entries.push({ name: names[i] as string, data: await convertOne(file, format, quality) });
-      progress?.(i + 1, files.length);
-    }
-    const [only] = entries;
-    return only && entries.length === 1
-      ? { data: only.data, mime: IMAGE_MIME[format] }
-      : { data: await zipBlobs(entries), mime: 'application/zip' };
-  },
+  /** Re-encode one image. The file arrives by reference, not copied. */
+  convertOne,
+
+  /** A ZIP of the images; their Blobs arrive by reference. */
+  zip: (entries: { name: string; data: Blob }[]) => zipBlobs(entries),
 };
 
 export type ImageWorkerApi = typeof api;
 // Ended once idle when PNG reduction has grown its memory (worker-rpc).
-exposeWorker(api, { memory: wasmMemory });
+exposeWorker(api, { memory: wasmMemory, spent });
