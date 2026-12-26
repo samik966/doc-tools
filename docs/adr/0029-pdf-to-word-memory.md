@@ -17,6 +17,6 @@ Converting a 1.3 MB, 5100-page PDF of tables to Word peaked at 1465 MB in the ta
 - The open PDF is no longer held while the document is written: only the pictures read and the links are kept.
 
 ## Consequences
-- On the 5100-page PDF: the engine's native peak 841 → 365 MB, the tab's 1465 → 685 MB, at about the same speed (6.5–8.7 s against 7.3 s, both noisy). The peak is now while the pages are rebuilt, with every page's characters held (about 100 MB here); streaming the reflow page by page would lower it further, at the cost of its cross-page steps (headers and footers, paragraphs and lists that run on).
+- On the 5100-page PDF: the engine's native peak 841 → 365 MB, the tab's 1465 → 685 MB, at about the same speed (6.5–8.7 s against 7.3 s, both noisy). The peak is now while the pages are rebuilt, with every page's characters held; streaming the reflow page by page would lower it further, at the cost of its cross-page steps (headers and footers, paragraphs and lists that run on).
 - Smaller documents are unchanged: 102 pages of tables 210 → 192 MB, 30 pages of text about 195 MB.
 - The pieces end on block boundaries, so the document is byte for byte what one string would hold (tested).
