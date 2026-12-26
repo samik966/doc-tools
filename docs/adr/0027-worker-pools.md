@@ -1,0 +1,18 @@
+# 0027. Worker pools for batches of images and pages
+
+- Status: accepted
+- Date: 2026-12-26
+
+## Context
+Each engine ran in one worker, so a batch used one core. Measured on four cores, 59 photos of 12 MP took 72 s to convert to WebP and 8.6 s to compress, and turning a 5100-page PDF into PNG images took 113 s. The items are independent: one image, or one page, at a time. A spike encoding 8 photos in 1 to 4 workers scaled almost linearly (WebP 7.8 s to 2.1 s, JPEG 1.2 s to 0.41 s): the browser's encoders run on the worker's thread.
+
+## Decision
+- **`platform/pool.ts`.** `poolSize()` is one worker per core less one for the page, at most four (two where the browser doesn't say). `inPool(items, slots, work, call)` hands the items out to that many slots, keeps their order, counts progress per item, and stops handing out items on the first error or an abort. Each slot uses its own worker client; aborting ends each worker under way, as for one worker.
+- **Image engine.** The worker answers for one image (`convertOne`, `compressOne`) and writes the ZIP (`zip`). The client runs a batch over `poolSize()` workers. Naming, the list of images that failed and the rule that a batch fails only when every image does moved from the worker to the client (`compressResult`).
+- **Render engine.** A document's pages are spread over the thumbnail worker and up to `poolSize() - 1` more. Each worker opens its own copy of the file (`open`, sent by reference) and renders single pages (`image`); the first writes the ZIP. Every worker's copy, and the renderer's caches, cost memory, so the workers a document gets are what fits 320 MB of copies: three for 100 MB, one from 160 MB up, as before.
+- Every pool worker ends after a minute idle, as the single workers did, so the memory goes back to the system.
+
+## Consequences
+- Measured on four cores: converting 59 photos to WebP 72 s → 25 s, compressing them 8.6 s → 3.3 s, a 5100-page PDF to PNG 113 s → 47 s, 59 photo pages to PNG 14.7 s → 6.2 s.
+- Peak memory grows with the workers: 330 → 500 MB for the 59 photos, about 0.5 → 1 GB for the 100 MB photo PDF. Files above the limits' lower end (ADR 0013) get one worker and keep their old peak.
+- Tools that write one PDF (merge, compress and the like) work on one document as a whole and stay on one worker.

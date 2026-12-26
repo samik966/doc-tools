@@ -1,0 +1,53 @@
+/**
+ * Independent items worked on by several workers at once: a batch of images
+ * encodes in about a third of the time on four cores (ADR 0027).
+ */
+import { EngineError } from './errors';
+import type { CallOptions } from './worker-rpc';
+
+/** Most workers a pool starts: beyond four, memory grows faster than speed. */
+const MOST = 4;
+
+/**
+ * Workers to run at once: one per core, less one for the page itself, at
+ * most four. `hardwareConcurrency` is absent (or 0) in some browsers: two then.
+ */
+export function poolSize(cores = globalThis.navigator?.hardwareConcurrency): number {
+  return Math.max(1, Math.min(MOST, (cores || 3) - 1));
+}
+
+/**
+ * Run `work` on every item, at most `slots` at once, each in a slot of its
+ * own (`slot` is 0 to `slots` - 1, to pick that slot's worker). Results keep
+ * the items' order. Progress counts items done. The first error, or an abort
+ * of `call.signal`, stops handing out items and rejects once those under way
+ * have settled.
+ */
+export async function inPool<T, R>(
+  items: readonly T[],
+  slots: number,
+  work: (item: T, index: number, slot: number) => Promise<R>,
+  call: CallOptions = {},
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  let done = 0;
+  let failure: unknown;
+  const stopped = () => failure !== undefined || call.signal?.aborted;
+  const run = async (slot: number) => {
+    while (!stopped() && next < items.length) {
+      const index = next++;
+      try {
+        results[index] = await work(items[index] as T, index, slot);
+      } catch (error) {
+        failure ??= error;
+        return;
+      }
+      call.onProgress?.(++done, items.length);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(slots, items.length) }, (_, slot) => run(slot)));
+  if (failure !== undefined) throw failure;
+  if (call.signal?.aborted) throw new EngineError('cancelled', 'Stopped.');
+  return results;
+}

@@ -5,7 +5,9 @@
  */
 
 import { EngineError } from '@/platform/errors';
-import { type CallOptions, createWorkerClient } from '@/platform/worker-rpc';
+import { IMAGE_MIME } from '@/platform/image-encode';
+import { inPool, poolSize } from '@/platform/pool';
+import { type CallOptions, createWorkerClient, type WorkerClient } from '@/platform/worker-rpc';
 import type { ImageFormat, ImageOptions, ImagesResult, RenderWorkerApi } from './worker';
 
 export type { ImageFormat, ImageOptions, ImagesResult };
@@ -142,14 +144,78 @@ export async function openDocument(file: Blob): Promise<RenderDocument> {
 }
 
 /**
- * Render pages as PNG, JPEG or WebP images: one page gives that image,
- * several give a ZIP. Stops when `call.signal` aborts, rejecting with code
- * `cancelled`. The buffer is transferred.
+ * Workers rendering one document's pages together (ADR 0027): the first is
+ * the one thumbnails use; the others start on first use and end once idle.
  */
-export function toImages(
-  file: ArrayBuffer,
+const pool = [
+  client,
+  ...Array.from({ length: poolSize() - 1 }, () =>
+    createWorkerClient<RenderWorkerApi>(
+      () =>
+        new Worker(new URL('./worker.ts', import.meta.url), {
+          type: 'module',
+          name: 'render-engine',
+        }),
+      { idleMs: 60_000 },
+    ),
+  ),
+];
+
+/**
+ * Memory the copies of a document may take together: each worker reads its
+ * own, and its renderer keeps about as much again. A large document is
+ * rendered by fewer workers, or one, as before.
+ */
+const COPIES_BYTES = 320 * 1024 * 1024;
+
+/** Workers for a document of `bytes`: as many as fit `COPIES_BYTES`, at least one. */
+export function renderSlots(bytes: number, workers = pool.length): number {
+  return Math.max(1, Math.min(workers, Math.floor(COPIES_BYTES / Math.max(bytes, 1))));
+}
+
+/**
+ * Render pages as PNG, JPEG or WebP images: one page gives that image,
+ * several give a ZIP. The pages are spread over several workers, each with
+ * the document open. The file goes to the workers by reference. Stops when
+ * `call.signal` aborts, rejecting with code `cancelled`.
+ */
+export async function toImages(
+  file: Blob,
   options: ImageOptions,
-  call?: CallOptions,
+  call: CallOptions = {},
 ): Promise<ImagesResult> {
-  return client.call('toImages', [file, options], [file], call);
+  const { format, dpi, pages, names, quality } = options;
+  if (pages.length === 0 || names.length !== pages.length) {
+    throw new EngineError('bad_request', 'Something went wrong. Reload the page and try again.');
+  }
+  const id = nextDocument++;
+  const signal = call.signal;
+  const opened = new Set<number>();
+  const worker = (slot: number) => pool[slot] as WorkerClient<RenderWorkerApi>;
+  try {
+    const images = await inPool(
+      pages,
+      renderSlots(file.size),
+      async (page, _, slot) => {
+        if (!opened.has(slot)) {
+          opened.add(slot);
+          await worker(slot).call('open', [id, file], [], { signal });
+        }
+        return worker(slot).call('image', [id, page, dpi, format, quality], [], { signal });
+      },
+      call,
+    );
+    const [only] = images;
+    if (only && images.length === 1) return { data: only, mime: IMAGE_MIME[format] };
+    const entries = images.map((data, i) => ({ name: names[i] as string, data }));
+    return {
+      data: await worker(0).call('zip', [entries], [], { signal }),
+      mime: 'application/zip',
+    };
+  } finally {
+    for (const slot of opened)
+      worker(slot)
+        .call('close', [id])
+        .catch(() => {});
+  }
 }
