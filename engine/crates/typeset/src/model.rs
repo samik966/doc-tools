@@ -281,6 +281,8 @@ impl Default for PageNumbering {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NumberFormat {
     Decimal,
+    /// 01, 02, … 09, 10, …
+    DecimalZero,
     LowerRoman,
     UpperRoman,
     /// a, b, … z, aa, bb, …
@@ -308,6 +310,7 @@ impl NumberFormat {
     pub fn format(self, n: u32) -> String {
         match self {
             NumberFormat::Decimal => n.to_string(),
+            NumberFormat::DecimalZero => format!("{n:02}"),
             NumberFormat::LowerRoman => roman(n).to_ascii_lowercase(),
             NumberFormat::UpperRoman => roman(n),
             NumberFormat::LowerLetter => letters(n).to_ascii_lowercase(),

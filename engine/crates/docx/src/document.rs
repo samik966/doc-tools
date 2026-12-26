@@ -4,7 +4,7 @@
 use crate::drawing::{self, Drawn, Place};
 use crate::fonts::{family_for, font_name, FontTable, Theme};
 use crate::notes::NoteNumbering;
-use crate::numbering::{Numbering, Suffix};
+use crate::numbering::{number_format, Numbering, Suffix};
 use crate::styles::{twips, ParaProps, RunProps, Styles, TabKind};
 use crate::table::{self, CellStyle};
 use crate::xml::{Element, Node, Ns};
@@ -1055,13 +1055,10 @@ fn section_setup(sect: Option<&Element>, tab_stop: f32) -> (Section, bool) {
             .and_then(|v| v.trim().parse::<u32>().ok())
             // Word's largest page number; larger ones are file damage.
             .map(|n| n.min(MAX_PAGE_NUMBER)),
-        format: match numbers.and_then(|n| n.attr(Ns::W, "fmt")) {
-            Some("lowerRoman") => NumberFormat::LowerRoman,
-            Some("upperRoman") => NumberFormat::UpperRoman,
-            Some("lowerLetter") => NumberFormat::LowerLetter,
-            Some("upperLetter") => NumberFormat::UpperLetter,
-            _ => NumberFormat::Decimal,
-        },
+        format: numbers
+            .and_then(|n| n.attr(Ns::W, "fmt"))
+            .and_then(number_format)
+            .unwrap_or(NumberFormat::Decimal),
     };
     let title_page = sect
         .child(Ns::W, "titlePg")

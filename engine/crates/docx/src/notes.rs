@@ -1,5 +1,6 @@
 //! Footnote and endnote numbering (`w:footnotePr`, `w:endnotePr`).
 
+use crate::numbering::number_format;
 use crate::xml::{Element, Ns};
 use typeset::model::NumberFormat;
 
@@ -37,21 +38,7 @@ impl NoteNumbering {
     pub fn parse(mut self, pr: &Element) -> NoteNumbering {
         let val = |name| pr.child(Ns::W, name).and_then(Element::val);
         if let Some(format) = val("numFmt") {
-            self.format = match format {
-                "chicago" => NumberFormat::Chicago,
-                "lowerRoman" => NumberFormat::LowerRoman,
-                "upperRoman" => NumberFormat::UpperRoman,
-                "lowerLetter" => NumberFormat::LowerLetter,
-                "upperLetter" => NumberFormat::UpperLetter,
-                "ordinal" => NumberFormat::Ordinal,
-                "cardinalText" => NumberFormat::CardinalText,
-                "ordinalText" => NumberFormat::OrdinalText,
-                "hex" => NumberFormat::Hex,
-                "numberInDash" => NumberFormat::NumberInDash,
-                "russianLower" => NumberFormat::RussianLower,
-                "russianUpper" => NumberFormat::RussianUpper,
-                _ => NumberFormat::Decimal,
-            };
+            self.format = number_format(format).unwrap_or(NumberFormat::Decimal);
         }
         if let Some(start) = val("numStart").and_then(|v| v.trim().parse().ok()) {
             self.start = start;
@@ -84,6 +71,12 @@ mod tests {
         let custom = NoteNumbering::new(false).parse(&pr);
         assert_eq!((custom.mark(1), custom.each_section), ("C".into(), true));
         assert_eq!(NoteNumbering::new(true).mark(4), "iv");
+        let zero = parse(
+            br#"<w:endnotePr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:numFmt w:val="decimalZero"/></w:endnotePr>"#,
+            "endnotePr",
+        )
+        .unwrap();
+        assert_eq!(NoteNumbering::new(true).parse(&zero).mark(3), "03");
         let chicago = NoteNumbering {
             format: NumberFormat::Chicago,
             ..NoteNumbering::new(false)
