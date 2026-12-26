@@ -60,6 +60,13 @@ pub struct Widget {
     pub page: usize,
     /// `/Rect` in the page's default user space: x0, y0, x1, y1.
     pub rect: [f32; 4],
+    /// Where it shows as the page is displayed (turned by `/Rotate`, cut to
+    /// the crop box, scaled by `/UserUnit`): x, y, width, height in points
+    /// from the top-left, as marks are placed. Zero for a widget the
+    /// document hides (Hidden or NoView, §12.5.3), which a page shouldn't show.
+    pub view: [f32; 4],
+    /// Flagged Hidden or NoView: viewers don't show it.
+    pub hidden: bool,
     /// For a check box or radio button, the state it shows when on.
     pub on: Option<String>,
 }
@@ -116,7 +123,42 @@ pub fn form_fields(file: &Files) -> Result<Vec<Field>, Error> {
         return Err(Error::NoInput);
     }
     let src = file.open(0)?;
-    Ok(read(&src).into_iter().map(|n| n.field).collect())
+    let mut fields: Vec<Field> = read(&src).into_iter().map(|n| n.field).collect();
+    for widget in fields.iter_mut().flat_map(|f| f.widgets.iter_mut()) {
+        if widget.hidden {
+            continue;
+        }
+        if let Some(g) = Geometry::of(&src, PageSpec::from(widget.page)) {
+            widget.view = displayed(&g, widget.rect);
+        }
+    }
+    Ok(fields)
+}
+
+/// `rect` (user space: x0, y0, x1, y1) as page `g` is displayed: x, y,
+/// width, height in points from the top-left.
+fn displayed(g: &Geometry, rect: [f32; 4]) -> [f32; 4] {
+    let [x0, y0, x1, y1] = rect;
+    // A user-space point, in displayed user units from the bottom-left.
+    let view = |x: f32, y: f32| match g.rotate {
+        90 => (y - g.y0, g.x1 - x),
+        180 => (g.x1 - x, g.y1 - y),
+        270 => (g.y1 - y, x - g.x0),
+        _ => (x - g.x0, y - g.y0),
+    };
+    let height = if g.rotate % 180 == 0 {
+        g.y1 - g.y0
+    } else {
+        g.x1 - g.x0
+    };
+    let (a, b) = (view(x0, y0), view(x1, y1));
+    let u = g.user_unit;
+    [
+        a.0.min(b.0) * u,
+        (height - a.1.max(b.1)) * u,
+        (a.0 - b.0).abs() * u,
+        (a.1 - b.1).abs() * u,
+    ]
 }
 
 /// The bundled font file filling `file` with `values` needs (see
@@ -1044,6 +1086,8 @@ fn node<'a>(
         placed.push(Widget {
             page,
             rect: rect(&widget),
+            view: [0.0; 4],
+            hidden: hidden(&widget),
             on,
         });
         kept.push((wid, widget));
@@ -1676,6 +1720,20 @@ mod tests {
         assert_eq!(size.options, ["S", "L"]);
         assert_eq!(size.widgets.len(), 2);
         assert_eq!(size.widgets[1].rect, [40.0, 290.0, 52.0, 302.0]);
+        let g = |rotate| Geometry {
+            x0: 0.0,
+            y0: 0.0,
+            x1: 600.0,
+            y1: 800.0,
+            rotate,
+            user_unit: 1.0,
+        };
+        // Upright: from the top-left; turned pages carry the box with them.
+        let r = [100.0, 700.0, 300.0, 720.0];
+        assert_eq!(displayed(&g(0), r), [100.0, 80.0, 200.0, 20.0]);
+        assert_eq!(displayed(&g(90), r), [700.0, 100.0, 20.0, 200.0]);
+        assert_eq!(displayed(&g(180), r), [300.0, 700.0, 200.0, 20.0]);
+        assert_eq!(displayed(&g(270), r), [80.0, 300.0, 20.0, 200.0]);
         let country = &fields[3];
         assert!(country.combo);
         assert_eq!(country.value, "India");
@@ -2267,6 +2325,11 @@ mod tests {
         assert_eq!(fill_font(&pdf, &[("a", "x")], true), Ok(None));
         let out = fill_form(&pdf, &[("a", "x")], true, None).unwrap();
         qpdf_check(&out);
+        // Listed, but without a place on the page.
+        let fields = form_fields(&pdf).unwrap();
+        let w = |i: usize| fields.get(i).and_then(|f| f.widgets.first()).unwrap();
+        assert!(w(0).hidden && w(0).view == [0.0; 4]);
+        assert!(!w(1).hidden && w(1).view[2] == 50.0);
     }
 
     #[test]

@@ -14,6 +14,7 @@ Private PDF, Word and image tools that run **entirely in your browser**. Files a
 | Images → PDF (JPG, PNG and any format the browser decodes) | ✅ |
 | Page numbers | ✅ |
 | Watermark | ✅ |
+| Fill & Sign (fill in forms, lock the answers; text, dates, ticks and a drawn signature on any page) | ✅ |
 | Compress (Light, Recommended or Strong, or a resolution and quality of your own; pictures in black and white or kept exactly on request) | ✅ |
 | PDF → images (PNG, JPEG, WebP) | ✅ |
 | Image convert (to PNG, JPEG, WebP; metadata removed) | ✅ |

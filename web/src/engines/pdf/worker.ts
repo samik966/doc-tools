@@ -113,8 +113,11 @@ export interface FormField {
   multiSelect: boolean;
   /** Most characters a text field takes; 0 for no limit. */
   maxLen: number;
-  /** Where the field shows: 0-based page, `[x0, y0, x1, y1]` in PDF points, and a button's on state. */
-  widgets: { page: number; rect: [number, number, number, number]; on: string | null }[];
+  /**
+   * Where the field shows: 0-based page, `[x, y, width, height]` in points from the top-left of
+   * the page as displayed (as marks are placed), and a button's on state.
+   */
+  widgets: { page: number; box: [number, number, number, number]; on: string | null }[];
 }
 
 /** New values by field name; with `lock`, answers become part of the pages and the form goes. */

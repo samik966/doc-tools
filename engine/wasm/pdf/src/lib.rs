@@ -392,10 +392,10 @@ pub fn form_fields(data: Vec<u8>) -> Result<String, JsError> {
             if j > 0 {
                 out.push(',');
             }
-            let [x0, y0, x1, y1] = w.rect;
+            let [x, y, width, height] = w.view;
             let _ = write!(
                 out,
-                "{{\"page\":{},\"rect\":[{x0},{y0},{x1},{y1}],\"on\":",
+                "{{\"page\":{},\"box\":[{x},{y},{width},{height}],\"on\":",
                 w.page
             );
             match &w.on {

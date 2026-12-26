@@ -10,7 +10,7 @@
 | M4 | DOCX → PDF with real text: style resolution, line breaking, pagination, font subsetting | Done |
 | M5 | PDF → DOCX: reading order, paragraphs, headings, lists, tables | Done |
 | M6 | Offline support (service worker), lossy image recompression, performance pass | Done |
-| M7 | Fill & Sign: fill and lock form fields, place text, dates, ticks and signatures on any PDF | In progress |
+| M7 | Fill & Sign: fill and lock form fields, place text, dates, ticks and signatures on any PDF | Done |
 
 ## Targets
 
@@ -44,7 +44,7 @@
 
 - Merge and split carry bookmarks and form fields (ADR 0023), not page labels, tags, layers or attachments. Links to pages left out of a part become null. Form scripts aren't updated for fields renamed in a merge.
 - Text stamps (page numbers, watermark) cover Latin, Greek, Cyrillic and Vietnamese (ADR 0020) and the scripts that need shaping: Indic, Sinhala, Thai, Lao, Khmer, Myanmar, Arabic and Hebrew (ADR 0021), and Chinese, Japanese and Korean (ADR 0022), horizontal only. Urdu is drawn in Naskh, not Nastaliq.
-- Filling forms (ADR 0024) doesn't run form scripts, so calculated fields aren't updated; signature fields can't be filled, and answers in scripts that need shaping aren't supported yet. In tagged PDFs, locked answers aren't tagged, so screen readers skip them.
+- Filling forms (ADR 0024) doesn't run form scripts, so calculated fields aren't updated; signature fields take a signature picture over them (ADR 0026), not a digital signature, and form answers in scripts that need shaping aren't supported yet (text placed on the page is). In tagged PDFs, locked answers aren't tagged, so screen readers skip them.
 - Legacy `.doc` (pre-2007 binary) isn't supported.
 - PDF to Word rebuilds an editable document rather than copying the look: fonts keep their names but aren't embedded, and lines rewrap in Word. Tables inside a table cell become that cell's text, a table continuing on the next page joins the one before only when nothing stands between them, and borderless tables are found only when every cell holds one line. Pictures drawn turned or behind text, some image formats, and vector drawings other than tables are left out, and headers that change from page to page stay in the body (ADR 0010 lists the cases).
 - In Word to PDF, text doesn't flow beside a picture: the picture gets a line of its own. Charts, shapes, text boxes and EMF/WMF images are left out and reported. Floating tables stay in the text flow. List number formats other than decimal, letters and roman numerals are written as decimal. Fields other than page numbers, such as contents page numbers and dates, show the result Word last stored. Footnotes are measured at the first section's width, and numbering that restarts on each page continues; endnotes always go at the end of the document.

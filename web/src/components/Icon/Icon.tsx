@@ -13,6 +13,12 @@ const PATHS = {
   turnLeft: 'M3 12a9 9 0 1 0 2.64-6.36L3 8M3 3v5h5',
   turnRight: 'M21 12a9 9 0 1 1-2.64-6.36L21 8M21 3v5h-5',
   restore: 'M9 14 4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3',
+  // Marks Fill & Sign places.
+  text: 'M5 6V4h14v2M12 4v16M9 20h6',
+  date: 'M4 6h16v15H4zM4 10h16M8 3v5M16 3v5',
+  tick: 'M4 12.5l5 5L20 6.5',
+  pen: 'M15 4l5 5L9 20H4v-5zM12.5 6.5l5 5',
+  newPen: 'M13 6l5 5-9 9H4v-5zM10.5 8.5l5 5M19 2v6M16 5h6',
   // Tools.
   merge: 'M6 3v4a6 6 0 0 0 6 6 6 6 0 0 0 6-6V3M12 13v8M9 18l3 3 3-3',
   split:
@@ -27,6 +33,7 @@ const PATHS = {
   lock: 'M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4M12 15v2',
   unlock: 'M5 11h14v10H5zM8 11V7a4 4 0 0 1 7.6-1.7M12 15v2',
   numbers: `${PAGE}M10.5 12l-1 6M14 12l-1 6M8.5 14h6.5M8 16h6.5`,
+  sign: 'M3 20c3-1 4-4 6-4s1 3 3 3 3-2 4-2 2 2 5 2M14 3.5l3 3-7.5 7.5H6.5v-3z',
   stamp: 'M12 3s-6 6.5-6 11a6 6 0 0 0 12 0c0-4.5-6-11-6-11z',
   compress: 'M12 2v6M9 5l3 3 3-3M12 22v-6M9 19l3-3 3 3M4 12h16',
   shrinkPicture:

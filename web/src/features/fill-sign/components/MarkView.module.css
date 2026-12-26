@@ -1,0 +1,144 @@
+/* Marks sit on the white page: they show in the ink they will print in. */
+.mark {
+  position: absolute;
+  box-sizing: border-box;
+  border-radius: 2px;
+}
+/* The box that is dragged: the mark's whole area. */
+.face {
+  box-sizing: border-box;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+  border-radius: inherit;
+}
+.face:active {
+  cursor: grabbing;
+}
+.mark[data-selected],
+.mark:has(.face:focus-visible) {
+  box-shadow:
+    0 0 0 1px #2741c9,
+    0 0 0 3px rgb(39 65 201 / 0.25);
+}
+.mark[data-editing] {
+  cursor: text;
+  user-select: text;
+  box-shadow: 0 0 0 1px #2741c9;
+}
+/* As the engine lays text out: Arial or Liberation Sans at line-height normal (ADR 0025). */
+.text {
+  display: block;
+  min-width: 1ch;
+  font-family: Arial, "Liberation Sans", Helvetica, sans-serif;
+  line-height: normal;
+  white-space: pre;
+  outline: none;
+}
+.stroke {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.25;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.picture {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.resize {
+  position: absolute;
+  right: -7px;
+  bottom: -7px;
+  width: 14px;
+  height: 14px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: #2741c9;
+  cursor: nwse-resize;
+  touch-action: none;
+}
+/* A larger target for fingers, without a larger dot. */
+.resize::before {
+  content: "";
+  position: absolute;
+  inset: -12px;
+}
+.tools {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1);
+  border-radius: var(--radius);
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow:
+    var(--shadow-paper),
+    0 0 0 1px var(--rule);
+  color-scheme: light dark;
+  font-family: var(--font);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  cursor: default;
+}
+.tools[data-below] {
+  top: calc(100% + 8px);
+  bottom: auto;
+}
+.tool {
+  display: inline-grid;
+  place-items: center;
+  min-width: 36px;
+  height: 36px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+select.tool {
+  padding-right: var(--space-1);
+}
+.ink {
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+}
+.ink::before {
+  content: "";
+  display: block;
+  width: 18px;
+  height: 18px;
+  margin: auto;
+  border-radius: 50%;
+  background: currentColor;
+}
+.ink[aria-pressed="true"]::before {
+  box-shadow:
+    0 0 0 2px var(--paper),
+    0 0 0 4px var(--pen);
+}
+@media (hover: hover) {
+  .tool:hover,
+  .ink:hover {
+    background: var(--desk);
+  }
+}

@@ -1,0 +1,59 @@
+/* Form boxes sit on the white page: fixed page colours, a pen-tinted fill showing what to fill. */
+.box {
+  position: absolute;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0 calc(var(--pt) * 2);
+  border: 1px solid rgb(39 65 201 / 0.45);
+  border-radius: 2px;
+  /* Opaque, so the field's old answer in the page picture doesn't show through. */
+  background: color-mix(in srgb, #2741c9 8%, #fff);
+  color: #191b1f;
+  font-family: Arial, "Liberation Sans", Helvetica, sans-serif;
+  line-height: 1.15;
+  resize: none;
+}
+.box:focus-visible {
+  outline: 2px solid #2741c9;
+  outline-offset: 1px;
+  background: #fff;
+}
+textarea.box {
+  padding-top: calc(var(--pt) * 2);
+}
+.check {
+  appearance: none;
+  display: grid;
+  place-content: center;
+  padding: 0;
+  cursor: pointer;
+}
+.check[role="radio"] {
+  border-radius: 50%;
+}
+.check:checked::after {
+  content: "";
+  width: calc(var(--pt) * var(--size) * 0.55);
+  height: calc(var(--pt) * var(--size) * 0.3);
+  margin-top: calc(var(--pt) * var(--size) * -0.12);
+  border: solid #191b1f;
+  border-width: 0 0 calc(var(--pt) * var(--size) * 0.12) calc(var(--pt) * var(--size) * 0.12);
+  transform: rotate(-45deg);
+}
+.check[role="radio"]:checked::after {
+  width: calc(var(--pt) * var(--size) * 0.45);
+  height: calc(var(--pt) * var(--size) * 0.45);
+  margin: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #191b1f;
+  transform: none;
+}
+.sign {
+  display: grid;
+  place-items: center;
+  color: #2741c9;
+  font-family: var(--font);
+  font-weight: 650;
+  cursor: pointer;
+}

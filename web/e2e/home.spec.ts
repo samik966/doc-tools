@@ -82,14 +82,14 @@ test('shows one group of tools under its tab', async ({ page }) => {
   await page.goto('./');
   const panel = page.getByRole('tabpanel');
   await expect(page.getByRole('tab', { name: /All/ })).toHaveAttribute('aria-selected', 'true');
-  await expect(panel.getByRole('link')).toHaveCount(16);
+  await expect(panel.getByRole('link')).toHaveCount(17);
   await page.getByRole('tab', { name: /Security/ }).click();
   await expect(panel.getByRole('link')).toHaveCount(2);
   await expect(panel.getByRole('link', { name: /Unlock PDF/ })).toBeVisible();
   // Arrow keys move between tabs and choose.
   await page.keyboard.press('ArrowRight');
   await expect(page.getByRole('tab', { name: /Optimize & edit/ })).toBeFocused();
-  await expect(panel.getByRole('link')).toHaveCount(4);
+  await expect(panel.getByRole('link')).toHaveCount(5);
   await page.keyboard.press('Home');
-  await expect(panel.getByRole('link')).toHaveCount(16);
+  await expect(panel.getByRole('link')).toHaveCount(17);
 });

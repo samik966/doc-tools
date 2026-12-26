@@ -10,8 +10,11 @@ interface Options<T> {
   accept: (file: File) => boolean;
   /** Read what the tool needs to know about the file, e.g. its page count. Given the file, so a check can read just its start. */
   inspect?: (file: File) => Promise<T>;
-  /** Called whenever the file changes, e.g. to clear a stale result. */
-  onChange?: () => void;
+  /**
+   * Called whenever the file changes, e.g. to clear a stale result: with the file chosen (the same
+   * one again on a retry), or nothing when it was removed.
+   */
+  onChange?: (file: File | undefined) => void;
 }
 
 /** One input file for a tool: picking, dropping anywhere on the page, or taking a file from the home page, rejecting, removing, and inspecting it. */
@@ -30,7 +33,7 @@ export function useSingleFile<T>({ accept, inspect, onChange }: Options<T>) {
     setTooLarge(problem);
     if (!ok || problem) return;
     setItems(toFileItems([picked]));
-    onChange?.();
+    onChange?.(picked);
     if (inspect) info.run(() => inspect(picked));
     else info.reset();
   };
@@ -39,7 +42,7 @@ export function useSingleFile<T>({ accept, inspect, onChange }: Options<T>) {
   const clear = (next: FileItem[]) => {
     setItems(next);
     info.reset();
-    onChange?.();
+    onChange?.(next[0]?.file);
   };
 
   /** Picks the same file again after a failed check: checks it anew and clears any stale result. */
