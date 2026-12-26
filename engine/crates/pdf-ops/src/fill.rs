@@ -251,8 +251,9 @@ impl<'n, 'a> Plan<'n, 'a> {
     }
 
     /// The texts whose widths lay out shaped answers ([`fill_pieces`]):
-    /// each answer's paragraphs, as laid out, and their words, and a space;
-    /// sorted, once each.
+    /// each answer's paragraphs, as laid out, their words, and the clusters
+    /// of words that may break ([`breakable`]); a single-line answer's
+    /// characters too, for comb cells; and a space. Sorted, once each.
     fn pieces(&self) -> Vec<String> {
         // Kept sorted as it grows: a sort would cost more engine code.
         let mut pieces: Vec<String> = Vec::new();
@@ -271,8 +272,19 @@ impl<'n, 'a> Plan<'n, 'a> {
             } else {
                 vec![single_line(&shown)]
             };
+            if !node.field.multiline && !pdf_font::scripts::needs_shaping(&shown) {
+                let mut buf = [0; 4];
+                for c in single_line(&shown).chars() {
+                    add(c.encode_utf8(&mut buf));
+                }
+            }
             for paragraph in paragraphs {
-                paragraph.split(' ').for_each(&mut add);
+                for word in paragraph.split(' ') {
+                    add(word);
+                    if breakable(word) {
+                        clusters(word).into_iter().for_each(&mut add);
+                    }
+                }
                 add(&paragraph);
             }
         }
@@ -402,12 +414,15 @@ impl Measure<'_> {
                     let at = texts.binary_search_by(|p| p.as_str().cmp(t)).ok();
                     at.and_then(|i| widths.get(i).copied())
                 };
+                // A word as listed, or broken: its clusters.
+                let word = |w: &str| {
+                    get(w).unwrap_or_else(|| {
+                        clusters(w).into_iter().map(|c| get(c).unwrap_or(0.0)).sum()
+                    })
+                };
                 get(text).unwrap_or_else(|| {
                     let space = get(" ").unwrap_or(0.0);
-                    text.split(' ')
-                        .map(|w| get(w).unwrap_or(0.0) + space)
-                        .sum::<f32>()
-                        - space
+                    text.split(' ').map(|w| word(w) + space).sum::<f32>() - space
                 })
             }
         }
@@ -1701,8 +1716,9 @@ impl Look {
     }
 
     /// The lines of `value` drawn in the widget: none for a password field.
-    /// Shaped text isn't broken inside words, and a comb field's shaped
-    /// answer is drawn as one line, as its characters join.
+    /// Shaped text is broken inside words only where [`breakable`], and a
+    /// comb field's answer that needs shaping is drawn as one line, as its
+    /// characters join.
     fn lines(&self, measure: &Measure<'_>, field: &Field, value: &str) -> Vec<Line> {
         if self.flags & PASSWORD != 0 || value.is_empty() {
             return Vec::new();
@@ -1743,7 +1759,9 @@ impl Look {
         } else {
             let value = single_line(value);
             let unit = measure.width(&value);
-            let comb = self.flags & COMB != 0 && field.max_len > 0 && !measure.shaped();
+            // Characters that join can't be split into cells.
+            let joined = measure.shaped() && pdf_font::scripts::needs_shaping(&value);
+            let comb = self.flags & COMB != 0 && field.max_len > 0 && !joined;
             let size = if self.size > 0.0 {
                 self.size
             } else {
@@ -1826,8 +1844,8 @@ fn single_line(text: &str) -> String {
 }
 
 /// `text` broken into lines no wider than `room` at `size`: at its line
-/// breaks, then between words, then, unless shaped, inside a word too long
-/// for a line.
+/// breaks, then between words, then between the clusters of a word too long
+/// for a line (shaped, only a word that [`breakable`] allows).
 fn wrap(measure: &Measure<'_>, text: &str, size: f32, room: f32) -> Vec<String> {
     let fits = |s: &str| measure.width(s) * size <= room;
     let mut lines = Vec::new();
@@ -1846,21 +1864,87 @@ fn wrap(measure: &Measure<'_>, text: &str, size: f32, room: f32) -> Vec<String> 
             if !current.is_empty() {
                 lines.push(std::mem::take(&mut current));
             }
-            if measure.shaped() {
+            if measure.shaped() && !breakable(word) {
                 current = word.to_owned();
                 continue;
             }
-            for c in word.chars() {
-                current.push(c);
-                if !fits(&current) && current.chars().count() > 1 {
-                    current.pop();
-                    lines.push(std::mem::replace(&mut current, c.to_string()));
+            for cluster in clusters(word) {
+                let before = current.len();
+                current.push_str(cluster);
+                if !fits(&current) && before > 0 {
+                    current.truncate(before);
+                    lines.push(std::mem::replace(&mut current, cluster.to_owned()));
                 }
             }
         }
         lines.push(current);
     }
     lines
+}
+
+/// Whether a word may break inside: not in scripts whose letters join or
+/// reorder across a break (Hebrew, Arabic and the scripts after it to
+/// Sinhala, and their presentation forms). Scripts written without spaces
+/// between words (Chinese, Japanese, Korean, Thai, Lao, Khmer, Myanmar)
+/// break between clusters, as Latin text too long for a line does.
+fn breakable(word: &str) -> bool {
+    !word
+        .chars()
+        .any(|c| matches!(u32::from(c), 0x590..=0xDFF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF))
+}
+
+/// `word` split where a line may break: before each character but the
+/// marks that attach to the one before, and the letters a joiner (Khmer
+/// coeng, Myanmar virama, a Thai or Lao vowel written before its
+/// consonant) ties to the one after.
+fn clusters(word: &str) -> Vec<&str> {
+    let attaches = |c: char| {
+        matches!(
+            u32::from(c),
+            0x300..=0x36F
+                | 0xE31
+                | 0xE33..=0xE3A
+                | 0xE47..=0xE4E
+                | 0xEB1
+                | 0xEB3..=0xEBC
+                | 0xEC8..=0xECE
+                | 0x102B..=0x103E
+                | 0x1056..=0x1059
+                | 0x105E..=0x1060
+                | 0x1062..=0x1064
+                | 0x1067..=0x106D
+                | 0x1071..=0x1074
+                | 0x1082..=0x108D
+                | 0x108F
+                | 0x109A..=0x109D
+                | 0x1160..=0x11FF
+                | 0x17B4..=0x17D3
+                | 0x17DD
+                | 0x1AB0..=0x1AFF
+                | 0x1DC0..=0x1DFF
+                | 0x200C..=0x200D
+                | 0x20D0..=0x20FF
+                | 0x3099..=0x309A
+                | 0xFE00..=0xFE0F
+                | 0xFE20..=0xFE2F
+                | 0xE0100..=0xE01EF
+        )
+    };
+    let ties = |c: char| matches!(u32::from(c), 0xE40..=0xE44 | 0xEC0..=0xEC4 | 0x1039 | 0x17D2);
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut tied = false;
+    for (at, c) in word.char_indices() {
+        if at > start && !attaches(c) && !tied {
+            out.push(&word[start..at]);
+            start = at;
+        }
+        tied = ties(c);
+    }
+    if start < word.len() {
+        out.push(&word[start..]);
+    }
+    out
 }
 
 /// Font size and fill colour of a default appearance string (`/DA`,
@@ -2201,6 +2285,47 @@ mod tests {
             fill_lines(&pdf, &values, true, &other),
             Err(Error::BadRequest)
         );
+    }
+
+    #[test]
+    fn breaks_shaped_text_without_spaces_and_keeps_comb_cells() {
+        let pdf = files(custom(
+            "/DA (/Helv 10 Tf 0 g)",
+            &[
+                "<< /FT /Tx /Ff 4096 /T (notes) /Type /Annot /Subtype /Widget /Rect [10 100 110 300] >>",
+                "<< /FT /Tx /Ff 16777216 /MaxLen 9 /T (code) /Type /Annot /Subtype /Widget /Rect [10 50 190 70] >>",
+            ],
+        ));
+        let thai = "สวัสดีครับยินดีต้อนรับสู่แบบฟอร์มนี้".repeat(3);
+        let values = [("notes", thai.as_str()), ("code", "123456789")];
+        let pieces = fill_pieces(&pdf, &values, false).unwrap();
+        let (_, measured) = shape_all(&pieces);
+        let lines = fill_lines(&pdf, &values, false, &measured).unwrap();
+        // Thai, written without spaces, breaks between clusters in its
+        // 100 point box: no mark starts a line.
+        let (wrapped, cells) = lines.split_at(lines.len() - 9);
+        assert!(wrapped.len() > 2, "{lines:?}");
+        assert_eq!(wrapped.concat(), thai);
+        for line in wrapped {
+            let first = line.chars().next().unwrap();
+            assert!(!matches!(u32::from(first), 0xE31 | 0xE34..=0xE3A | 0xE47..=0xE4E));
+        }
+        // The plain comb answer keeps a digit per cell.
+        assert_eq!(cells.concat(), "123456789");
+        let (fonts, shaped) = shape_all(&lines);
+        let refs: Vec<&[u8]> = fonts.iter().map(Vec::as_slice).collect();
+        let answers = ShapedAnswers {
+            pieces: &measured,
+            lines: Some(Shaped {
+                fonts: &refs,
+                lines: &shaped,
+            }),
+        };
+        qpdf_check(&fill_form_shaped(&pdf, &values, false, &answers).unwrap());
+        // Words of joining scripts aren't broken.
+        assert_eq!(clusters("ab\u{301}c"), ["a", "b\u{301}", "c"]);
+        assert_eq!(clusters("เก"), ["เก"]);
+        assert!(breakable("สวัสดี") && breakable("中文") && !breakable("نموذج"));
     }
 
     #[test]
