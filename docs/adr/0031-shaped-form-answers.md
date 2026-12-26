@@ -16,7 +16,7 @@ Filling such answers takes three engine calls, with the shape engine between the
 3. The shape engine shapes the lines; `fill_form_shaped` lays the answers out again with the same widths, so the lines match, and draws each line's glyphs as stamps do, aligned by its shaped width.
 
 - Shaping whole lines last keeps runs of both directions in their order (the Unicode Bidirectional Algorithm runs per line in the shape engine).
-- When any answer drawn needs shaping, every answer drawn is shaped, as for placed text: a stamp's lines share one set of fonts. A single-line answer is centred on the cap height of the font its first glyph is drawn in.
+- When any answer drawn needs shaping, every answer drawn is shaped, as for placed text: a stamp's lines share one set of fonts. A single-line answer, and each cell of a comb answer, is centred on the cap height of the font the answer's first glyph is drawn in.
 - A comb field draws a character per cell, as viewers do, with its combining marks and vowel signs, so they stay on their letter; Chinese, Japanese and Korean answers keep their cells. An answer in Hebrew, Arabic or the scripts after it to Sinhala is drawn as one line, as its letters join.
 - Alignment follows the field's `/Q`, as for other answers: a right-to-left answer in a left-aligned field starts at the left.
 - Shaped lines or widths whose count doesn't match the answers are refused. Their text isn't compared: the page shapes exactly what the engine listed.

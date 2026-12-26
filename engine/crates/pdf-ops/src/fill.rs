@@ -1675,21 +1675,18 @@ impl Look {
             if !set_colour(&mut content, &self.color, false) {
                 content.set_fill_gray(0.0);
             }
+            // One baseline for the widget's cells: the font of its first.
+            let cap = face.line_cap_height(*next);
             for line in lines {
-                let (show, width, cap) = match face {
+                let (show, width) = match face {
                     Face::Shaped { .. } => {
-                        let cap = face.line_cap_height(*next);
-                        let (show, width) = face.shaped_line(*next, line.text)?;
+                        let shaped = face.shaped_line(*next, line.text)?;
                         *next += 1;
-                        (show, width, cap)
+                        shaped
                     }
                     _ => {
                         let width = face.width(&line.text);
-                        (
-                            Show::Codes(face.encode(&line.text)),
-                            width,
-                            face.cap_height(),
-                        )
+                        (Show::Codes(face.encode(&line.text)), width)
                     }
                 };
                 let x = line.x.unwrap_or_else(|| self.x_for(width * line.size));
@@ -1810,7 +1807,8 @@ impl Look {
 
 /// A line of an answer, placed in its widget: `x` is set for comb cells,
 /// and otherwise follows `/Q` once the line's width is known; without `y`,
-/// a single line is centred on the cap height of the font it's drawn in.
+/// a single line (or comb cell) is centred on the cap height of the font
+/// the widget's first line is drawn in.
 struct Line {
     text: String,
     size: f32,
