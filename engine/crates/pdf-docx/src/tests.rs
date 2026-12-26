@@ -439,3 +439,46 @@ fn writes_a_drawn_table_before_a_page_of_another_size() {
         "{doc}"
     );
 }
+
+#[test]
+fn writes_the_document_a_piece_at_a_time() {
+    for name in ["article.pdf", "tables.pdf", "headers.pdf", "pictures.pdf"] {
+        let whole = convert(fixture(name)).unwrap();
+        let mut conversion = start(fixture(name)).unwrap();
+        // Pieces of whole blocks, each as soon as it passes 1 byte.
+        let mut pieces = Vec::new();
+        loop {
+            let piece = conversion.document(1);
+            if piece.is_empty() {
+                break;
+            }
+            pieces.push(piece);
+        }
+        assert!(pieces.len() > 2, "{name}: {} pieces", pieces.len());
+        assert_eq!(
+            String::from_utf8(pieces.concat()).unwrap(),
+            part(&whole, "word/document.xml"),
+            "{name}"
+        );
+        // Every other part as the whole conversion writes it, pictures included.
+        let parts = conversion.parts();
+        let expected: Vec<_> = whole
+            .parts
+            .iter()
+            .filter(|p| p.0 != "word/document.xml")
+            .collect();
+        assert_eq!(parts.iter().collect::<Vec<_>>(), expected, "{name}");
+        // Pieces of no size still move on, a block at a time.
+        let mut zero = start(fixture(name)).unwrap();
+        let none = std::iter::from_fn(|| Some(zero.document(0)).filter(|p| !p.is_empty()))
+            .flatten()
+            .collect::<Vec<u8>>();
+        assert_eq!(
+            String::from_utf8(none).unwrap(),
+            part(&whole, "word/document.xml")
+        );
+        // Asked for before the document is read out: it is written first.
+        let early = start(fixture(name)).unwrap().parts();
+        assert_eq!(early.iter().collect::<Vec<_>>(), expected, "{name}");
+    }
+}

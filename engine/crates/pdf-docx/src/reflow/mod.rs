@@ -698,6 +698,8 @@ impl Context<'_> {
             run.text.truncate(trimmed);
         }
         runs.retain(|r| !r.text.is_empty());
+        // Kept for the whole conversion: without the room a growing list keeps.
+        runs.shrink_to_fit();
         runs
     }
 

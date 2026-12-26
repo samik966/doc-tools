@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { crc32, zip, zipBlobs, zipDeflated } from './zip';
+import { crc32, deflatePieces, zip, zipBlobs, zipDeflated } from './zip';
 
 const text = (s: string) => new TextEncoder().encode(s);
 
@@ -7,6 +7,51 @@ describe('crc32', () => {
   it('matches the standard check value', () => {
     expect(crc32(text('123456789'))).toBe(0xcbf43926);
     expect(crc32(new Uint8Array())).toBe(0);
+  });
+
+  it('checks data a piece at a time', () => {
+    expect(crc32(text('6789'), crc32(text('12345')))).toBe(0xcbf43926);
+  });
+});
+
+describe('deflatePieces', () => {
+  const inflate = async (packed: Uint8Array) =>
+    new Uint8Array(
+      await new Response(
+        new Blob([packed as Uint8Array<ArrayBuffer>])
+          .stream()
+          .pipeThrough(new DecompressionStream('deflate-raw')),
+      ).arrayBuffer(),
+    );
+
+  it('deflates the pieces as one entry, with their size and CRC', async () => {
+    const pieces = ['<w:document>', '<w:p>a</w:p>'.repeat(500), '</w:document>'].map(text);
+    let i = 0;
+    const entry = await deflatePieces('word/document.xml', () => pieces[i++] ?? new Uint8Array());
+    const whole = text(pieces.map((p) => new TextDecoder().decode(p)).join(''));
+    expect(entry.size).toBe(whole.length);
+    expect(entry.crc).toBe(crc32(whole));
+    expect(await inflate(entry.packed)).toEqual(whole);
+
+    const archive = await zipDeflated([entry]);
+    const view = new DataView(archive.buffer);
+    expect(view.getUint16(8, true)).toBe(8);
+    expect(view.getUint32(14, true)).toBe(crc32(whole));
+    expect(view.getUint32(22, true)).toBe(whole.length);
+  });
+
+  it('refuses an entry larger than ZIP holds without ZIP64', async () => {
+    const entry = { name: 'big.xml', packed: text('x'), size: 2 ** 32, crc: 0 };
+    await expect(zipDeflated([entry])).rejects.toMatchObject({ code: 'too_large' });
+  });
+
+  it("gives the source's failure", async () => {
+    let i = 0;
+    const run = deflatePieces('x', () => {
+      if (i++ > 1) throw new Error('engine_stopped: x');
+      return text('abc');
+    });
+    await expect(run).rejects.toThrow('engine_stopped');
   });
 });
 

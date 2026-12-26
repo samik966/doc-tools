@@ -171,6 +171,8 @@ pub(super) fn draft(
             };
             let mut out = Vec::new();
             lines(frags, &items, frame, &mut out);
+            // Held until the document's tables are made: most cells hold a line.
+            out.shrink_to_fit();
             (c.clone(), out, Vec::new())
         })
         .collect();
@@ -442,9 +444,14 @@ impl Context<'_> {
                 for p in below {
                     paragraphs.extend(self.figure(&[p], room, &mut above, true));
                 }
+                // Most cells hold one paragraph; a growing list keeps room for four.
+                paragraphs.shrink_to_fit();
                 Cell { grid, paragraphs }
             })
-            .collect();
+            .collect::<Vec<_>>();
+        // Collected in place of the draft's larger cells: their room is kept.
+        let mut cells = cells;
+        cells.shrink_to_fit();
         Table {
             columns: d
                 .xs

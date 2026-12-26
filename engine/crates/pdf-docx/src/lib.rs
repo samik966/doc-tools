@@ -99,8 +99,53 @@ fn open(data: Vec<u8>) -> Result<Pdf, Error> {
     })
 }
 
-/// Convert the PDF `data` to the parts of a Word document.
-pub fn convert(data: Vec<u8>) -> Result<Converted, Error> {
+/// A conversion under way: the PDF read and its content rebuilt, its
+/// `word/document.xml` written a piece at a time ([`Conversion::document`]),
+/// then its other parts ([`Conversion::parts`]). The document's XML, which
+/// is hundreds of megabytes for thousands of pages, is then never held whole.
+pub struct Conversion {
+    flow: reflow::Flow,
+    fonts: Vec<font::Font>,
+    /// Each picture read, by its index in the document's pictures.
+    images: Vec<Option<image::Media>>,
+    links: Vec<String>,
+    document: write::Document,
+    report: Report,
+}
+
+impl Conversion {
+    /// What the conversion couldn't carry over.
+    pub fn report(&self) -> &Report {
+        &self.report
+    }
+
+    /// The next piece of `word/document.xml`, of about `size` bytes or more;
+    /// empty once it is written whole.
+    pub fn document(&mut self, size: usize) -> Vec<u8> {
+        self.document
+            .next(&self.flow, &self.fonts, size)
+            .into_bytes()
+    }
+
+    /// The package's other parts: each name and its contents. Call once the
+    /// document is written whole; the rest of it is written first otherwise.
+    pub fn parts(mut self) -> Vec<(String, Vec<u8>)> {
+        while !self.document.done() {
+            self.document.next(&self.flow, &self.fonts, 1 << 20);
+        }
+        write::package(
+            &self.flow,
+            &self.fonts,
+            &mut self.images,
+            &self.links,
+            self.document,
+        )
+    }
+}
+
+/// Read the PDF `data` and rebuild its content, for writing as a Word
+/// document.
+pub fn start(data: Vec<u8>) -> Result<Conversion, Error> {
     let pdf = open(data)?;
     let mut fonts = text::Fonts::default();
     let mut assets = text::Assets::default();
@@ -108,7 +153,8 @@ pub fn convert(data: Vec<u8>) -> Result<Converted, Error> {
     let mut report = Report::default();
     let mut work = text::MAX_WORK;
     for page in pdf.pages().iter() {
-        let read = text::read(page, &mut fonts, &mut assets, &mut work);
+        let mut read = text::read(page, &mut fonts, &mut assets, &mut work);
+        read.shrink();
         if work == 0 {
             return Err(Error::TooLarge);
         }
@@ -133,7 +179,31 @@ pub fn convert(data: Vec<u8>) -> Result<Converted, Error> {
     }
     report.unreadable += assets.images.left_out;
     report.over_budget += assets.images.over_budget;
-    let parts = write::package(&flow, &fonts.list, &mut assets.images.list, &assets.links);
+    let document = write::Document::new(&flow);
+    Ok(Conversion {
+        flow,
+        fonts: fonts.list,
+        images: assets.images.list,
+        links: assets.links,
+        document,
+        report,
+    })
+}
+
+/// Convert the PDF `data` to the parts of a Word document, all at once.
+pub fn convert(data: Vec<u8>) -> Result<Converted, Error> {
+    let mut conversion = start(data)?;
+    let report = conversion.report.clone();
+    let document = std::iter::from_fn(|| {
+        let piece = conversion.document(1 << 20);
+        (!piece.is_empty()).then_some(piece)
+    })
+    .flatten()
+    .collect();
+    let mut parts = conversion.parts();
+    // After the package's own parts, as Word writes it.
+    let at = parts.len().min(2);
+    parts.insert(at, ("word/document.xml".into(), document));
     Ok(Converted { parts, report })
 }
 

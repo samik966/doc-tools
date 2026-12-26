@@ -1,15 +1,20 @@
 /// <reference lib="webworker" />
 /**
- * PDF to Word engine worker (ADR 0010): the engine returns the document's
+ * PDF to Word engine worker (ADR 0010): the engine gives the document's
  * parts, which are deflated by the browser's own compressor (but for JPEG
- * pictures) and zipped here.
+ * pictures) and zipped here. `word/document.xml`, hundreds of megabytes for
+ * thousands of pages, is given a piece at a time and deflated as it comes,
+ * so neither side holds it whole.
  */
 import { loadOnce } from '@/platform/load-once';
 import { exposeWorker } from '@/platform/worker-rpc';
-import { zipDeflated } from '@/platform/zip';
+import { deflatePieces, zipDeflated } from '@/platform/zip';
 import init, * as wasm from './pkg/pdf-docx.js';
 
 const load = loadOnce(init);
+
+/** Bytes of `word/document.xml` the engine writes at a time. */
+const PIECE = 1 << 20;
 
 /** What the conversion couldn't carry over. */
 export interface ConvertReport {
@@ -73,6 +78,7 @@ const api = {
     await load();
     const document = new wasm.Document(new Uint8Array(file));
     try {
+      const xml = await deflatePieces('word/document.xml', () => document.document(PIECE));
       const parts = document.names().split('\n');
       // JPEG pictures are compressed already: stored as they are.
       const entries = parts.map((name, i) => ({
@@ -81,7 +87,11 @@ const api = {
         store: name.endsWith('.jpeg'),
       }));
       const report = parseReport(document.report());
-      return { data: await zipDeflated(entries), report };
+      // After the package's own parts, as Word writes it.
+      return {
+        data: await zipDeflated([...entries.slice(0, 2), xml, ...entries.slice(2)]),
+        report,
+      };
     } finally {
       document.free();
     }

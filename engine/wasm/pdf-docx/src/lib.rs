@@ -12,10 +12,13 @@ pub fn check(data: Vec<u8>) -> Result<(), JsError> {
     pdf_docx::check(data).map_err(|e| JsError::new(&format!("{}: {e}", e.code())))
 }
 
-/// A Word document's parts, taken out one at a time so that only one copy
-/// of each crosses into JavaScript. Free it with `free()` when done.
+/// A conversion: `word/document.xml` taken out a piece at a time
+/// (`document`), then the other parts one at a time (`names`, `take`), so
+/// that only one copy of each crosses into JavaScript and the document's
+/// XML is never held whole. Free it with `free()` when done.
 #[wasm_bindgen]
 pub struct Document {
+    conversion: Option<pdf_docx::Conversion>,
     parts: Vec<(String, Vec<u8>)>,
     report: pdf_docx::Report,
 }
@@ -24,15 +27,32 @@ pub struct Document {
 impl Document {
     #[wasm_bindgen(constructor)]
     pub fn new(data: Vec<u8>) -> Result<Document, JsError> {
-        let converted =
-            pdf_docx::convert(data).map_err(|e| JsError::new(&format!("{}: {e}", e.code())))?;
+        let conversion =
+            pdf_docx::start(data).map_err(|e| JsError::new(&format!("{}: {e}", e.code())))?;
         Ok(Document {
-            parts: converted.parts,
-            report: converted.report,
+            report: conversion.report().clone(),
+            conversion: Some(conversion),
+            parts: Vec::new(),
         })
     }
 
-    /// The parts' names in the package, one per line.
+    /// The next piece of `word/document.xml`, about `size` bytes; empty once
+    /// it is taken out whole, which writes the other parts.
+    pub fn document(&mut self, size: u32) -> Vec<u8> {
+        let Some(conversion) = self.conversion.as_mut() else {
+            return Vec::new();
+        };
+        let piece = conversion.document(size as usize);
+        if piece.is_empty() {
+            if let Some(conversion) = self.conversion.take() {
+                self.parts = conversion.parts();
+            }
+        }
+        piece
+    }
+
+    /// The other parts' names in the package, one per line, once the
+    /// document is taken out.
     pub fn names(&self) -> String {
         self.parts
             .iter()
