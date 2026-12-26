@@ -172,7 +172,7 @@ export default function PageOrganizer() {
           ref={grid}
           className={styles.grid}
           aria-label="Pages"
-          style={row ? { gridTemplateRows: `repeat(${rows}, ${row}px)` } : undefined}
+          style={row ? { gridTemplateRows: `repeat(${rows}, minmax(${row}px, auto))` } : undefined}
         >
           {list.map((card, at) => {
             if ((at < shownFrom || at >= shownTo) && !held.has(card.index)) return null;

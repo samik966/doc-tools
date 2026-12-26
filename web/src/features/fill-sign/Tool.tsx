@@ -137,7 +137,8 @@ export default function FillSign() {
     if (!width || !doc) return [];
     let bottom = 0;
     return doc.pageSizes.map(([w, h]) => {
-      bottom += (width * h) / w + gap;
+      // A page without a size (a damaged PDF) counts as square.
+      bottom += width * (w > 0 && h > 0 ? h / w : 1) + gap;
       return bottom;
     });
   }, [doc, width, gap]);
