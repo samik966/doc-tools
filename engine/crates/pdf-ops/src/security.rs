@@ -133,7 +133,7 @@ fn copy(src: &Pdf, mut out: Output) -> Result<Pending, Error> {
 mod tests {
     use super::*;
     use crate::pending::Direction;
-    use crate::test_util::{build, build_with_trailer, fixture, qpdf, qpdf_check, stream};
+    use crate::test_util::{build_with_trailer, fixture, qpdf, qpdf_check, stream};
     use crate::Permissions;
 
     const SEED: [u8; 32] = [9; 32];
@@ -243,65 +243,17 @@ mod tests {
 
     #[test]
     fn leaves_clear_metadata_to_the_parser() {
-        // The catalog's metadata, a whole number of blocks long. qpdf leaves
-        // it in the clear for its /Type, taken out afterwards: the parser
-        // knows it by the catalog's reference.
-        let xmp = "<x:xmpmeta>Clear metadata, 48 bytes long.</x:xmpmeta>";
-        let xmp = &xmp[..48];
-        let pdf = build(&[
-            "<< /Type /Catalog /Pages 2 0 R /Metadata 5 0 R >>",
-            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
-            &stream(&"BT /F1 12 Tf (Secret words) Tj ET ".repeat(8)),
-            &format!("<< /Type /Metadata /Length 48 >>\nstream\n{xmp}\nendstream"),
-        ]);
-        let dir = std::env::temp_dir().join(format!("pdf-ops-meta-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let (plain, sealed) = (dir.join("plain.pdf"), dir.join("sealed.pdf"));
-        std::fs::write(&plain, &pdf).unwrap();
-        let made = std::process::Command::new("qpdf")
-            .args([
-                "--compress-streams=n",
-                "--encrypt",
-                "u",
-                "o",
-                "256",
-                "--cleartext-metadata",
-                "--",
-            ])
-            .args([&plain, &sealed])
-            .status();
-        if !made.is_ok_and(|s| s.success()) {
-            eprintln!("qpdf not found: skipped");
-            return;
-        }
-        let mut sealed = std::fs::read(&sealed).unwrap();
-        let xmp_at = sealed
-            .windows(xmp.len())
-            .position(|w| w == xmp.as_bytes())
-            .expect("qpdf left the metadata in the clear");
-        // Its dictionary, however qpdf spaces it: blank `/Type` and its value.
-        let dict = sealed[..xmp_at]
-            .windows(2)
-            .rposition(|w| w == b"<<")
-            .unwrap();
-        let key = dict
-            + sealed[dict..xmp_at]
-                .windows(5)
-                .position(|w| w == b"/Type")
-                .expect("the metadata's /Type");
-        let value = key
-            + 5
-            + sealed[key + 5..xmp_at]
-                .windows(9)
-                .position(|w| w == b"/Metadata")
-                .expect("its /Metadata value");
-        sealed[key..value + 9].fill(b' ');
-        let parser = unlock_pending(&one(sealed.clone()), "u", usize::MAX).unwrap();
-        let later = unlock_pending(&one(sealed), "u", 0).unwrap();
+        // `/EncryptMetadata false`, and the catalog's metadata, in the clear
+        // and a whole number of blocks long, has no /Type: the parser knows
+        // it by the catalog's reference.
+        let sealed = fixture("encrypted-clear-metadata.pdf");
+        let xmp = b"<x:xmpmeta>Clear metadata</x:xmpmeta>";
+        assert!(contains(&sealed, xmp));
+        let parser = unlock_pending(&one(sealed.clone()), "user-secret", usize::MAX).unwrap();
+        let later = unlock_pending(&one(sealed), "user-secret", 0).unwrap();
         assert!(!later.jobs.is_empty());
         let later = later.finish().unwrap();
-        assert!(contains(&later, xmp.as_bytes()));
+        assert!(contains(&later, xmp));
         assert_eq!(later, parser.finish().unwrap());
     }
 

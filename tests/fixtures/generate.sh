@@ -57,6 +57,40 @@ qpdf --encrypt user-secret owner-secret 256 -- text-2p.pdf encrypted-user.pdf
 # AES-128 (revision 4): the password is stored in PDFDocEncoding, and its
 # NFKC form (µ → μ) has no PDFDocEncoding byte, so it must be used as typed.
 qpdf --password-mode=unicode --encrypt "5µm" owner-secret 128 --use-aes=y -- text-2p.pdf encrypted-legacy.pdf
+# AES-256 with metadata in the clear (--cleartext-metadata, which qpdf 11
+# honours for a stream of /Type /Metadata), its /Type then blanked out: the
+# parser knows it only by the catalog's /Metadata reference.
+python3 - "$tmp/metadata-raw.pdf" <<'PY'
+import sys
+xmp = b"<x:xmpmeta>Clear metadata</x:xmpmeta>".ljust(48)
+assert len(xmp) == 48
+content = b"BT /F1 12 Tf (Secret words) Tj ET " * 8
+objs = [
+    b"<< /Type /Catalog /Pages 2 0 R /Metadata 5 0 R >>",
+    b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+    b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content),
+    b"<< /Type /Metadata /Length 48 >>\nstream\n%s\nendstream" % xmp,
+]
+out = bytearray(b"%PDF-1.7\n"); offsets = []
+for i, body in enumerate(objs):
+    offsets.append(len(out)); out += b"%d 0 obj\n%s\nendobj\n" % (i + 1, body)
+xref = len(out)
+out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+out += b"".join(b"%010d 00000 n \n" % o for o in offsets)
+out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+open(sys.argv[1], "wb").write(out)
+PY
+qpdf --compress-streams=n --encrypt user-secret owner-secret 256 --cleartext-metadata -- "$tmp/metadata-raw.pdf" "$tmp/metadata-sealed.pdf"
+python3 - "$tmp/metadata-sealed.pdf" <<'PY'
+import re, sys
+d = bytearray(open(sys.argv[1], "rb").read())
+at = d.find(b"Clear metadata")
+assert at > 0, "qpdf encrypted the metadata: needs qpdf 11"
+m = list(re.finditer(rb"/Type\s*/Metadata", bytes(d[:at])))[-1]
+d[m.start():m.end()] = b" " * (m.end() - m.start())
+open("encrypted-clear-metadata.pdf", "wb").write(d)
+PY
 
 ls -l *.pdf
 
