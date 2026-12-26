@@ -49,3 +49,24 @@ test('returns focus to Save PDF after Cancel', async ({ page, context }) => {
   // Not "Undo all changes", which comes first in the bar.
   await expect(save).toBeFocused();
 });
+
+test('renders only the pages near view of a long PDF, keeping the focused one', async ({
+  page,
+}) => {
+  await page.goto('./#/page-organizer');
+  await opened(page, 'Organize Pages');
+  await page.locator('input[type=file]').setInputFiles(fixture('long-300p.pdf'));
+  const pages = page.getByRole('list', { name: 'Pages' }).getByRole('listitem');
+  await expect(pages.first()).toHaveAccessibleName('Page 1');
+  expect(await pages.count()).toBeLessThan(100);
+  await expect(pages.first()).toHaveAttribute('aria-setsize', '300');
+
+  const turn = page.getByRole('button', { name: 'Turn page 1 right' });
+  await turn.focus();
+  await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
+  await expect(page.getByRole('listitem', { name: 'Page 300', exact: true })).toBeVisible();
+  // Far from view, the focused card is still there, and still focused.
+  await expect(turn).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByText('300 of 300 pages kept, 1 turned')).toBeVisible();
+});

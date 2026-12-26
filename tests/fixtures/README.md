@@ -8,6 +8,7 @@ Regenerate them all with `./generate.sh` (needs python3, qpdf, LibreOffice).
 | `text-2p.pdf` | Real-world style output (LibreOffice, embedded fonts), 2 pages |
 | `inherited-3p.pdf` | `Resources`, `MediaBox`, `Rotate` inherited from the page-tree root |
 | `xref-stream.pdf` | Object streams + cross-reference stream (PDF 1.5+) |
+| `long-300p.pdf` | `text-2p.pdf` 150 times: 300 pages, for the page lists that render only the pages near view |
 | `broken-xref.pdf` | Wrong `startxref` offset; must be repaired on read |
 | `encrypted-owner.pdf` | AES-256, owner password only (opens without a password) |
 | `encrypted-user.pdf` | AES-256, user password `user-secret` (must be rejected with a clear error) |

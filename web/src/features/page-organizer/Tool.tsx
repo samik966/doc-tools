@@ -9,17 +9,23 @@ import { Status } from '@/components/Status';
 import { ToolLayout } from '@/components/ToolLayout';
 import { organize } from '@/engines/pdf/client';
 import { openDocument } from '@/engines/render/client';
+import { useFocusedItem } from '@/hooks/useFocusedItem';
 import { useJob } from '@/hooks/useJob';
+import { useNearRows } from '@/hooks/useNearRows';
 import { useOpenDocument } from '@/hooks/useOpenDocument';
 import { useSingleFile } from '@/hooks/useSingleFile';
 import { EngineError } from '@/platform/errors';
 import { isPdf, stripExtension } from '@/platform/files';
 import { type Drag, PageCard } from './components/PageCard';
+import { useGrid } from './hooks/useGrid';
 import { type Edit, edit, output, unchanged } from './lib/pages';
 import styles from './Tool.module.css';
 
 /** Thumbnail width in pixels: the card's CSS width at up to 2× density. */
 const THUMBNAIL_PX = Math.round(160 * Math.min(globalThis.devicePixelRatio || 1, 2));
+
+/** Cards rendered beyond the viewport, above and below: thumbnails load 400 px ahead. */
+const MARGIN = 1200;
 
 const missing = () => Promise.reject(new EngineError('bad_request', 'No such page.'));
 
@@ -71,6 +77,24 @@ export default function PageOrganizer() {
     }),
     [dispatch],
   );
+
+  // Only the rows near the viewport are rendered, each card placed at its
+  // row's and column's offset: 5100 pages lay out as a few dozen. The dragged card and
+  // the focused one stay rendered wherever they are.
+  const grid = useRef<HTMLOListElement>(null);
+  const { columns, column, row, gap } = useGrid(grid, doc !== undefined && list.length > 0);
+  const rows = Math.ceil(list.length / columns);
+  const ends = useMemo(
+    // None until a card is measured: rows of no height would all be near.
+    () => (row ? Array.from({ length: rows }, (_, i) => (i + 1) * (row + gap)) : []),
+    [rows, row, gap],
+  );
+  const near = useNearRows(grid, ends, MARGIN);
+  const focused = useFocusedItem(grid);
+  const held = new Set([dragging, focused].filter((index) => index !== null));
+  // Before the first card is measured: the first rows, to measure.
+  const shownFrom = row ? near.first * columns : 0;
+  const shownTo = row ? (near.last + 1) * columns : columns * 4;
 
   const pages = output(list);
   const removed = list.length - pages.length;
@@ -144,12 +168,22 @@ export default function PageOrganizer() {
       <FileList items={input.items} onChange={input.clear} />
       {error && <ErrorNotice error={error} file={file} onRetry={reopen} />}
       {doc && (
-        <ol className={styles.grid} aria-label="Pages">
+        <ol
+          ref={grid}
+          className={styles.grid}
+          aria-label="Pages"
+          style={{ height: row ? rows * (row + gap) - gap : undefined }}
+        >
           {list.map((card, at) => {
+            if ((at < shownFrom || at >= shownTo) && !held.has(card.index)) return null;
             const [w, h] = doc.pageSizes[card.index] ?? [1, 1];
             return (
               <PageCard
                 key={card.index}
+                count={list.length}
+                top={Math.floor(at / columns) * (row + gap)}
+                left={(at % columns) * (column + gap)}
+                width={column}
                 card={card}
                 at={at}
                 last={at === list.length - 1}

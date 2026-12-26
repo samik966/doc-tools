@@ -19,7 +19,9 @@ import {
 } from '@/engines/pdf/client';
 import { openDocument } from '@/engines/render/client';
 import { shape } from '@/engines/shape/client';
+import { useFocusedItem } from '@/hooks/useFocusedItem';
 import { useJob } from '@/hooks/useJob';
+import { useNearRows } from '@/hooks/useNearRows';
 import { useOpenDocument } from '@/hooks/useOpenDocument';
 import { useSingleFile } from '@/hooks/useSingleFile';
 import { isPdf, readWith, stripExtension } from '@/platform/files';
@@ -27,6 +29,7 @@ import { FieldBox } from './components/FieldBox';
 import { MarkView } from './components/MarkView';
 import { PageView } from './components/PageView';
 import { type Signature, SignatureDialog } from './components/SignatureDialog';
+import { useColumn } from './hooks/useColumn';
 import { changedValues, fillable, initialValues, shown, signedFields } from './lib/fields';
 import {
   clampBox,
@@ -61,6 +64,9 @@ const SIGNATURE_WIDTH = 150;
 type Box = [number, number, number, number];
 
 /** The page most in view inside `root`, and the middle of its part in view, in page points. */
+/** Pages rendered beyond the viewport, above and below: pictures load 600 px ahead. */
+const MARGIN = 1600;
+
 function inView(root: HTMLElement, sizes: [number, number][]) {
   // Below the sticky bar of tools: the part of the window the pages show in.
   const edge = root.querySelector('[role="toolbar"]')?.getBoundingClientRect().bottom ?? 0;
@@ -121,6 +127,29 @@ export default function FillSign() {
       ) ?? [],
     [doc],
   );
+
+  // Only the pages near the viewport are rendered, each at its offset in the
+  // column: 5100 pages lay out as a few. Pages with form fields or marks, and
+  // the focused one, stay rendered, so Tab reaches every field.
+  const column = useRef<HTMLDivElement>(null);
+  const { width, gap } = useColumn(column, doc !== undefined);
+  const ends = useMemo(() => {
+    if (!width || !doc) return [];
+    let bottom = 0;
+    return doc.pageSizes.map(([w, h]) => {
+      // A page without a size (a damaged PDF) counts as square.
+      bottom += width * (w > 0 && h > 0 ? h / w : 1) + gap;
+      return bottom;
+    });
+  }, [doc, width, gap]);
+  const near = useNearRows(column, ends, MARGIN);
+  const focused = useFocusedItem(column);
+  const fieldPages = useMemo(
+    () => new Set(fields.flatMap((field) => field.widgets.map((w) => w.page))),
+    [fields],
+  );
+
+  const markPages = new Set(state.marks.map((m) => m.page));
 
   const { reset } = job;
   /** Any edit makes an earlier result stale. */
@@ -257,7 +286,7 @@ export default function FillSign() {
     });
   };
 
-  const pagesWithMarks = new Set(state.marks.map((m) => m.page)).size;
+  const pagesWithMarks = markPages.size;
   const { state: jobState } = job;
   return (
     <ToolLayout
@@ -365,60 +394,73 @@ export default function FillSign() {
               </button>
             )}
           </div>
-          <div className={styles.pages}>
-            {sizes.map((size, page) => (
-              <PageView
-                // biome-ignore lint/suspicious/noArrayIndexKey: pages are fixed for a document.
-                key={page}
-                index={page}
-                size={size}
-                render={renders[page] ?? missing}
-                // Selecting changes nothing saved, so it keeps any result.
-                onBackground={() => dispatch({ type: 'select', id: null })}
-              >
-                {fields.flatMap((field) =>
-                  field.widgets
-                    .filter(
-                      (w) =>
-                        w.page === page &&
-                        shown(w) &&
-                        // A signed field shows the signature alone, as the saved page will.
-                        !(field.kind === 'signature' && covered(w.box, page, state.marks)),
-                    )
-                    .map((widget, i) => (
-                      <FieldBox
-                        // biome-ignore lint/suspicious/noArrayIndexKey: a field's widgets are fixed.
-                        key={`${field.name}/${i}`}
-                        field={field}
-                        widget={widget}
-                        value={values[field.name] ?? ''}
-                        onChange={(v) => setValue(field.name, v)}
-                        onSign={(w) => {
-                          if (signature) placeSignature(signature, page, { x: 0, y: 0 }, w.box);
-                          else setSigning({ page, box: w.box });
-                        }}
+          <div
+            ref={column}
+            className={styles.pages}
+            style={{ height: Math.max(0, (ends.at(-1) ?? 0) - gap) }}
+          >
+            {sizes.map((size, page) => {
+              const held =
+                (page >= near.first && page <= near.last) ||
+                page === focused ||
+                fieldPages.has(page) ||
+                markPages.has(page);
+              if (!held || !width) return null;
+              return (
+                <PageView
+                  // biome-ignore lint/suspicious/noArrayIndexKey: pages are fixed for a document.
+                  key={page}
+                  index={page}
+                  top={ends[page - 1] ?? 0}
+                  size={size}
+                  render={renders[page] ?? missing}
+                  // Selecting changes nothing saved, so it keeps any result.
+                  onBackground={() => dispatch({ type: 'select', id: null })}
+                >
+                  {fields.flatMap((field) =>
+                    field.widgets
+                      .filter(
+                        (w) =>
+                          w.page === page &&
+                          shown(w) &&
+                          // A signed field shows the signature alone, as the saved page will.
+                          !(field.kind === 'signature' && covered(w.box, page, state.marks)),
+                      )
+                      .map((widget, i) => (
+                        <FieldBox
+                          // biome-ignore lint/suspicious/noArrayIndexKey: a field's widgets are fixed.
+                          key={`${field.name}/${i}`}
+                          field={field}
+                          widget={widget}
+                          value={values[field.name] ?? ''}
+                          onChange={(v) => setValue(field.name, v)}
+                          onSign={(w) => {
+                            if (signature) placeSignature(signature, page, { x: 0, y: 0 }, w.box);
+                            else setSigning({ page, box: w.box });
+                          }}
+                        />
+                      )),
+                  )}
+                  {state.marks
+                    .filter((m) => m.page === page)
+                    .map((mark) => (
+                      <MarkView
+                        key={mark.id}
+                        mark={mark}
+                        page={size}
+                        selected={state.selected === mark.id}
+                        picture={
+                          mark.kind === 'picture'
+                            ? signatures.find((s) => s.id === mark.picture)?.url
+                            : undefined
+                        }
+                        dispatch={act}
+                        onSelect={(id) => dispatch({ type: 'select', id })}
                       />
-                    )),
-                )}
-                {state.marks
-                  .filter((m) => m.page === page)
-                  .map((mark) => (
-                    <MarkView
-                      key={mark.id}
-                      mark={mark}
-                      page={size}
-                      selected={state.selected === mark.id}
-                      picture={
-                        mark.kind === 'picture'
-                          ? signatures.find((s) => s.id === mark.picture)?.url
-                          : undefined
-                      }
-                      dispatch={act}
-                      onSelect={(id) => dispatch({ type: 'select', id })}
-                    />
-                  ))}
-              </PageView>
-            ))}
+                    ))}
+                </PageView>
+              );
+            })}
           </div>
         </div>
       )}

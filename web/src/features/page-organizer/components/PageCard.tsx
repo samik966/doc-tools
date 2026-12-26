@@ -17,6 +17,12 @@ interface Props {
   card: Card;
   /** Position in the grid. */
   at: number;
+  /** Cards in the grid, rendered or not. */
+  count: number;
+  /** Offset and width in pixels: only some cards are rendered, each placed. */
+  top: number;
+  left: number;
+  width: number;
   last: boolean;
   /** Page width over height. */
   aspect: number;
@@ -30,6 +36,10 @@ interface Props {
 export const PageCard = memo(function PageCard({
   card,
   at,
+  count,
+  top,
+  left,
+  width,
   last,
   aspect,
   load,
@@ -41,6 +51,11 @@ export const PageCard = memo(function PageCard({
   return (
     <li
       className={styles.card}
+      data-item={card.index}
+      // Only some cards are in the list: their number in it, for assistive technology.
+      aria-setsize={count}
+      aria-posinset={at + 1}
+      style={{ top, left, width }}
       data-removed={card.removed || undefined}
       data-dragging={dragging || undefined}
       aria-label={`Page ${n}${card.removed ? ', removed' : ''}`}
