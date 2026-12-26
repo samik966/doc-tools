@@ -168,6 +168,9 @@ struct FieldValues {
     format: NumberFormat,
     pages: u32,
     section_pages: u32,
+    /// The page is known (a header or footer): a field takes its own width,
+    /// not room for a later page's number.
+    exact: bool,
 }
 
 impl FieldValues {
@@ -340,7 +343,8 @@ fn items<'a>(
                     // measured on: room for the next number and the last.
                     let mut width = 0.0f32;
                     let candidates = [values.page, values.page.saturating_add(1), values.pages];
-                    for (n, page) in candidates.into_iter().enumerate() {
+                    let count = if values.exact { 1 } else { candidates.len() };
+                    for (n, page) in candidates.into_iter().take(count).enumerate() {
                         let text = FieldValues { page, ..values }.text(field);
                         let drawn = glyphs(fonts, style, size, &text, &mut layout.text);
                         if n == 0 {
@@ -630,6 +634,8 @@ struct Totals {
     /// Header and footer heights of the pages that need more than the
     /// section's estimate.
     taller: Vec<Taller>,
+    /// Each section's last page number.
+    last: Vec<u32>,
 }
 
 impl Totals {
@@ -637,6 +643,7 @@ impl Totals {
     fn same(&self, other: &Totals) -> bool {
         self.pages == other.pages
             && self.section_pages == other.section_pages
+            && self.last == other.last
             && self.taller.len() == other.taller.len()
             && self.taller.iter().all(|t| other.taller.contains(t))
     }
@@ -963,11 +970,19 @@ impl Pager {
     fn frame(&mut self) {
         let (first, number) = self.info.last().map_or((true, 1), |i| (i.first, i.number));
         let page = (self.section, number, first);
-        let [header, footer] = self
-            .totals
-            .as_ref()
-            .and_then(|t| t.taller.iter().find(|t| t.0 == page))
-            .map_or([0.0; 2], |t| t.1);
+        let [header, footer] = self.totals.as_ref().map_or([0.0; 2], |t| {
+            let room = |page| t.taller.iter().find(|t| t.0 == page).map(|t| t.1);
+            // A page past the section's last one so far (text that room
+            // pushed on) is taken to need what that last page needed.
+            let last = t.last.get(self.section).copied().unwrap_or(0);
+            room(page)
+                .or_else(|| {
+                    (number > last)
+                        .then(|| room((self.section, last, false)))
+                        .flatten()
+                })
+                .unwrap_or([0.0; 2])
+        });
         let s = self.setup;
         self.top = if s.top_fixed {
             s.top
@@ -1020,6 +1035,7 @@ impl Pager {
                 .as_ref()
                 .and_then(|t| t.section_pages.get(section).copied())
                 .unwrap_or_else(so_far),
+            exact: false,
         }
     }
 }
@@ -1221,15 +1237,20 @@ pub fn layout(document: &Document, fonts: &Fonts) -> Layout {
 /// Page counts of the document and of each section.
 fn totals(document: &Document, fonts: &Fonts, info: &[PageInfo]) -> Totals {
     let mut section_pages = vec![0u32; document.sections.len()];
+    let mut last = vec![0u32; document.sections.len()];
     for page in info {
         if let Some(n) = section_pages.get_mut(page.section) {
             *n += 1;
+        }
+        if let Some(n) = last.get_mut(page.section) {
+            *n = page.number;
         }
     }
     let mut totals = Totals {
         pages: u32::try_from(info.len()).unwrap_or(u32::MAX),
         section_pages,
         taller: Vec::new(),
+        last,
     };
     totals.taller = taller(document, fonts, info, &totals);
     totals
@@ -1383,6 +1404,7 @@ fn margin_heights(fonts: &Fonts, layout: &mut Layout, section: &Section) -> [Hei
         format: section.numbering.format,
         pages: 1,
         section_pages: 1,
+        exact: true,
     };
     let mut height = |blocks: &[Block]| {
         measure_blocks(fonts, layout, section.page, blocks, values)
@@ -1419,6 +1441,7 @@ fn taller(document: &Document, fonts: &Fonts, info: &[PageInfo], totals: &Totals
             format: page.format,
             pages: totals.pages,
             section_pages: totals.section_pages.get(page.section).copied().unwrap_or(1),
+            exact: true,
         };
         let mut heights = [0.0f32; 2];
         for ((margins, estimate), height) in [&section.headers, &section.footers]
@@ -1463,6 +1486,7 @@ fn measure_notes<'a>(
         format: NumberFormat::Decimal,
         pages: 1,
         section_pages: 1,
+        exact: false,
     };
     document
         .footnotes
@@ -1672,7 +1696,11 @@ fn draw_margins(
     let missing = layout.missing;
     for (margins, header) in [(&section.headers, true), (&section.footers, false)] {
         let blocks = margins.for_page(info.first, info.number);
-        let pieces = measure_blocks(fonts, layout, setup, blocks, pager.values());
+        let values = FieldValues {
+            exact: true,
+            ..pager.values()
+        };
+        let pieces = measure_blocks(fonts, layout, setup, blocks, values);
         let height: f32 = pieces.iter().map(Piece::height).sum();
         let top = if header {
             setup.header
@@ -3031,17 +3059,19 @@ mod tests {
         // "Page Ninety-nine" fits a line, and its page keeps its body.
         let (full, _, lines) = page(0);
         assert_eq!(lines, 1);
-        // "Page One hundred" doesn't: the body stops a line above it.
-        let (bottom, top, lines) = page(1);
-        assert_eq!(lines, 2, "the number takes a second line");
-        // A line (about 12.7 pt) between the baselines would be touching.
-        assert!(bottom + 20.0 < top, "body {bottom}, footer {top}");
-        assert!(full > bottom + 10.0, "page 99's body keeps its room");
-        // So does every later page, those that text moved onto included.
+        // "Page One hundred one" and longer don't: the body stops a line
+        // above them, on every such page, those text moved onto included.
+        let mut wrapped = 0;
         for index in 1..laid.pages.len() {
             let (bottom, top, lines) = page(index);
-            assert!(lines == 1 || bottom + 20.0 < top, "page {index}");
+            if lines == 2 {
+                wrapped += 1;
+                // A line (about 12.7 pt) between the baselines would touch.
+                assert!(bottom + 20.0 < top, "page {index}: {bottom}, {top}");
+                assert!(full > bottom + 10.0, "page 99's body keeps its room");
+            }
         }
+        assert!(wrapped > 0, "some numbers take a second line");
     }
 
     #[test]
