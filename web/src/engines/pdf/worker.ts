@@ -143,6 +143,25 @@ export interface FormField {
 export interface FillOptions {
   values: Record<string, string>;
   lock: boolean;
+  /**
+   * For answers in scripts that need shaping: `fillPieces`, shaped, and `fillLines` (given
+   * those), shaped; no `lines` when it lists none.
+   */
+  shaped?: { pieces: Uint8Array; lines?: ShapedStamp };
+}
+
+/** Names and values as `fill_form` in engine/wasm/pdf reads them. */
+function fillValues(o: FillOptions): string {
+  // NUL separates them, so none may hold one (the engine drops them from names).
+  return Object.entries(o.values)
+    .flat()
+    .map((s) => s.replaceAll('\0', ''))
+    .join('\0');
+}
+
+/** `\n`-joined lines from the engine as a list: none for an empty string. */
+function lineList(joined: string): string[] {
+  return joined === '' ? [] : joined.split('\n');
 }
 
 /**
@@ -560,14 +579,32 @@ const api = {
     return JSON.parse(wasm.form_fields(new Uint8Array(file))) as FormField[];
   },
 
+  async fillPieces(file: ArrayBuffer, o: FillOptions): Promise<string[]> {
+    await load();
+    return lineList(wasm.fill_pieces(new Uint8Array(file), fillValues(o), o.lock));
+  },
+
+  async fillLines(file: ArrayBuffer, o: FillOptions, pieces: Uint8Array): Promise<string[]> {
+    await load();
+    return lineList(wasm.fill_lines(new Uint8Array(file), fillValues(o), o.lock, pieces));
+  },
+
   async fillForm(file: ArrayBuffer, o: FillOptions): Promise<Uint8Array> {
     await load();
-    // Names and values as `fill_form` in engine/wasm/pdf reads them.
-    // NUL separates them, so none may hold one (the engine drops them from names).
-    const values = Object.entries(o.values)
-      .flat()
-      .map((s) => s.replaceAll('\0', ''))
-      .join('\0');
+    const values = fillValues(o);
+    if (o.shaped) {
+      const { pieces, lines } = o.shaped;
+      const fonts = concat(await Promise.all((lines?.fonts ?? []).map(fetchFont)));
+      return wasm.fill_form_shaped(
+        new Uint8Array(file),
+        values,
+        o.lock,
+        pieces,
+        fonts.data,
+        fonts.lengths,
+        lines?.lines,
+      );
+    }
     // wasm-bindgen copies `data` in, so it can be passed twice.
     const data = new Uint8Array(file);
     const font = wasm.fill_font(data, values, o.lock);

@@ -10,8 +10,11 @@ import { ResultCard } from '@/components/ResultCard';
 import { Status } from '@/components/Status';
 import { ToolLayout } from '@/components/ToolLayout';
 import {
+  type FillOptions,
   type FormField,
   fillForm,
+  fillLines,
+  fillPieces,
   formFields,
   markLines,
   needsShaping,
@@ -25,6 +28,7 @@ import { useNearRows } from '@/hooks/useNearRows';
 import { useOpenDocument } from '@/hooks/useOpenDocument';
 import { useSingleFile } from '@/hooks/useSingleFile';
 import { isPdf, readWith, stripExtension } from '@/platform/files';
+import type { CallOptions } from '@/platform/worker-rpc';
 import { FieldBox } from './components/FieldBox';
 import { MarkView } from './components/MarkView';
 import { PageView } from './components/PageView';
@@ -63,10 +67,29 @@ const SIGNATURE_WIDTH = 150;
 /** Where a box is placed in a widget: `[x, y, w, h]` in points. */
 type Box = [number, number, number, number];
 
-/** The page most in view inside `root`, and the middle of its part in view, in page points. */
+/**
+ * `fill` ready for `fillForm`: answers in scripts that need shaping are measured and shaped by
+ * the shape engine first (ADR 0031). Stored answers that locking draws anew count too, so with
+ * `lock` the engine is always asked.
+ */
+async function shapedAnswers(
+  data: ArrayBuffer,
+  fill: FillOptions,
+  call: CallOptions,
+): Promise<FillOptions> {
+  if (!fill.lock && !(await needsShaping(Object.values(fill.values).join('\n')))) return fill;
+  const pieces = await fillPieces(data, fill, call);
+  if (pieces.length === 0) return fill;
+  const measured = await shape(pieces, false, call);
+  const lines = await fillLines(data, fill, measured.lines, call);
+  const shaped = lines.length > 0 ? await shape(lines, false, call) : undefined;
+  return { ...fill, shaped: { pieces: measured.lines, ...(shaped && { lines: shaped }) } };
+}
+
 /** Pages rendered beyond the viewport, above and below: pictures load 600 px ahead. */
 const MARGIN = 1600;
 
+/** The page most in view inside `root`, and the middle of its part in view, in page points. */
 function inView(root: HTMLElement, sizes: [number, number][]) {
   // Below the sticky bar of tools: the part of the window the pages show in.
   const edge = root.querySelector('[role="toolbar"]')?.getBoundingClientRect().bottom ?? 0;
@@ -273,7 +296,7 @@ export default function FillSign() {
     job.run(async (call) => {
       let data = await file.arrayBuffer();
       if (Object.keys(fill.values).length > 0 || fill.lock) {
-        data = buffer(await fillForm(data, fill, call));
+        data = buffer(await fillForm(data, await shapedAnswers(data, fill, call), call));
       }
       if (marks.length === 0) return new Uint8Array(data);
       // Text in scripts that need shaping goes through the shape engine first (ADR 0021).

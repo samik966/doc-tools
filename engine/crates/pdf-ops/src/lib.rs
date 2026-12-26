@@ -38,7 +38,10 @@ mod test_util;
 pub use compress::{rewrite, Repack};
 pub use crypt::{Permissions, Protection};
 pub use error::Error;
-pub use fill::{fill_font, fill_form, form_fields, Field, FieldKind, Widget};
+pub use fill::{
+    fill_font, fill_form, fill_form_shaped, fill_lines, fill_pieces, form_fields, Field, FieldKind,
+    ShapedAnswers, Widget,
+};
 pub use images::{can_embed, images_from_flat, images_to_pdf, kind as image_kind, Image, Layout};
 pub use import::{Geometry, Importer, NamedDests, Output, PageSpec};
 pub use info::page_count;

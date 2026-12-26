@@ -147,6 +147,31 @@ export function formFields(file: ArrayBuffer, call?: CallOptions): Promise<FormF
 }
 
 /**
+ * For answers in scripts that need shaping (ADR 0031): the texts the shape engine measures, one
+ * line each; none when `fillForm` draws the answers itself. The buffer is copied.
+ */
+export function fillPieces(
+  file: ArrayBuffer,
+  options: FillOptions,
+  call?: CallOptions,
+): Promise<string[]> {
+  return client.call('fillPieces', [file, options], [], call);
+}
+
+/**
+ * The lines filling draws, laid out with `pieces` (`fillPieces`, shaped): what the shape engine
+ * shapes for `fillForm`'s `shaped.lines`. The buffer is copied.
+ */
+export function fillLines(
+  file: ArrayBuffer,
+  options: FillOptions,
+  pieces: Uint8Array,
+  call?: CallOptions,
+): Promise<string[]> {
+  return client.call('fillLines', [file, options, pieces], [], call);
+}
+
+/**
  * Fill form fields by name. With `lock`, the answers are drawn into the pages
  * and the form is removed, so they can't be changed. The buffer is transferred.
  */
