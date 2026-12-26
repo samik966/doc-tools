@@ -632,6 +632,16 @@ struct Totals {
     taller: Vec<Taller>,
 }
 
+impl Totals {
+    /// The same counts and room, in whatever order the pages were listed.
+    fn same(&self, other: &Totals) -> bool {
+        self.pages == other.pages
+            && self.section_pages == other.section_pages
+            && self.taller.len() == other.taller.len()
+            && self.taller.iter().all(|t| other.taller.contains(t))
+    }
+}
+
 /// A page, by section, number and whether it is the section's first, and
 /// its header and footer heights where taller than estimated (else 0).
 type Taller = ((usize, u32, bool), [f32; 2]);
@@ -1195,8 +1205,7 @@ pub fn layout(document: &Document, fonts: &Fonts) -> Layout {
                 None => again.taller.push((page, heights)),
             }
         }
-        again.taller.sort_unstable_by_key(|t| t.0);
-        if again == totals {
+        if again.same(&totals) {
             break;
         }
         totals = again;
@@ -1223,7 +1232,6 @@ fn totals(document: &Document, fonts: &Fonts, info: &[PageInfo]) -> Totals {
         taller: Vec::new(),
     };
     totals.taller = taller(document, fonts, info, &totals);
-    totals.taller.sort_unstable_by_key(|t| t.0);
     totals
 }
 
