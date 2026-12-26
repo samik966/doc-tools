@@ -223,17 +223,17 @@ mod tests {
             (fixture("encrypted-owner.pdf"), ""),
             (ours, "open me"),
         ];
-        for (pdf, password) in cases {
+        for (case, (pdf, password)) in cases.into_iter().enumerate() {
             // The parser's own decryption, for comparison.
             let parser = unlock_pending(&one(pdf.clone()), password, usize::MAX).unwrap();
             assert!(parser.jobs.is_empty());
             let later = unlock_pending(&one(pdf), password, 0).unwrap();
-            assert!(!later.jobs.is_empty(), "{password}");
+            assert!(!later.jobs.is_empty(), "case {case}");
             assert_eq!(later.direction, Direction::Decrypt);
             assert_eq!(
                 later.finish().unwrap(),
                 parser.finish().unwrap(),
-                "{password}"
+                "case {case}"
             );
         }
         // AES-128 is left to the parser.
