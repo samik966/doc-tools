@@ -8,7 +8,7 @@ import { IMAGE_MIME } from '@/platform/image-encode';
 import { imageSize } from '@/platform/image-size';
 import { pixelLimit } from '@/platform/limits';
 import { outputNames } from '@/platform/names';
-import { inPool, poolSize, slotsWithin } from '@/platform/pool';
+import { inPool, poolSize, shortOfMemory, slotsWithin } from '@/platform/pool';
 import { type CallOptions, createWorkerClient } from '@/platform/worker-rpc';
 import type {
   Compressed,
@@ -114,13 +114,24 @@ async function convertBatch(
   const { format, names, quality } = options;
   if (files.length === 0 || names.length !== files.length) throw badRequest();
   const signal = call.signal;
-  const blobs = await inPool(
-    files,
-    await slotsFor(files, 'convert'),
-    (file, _, slot) =>
-      worker(slot).call('convertOne', [file, format, quality], [], { signal, keep: true }),
-    call,
-  );
+  const slots = await slotsFor(files, 'convert');
+  const convert = (count: number) =>
+    inPool(
+      files,
+      count,
+      (file, _, slot) =>
+        worker(slot).call('convertOne', [file, format, quality], [], { signal, keep: true }),
+      call,
+    );
+  let blobs: Blob[];
+  try {
+    blobs = await convert(slots);
+  } catch (error) {
+    // A worker short of memory, the estimate being low: again on one, as before the pool.
+    if (slots === 1 || !shortOfMemory(error) || signal?.aborted) throw error;
+    for (const w of workers) w.release();
+    blobs = await convert(1);
+  }
   const [only] = blobs;
   if (only && blobs.length === 1) return { data: only, mime: IMAGE_MIME[format] };
   const entries = blobs.map((data, i) => ({ name: names[i] as string, data }));
@@ -148,21 +159,26 @@ async function compressBatch(
 ): Promise<CompressResult> {
   if (files.length === 0) throw badRequest();
   const signal = call.signal;
-  const settled = await inPool(
-    files,
-    await slotsFor(files, 'compress'),
-    async (file, _, slot) => {
-      try {
-        return await worker(slot).call('compressOne', [file, options], [], { signal, keep: true });
-      } catch (caught) {
-        const error = EngineError.from(caught);
-        // Stopping isn't one image failing.
-        if (error.code === 'cancelled' || signal?.aborted) throw error;
-        return error;
-      }
-    },
-    call,
-  );
+  const one = async (file: File, slot: number) => {
+    try {
+      return await worker(slot).call('compressOne', [file, options], [], { signal, keep: true });
+    } catch (caught) {
+      const error = EngineError.from(caught);
+      // Stopping isn't one image failing.
+      if (error.code === 'cancelled' || signal?.aborted) throw error;
+      return error;
+    }
+  };
+  const slots = await slotsFor(files, 'compress');
+  const settled = await inPool(files, slots, (file, _, slot) => one(file, slot), call);
+  // Images lost to a worker short of memory, the estimate being low: again
+  // one at a time, as before the pool.
+  if (slots > 1 && settled.some(shortOfMemory)) {
+    for (const w of workers) w.release();
+    for (const [index, result] of settled.entries()) {
+      if (shortOfMemory(result)) settled[index] = await one(files[index] as File, 0);
+    }
+  }
   return compressResult(files, settled, (entries) =>
     worker(0).call('zip', [entries], [], { signal }),
   );

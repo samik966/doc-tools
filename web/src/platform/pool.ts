@@ -25,6 +25,14 @@ export function slotsWithin(bytes: number, budget = batchMemory(), most = poolSi
   return Math.max(1, Math.min(most, Math.floor(budget / Math.max(bytes, 1))));
 }
 
+/** Failures of a worker short of memory, which one worker at a time may avoid. */
+const SHORT = new Set(['worker_crashed', 'engine_stopped', 'out_of_memory']);
+
+/** Whether `error` is a worker running short of memory: worth a second try on one worker. */
+export function shortOfMemory(error: unknown): boolean {
+  return error instanceof EngineError && SHORT.has(error.code);
+}
+
 /**
  * Run `work` on every item, at most `slots` at once, each in a slot of its
  * own (`slot` is 0 to `slots` - 1, to pick that slot's worker). Results keep

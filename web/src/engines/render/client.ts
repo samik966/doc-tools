@@ -6,7 +6,7 @@
 
 import { EngineError } from '@/platform/errors';
 import { IMAGE_MIME } from '@/platform/image-encode';
-import { inPool, poolSize, slotsWithin } from '@/platform/pool';
+import { inPool, poolSize, shortOfMemory, slotsWithin } from '@/platform/pool';
 import { type CallOptions, createWorkerClient, type WorkerClient } from '@/platform/worker-rpc';
 import type { ImageFormat, ImageOptions, ImagesResult, RenderWorkerApi } from './worker';
 
@@ -225,8 +225,7 @@ export async function toImages(
     } catch (error) {
       // A worker short of memory, the estimate being low for this file: the
       // pages again on one worker, as before the pool.
-      const crashed = error instanceof EngineError && error.code === 'worker_crashed';
-      if (slots === 1 || !crashed || signal?.aborted) throw error;
+      if (slots === 1 || !shortOfMemory(error) || signal?.aborted) throw error;
       for (const slot of opened)
         worker(slot)
           .call('close', [id])

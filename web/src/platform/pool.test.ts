@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { inPool, poolSize, slotsWithin } from './pool';
+import { EngineError } from './errors';
+import { inPool, poolSize, shortOfMemory, slotsWithin } from './pool';
 
 const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -65,6 +66,16 @@ describe('inPool', () => {
     );
     await expect(run).rejects.toMatchObject({ code: 'cancelled' });
     expect(started).toEqual([1, 2]);
+  });
+});
+
+describe('shortOfMemory', () => {
+  it('tells memory failures from others', () => {
+    expect(shortOfMemory(new EngineError('worker_crashed', 'x'))).toBe(true);
+    expect(shortOfMemory(new EngineError('engine_stopped', 'x'))).toBe(true);
+    expect(shortOfMemory(new EngineError('out_of_memory', 'x'))).toBe(true);
+    expect(shortOfMemory(new EngineError('cancelled', 'x'))).toBe(false);
+    expect(shortOfMemory(new EngineError('invalid_pdf', 'x'))).toBe(false);
   });
 });
 
