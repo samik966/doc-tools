@@ -35,7 +35,9 @@ pub struct Job {
 /// A document with its AES still to do. It must not be used before.
 pub struct Pending {
     pub bytes: Vec<u8>,
-    pub key: [u8; 32],
+    /// The key of every job; `None` for a document without encryption to
+    /// add or remove, which has no jobs.
+    pub key: Option<[u8; 32]>,
     pub direction: Direction,
     pub jobs: Vec<Job>,
 }
@@ -51,6 +53,13 @@ impl Pending {
     /// Errors: [`Error::InvalidPdf`] for a ciphertext that doesn't decrypt.
     pub fn finish(mut self) -> Result<Vec<u8>, Error> {
         let broken = Error::InvalidPdf { index: 0 };
+        let Some(key) = self.key else {
+            return if self.jobs.is_empty() {
+                Ok(self.bytes)
+            } else {
+                Err(Error::BadRequest)
+            };
+        };
         for job in &self.jobs {
             let end = job.at.checked_add(match self.direction {
                 Direction::Encrypt => padded(job.len),
@@ -61,13 +70,13 @@ impl Pending {
                 .ok_or(Error::BadRequest)?;
             match self.direction {
                 Direction::Encrypt => {
-                    cbc::Encryptor::<Aes256>::new(&self.key.into(), &job.iv.into())
+                    cbc::Encryptor::<Aes256>::new(&key.into(), &job.iv.into())
                         .encrypt_padded::<Pkcs7>(region, job.len)
                         .map_err(|_| Error::BadRequest)?;
                 }
                 Direction::Decrypt => {
                     let mut whole = [&*region, &job.tail].concat();
-                    let plain = cbc::Decryptor::<Aes256>::new(&self.key.into(), &job.iv.into())
+                    let plain = cbc::Decryptor::<Aes256>::new(&key.into(), &job.iv.into())
                         .decrypt_padded::<Pkcs7>(&mut whole)
                         .map_err(|_| broken.clone())?;
                     if plain.len() != region.len() {
@@ -102,7 +111,7 @@ mod tests {
         };
         let sealed = Pending {
             bytes,
-            key,
+            key: Some(key),
             direction: Direction::Encrypt,
             jobs: vec![job],
         }
@@ -123,7 +132,7 @@ mod tests {
         };
         let opened = Pending {
             bytes,
-            key,
+            key: Some(key),
             direction: Direction::Decrypt,
             jobs: vec![job.clone()],
         }
@@ -133,7 +142,7 @@ mod tests {
 
         let wrong = Pending {
             bytes: opened.clone(),
-            key: [4; 32],
+            key: Some([4; 32]),
             direction: Direction::Decrypt,
             jobs: vec![job],
         };

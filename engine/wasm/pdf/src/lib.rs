@@ -308,9 +308,9 @@ pub struct Pending {
 
 #[wasm_bindgen]
 impl Pending {
-    /// The AES-256 key of every job.
+    /// The AES-256 key of every job; empty without jobs.
     pub fn key(&self) -> Vec<u8> {
-        self.inner.key.to_vec()
+        self.inner.key.map(|k| k.to_vec()).unwrap_or_default()
     }
 
     /// The jobs decrypt (else they encrypt).

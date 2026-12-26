@@ -276,10 +276,27 @@ mod tests {
             return;
         }
         let mut sealed = std::fs::read(&sealed).unwrap();
-        assert!(contains(&sealed, xmp.as_bytes()));
-        let kind = b"/Type /Metadata";
-        let at = sealed.windows(kind.len()).position(|w| w == kind).unwrap();
-        sealed[at..at + kind.len()].fill(b' ');
+        let xmp_at = sealed
+            .windows(xmp.len())
+            .position(|w| w == xmp.as_bytes())
+            .expect("qpdf left the metadata in the clear");
+        // Its dictionary, however qpdf spaces it: blank `/Type` and its value.
+        let dict = sealed[..xmp_at]
+            .windows(2)
+            .rposition(|w| w == b"<<")
+            .unwrap();
+        let key = dict
+            + sealed[dict..xmp_at]
+                .windows(5)
+                .position(|w| w == b"/Type")
+                .expect("the metadata's /Type");
+        let value = key
+            + 5
+            + sealed[key + 5..xmp_at]
+                .windows(9)
+                .position(|w| w == b"/Metadata")
+                .expect("its /Metadata value");
+        sealed[key..value + 9].fill(b' ');
         let parser = unlock_pending(&one(sealed.clone()), "u", usize::MAX).unwrap();
         let later = unlock_pending(&one(sealed), "u", 0).unwrap();
         assert!(!later.jobs.is_empty());

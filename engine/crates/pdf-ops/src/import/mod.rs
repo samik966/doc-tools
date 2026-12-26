@@ -194,9 +194,9 @@ impl Output {
     pub(crate) fn finish_pending(mut self) -> Result<Pending, Error> {
         let later = std::mem::take(&mut self.later);
         let (key, direction) = match (&self.crypt, &later.opener) {
-            (Some(crypt), _) => (crypt.key(), Direction::Encrypt),
-            (None, Some(opener)) => (opener.key(), Direction::Decrypt),
-            (None, None) => ([0; 32], Direction::Decrypt),
+            (Some(crypt), _) => (Some(crypt.key()), Direction::Encrypt),
+            (None, Some(opener)) => (Some(opener.key()), Direction::Decrypt),
+            (None, None) => (None, Direction::Decrypt),
         };
         if later.lost {
             return Err(Error::BadRequest);
