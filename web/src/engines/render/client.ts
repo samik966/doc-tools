@@ -6,7 +6,7 @@
 
 import { EngineError } from '@/platform/errors';
 import { IMAGE_MIME } from '@/platform/image-encode';
-import { inPool, poolSize, shortOfMemory, slotsWithin } from '@/platform/pool';
+import { inPoolOrOne, poolSize, slotsWithin } from '@/platform/pool';
 import { type CallOptions, createWorkerClient, type WorkerClient } from '@/platform/worker-rpc';
 import type { ImageFormat, ImageOptions, ImagesResult, RenderWorkerApi } from './worker';
 
@@ -204,11 +204,22 @@ export async function toImages(
     }
   };
   const render = (slots: number) =>
-    inPool(
+    inPoolOrOne(
       pages,
       slots,
       async (page, _, slot) => {
-        if (!opened.has(slot)) await open(slot);
+        if (!opened.has(slot)) {
+          try {
+            await open(slot);
+          } catch (error) {
+            // An extra worker's copy that can't be read, the browser being
+            // short of memory for it: the batch goes on with one worker.
+            if (slot > 0 && error instanceof EngineError && error.code === 'file_unreadable') {
+              throw new EngineError('out_of_memory', error.message);
+            }
+            throw error;
+          }
+        }
         // Closing the document, once the batch is over, may end the worker for its memory.
         return worker(slot).call('image', [id, page, dpi, format, quality], [], {
           signal,
@@ -216,6 +227,10 @@ export async function toImages(
         });
       },
       call,
+      () => {
+        closeAll();
+        opened.clear();
+      },
     );
   try {
     // The first worker's page sizes say how large the pages render.
@@ -227,19 +242,7 @@ export async function toImages(
       const h = (sizes[2 * page + 1] ?? 0) * scale;
       pagePixels = Math.max(pagePixels, w * h);
     }
-    const slots = renderSlots(file.size, pagePixels);
-    let images: Blob[];
-    try {
-      images = await render(slots);
-    } catch (error) {
-      // A worker short of memory, the estimate being low for this file: the
-      // pages again on one worker, as before the pool.
-      if (slots === 1 || !shortOfMemory(error) || signal?.aborted) throw error;
-      closeAll();
-      opened.clear();
-      await open(0);
-      images = await render(1);
-    }
+    const images = await render(renderSlots(file.size, pagePixels));
     const [only] = images;
     if (only && images.length === 1) return { data: only, mime: IMAGE_MIME[format] };
     const entries = images.map((data, i) => ({ name: names[i] as string, data }));

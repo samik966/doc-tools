@@ -68,3 +68,43 @@ export async function inPool<T, R>(
   if (call.signal?.aborted) throw new EngineError('cancelled', 'Stopped.');
   return results;
 }
+
+/**
+ * `inPool`, then, if a worker ran short of memory, the items not done yet
+ * again on one worker (slot 0), as before the pool: the estimate was low for
+ * these files. `beforeRetry` lets the other workers give back their memory.
+ * The items already done are kept, so an item that fails for another reason
+ * (a damaged page) fails again at once. Progress counts across both.
+ */
+export async function inPoolOrOne<T, R>(
+  items: readonly T[],
+  slots: number,
+  work: (item: T, index: number, slot: number) => Promise<R>,
+  call: CallOptions,
+  beforeRetry: () => void,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  const done = new Array<boolean>(items.length).fill(false);
+  let count = 0;
+  const run = (indices: number[], parallel: number) =>
+    inPool(
+      indices,
+      parallel,
+      async (index, _, slot) => {
+        results[index] = await work(items[index] as T, index, slot);
+        done[index] = true;
+      },
+      { signal: call.signal, onProgress: () => call.onProgress?.(++count, items.length) },
+    );
+  try {
+    await run([...items.keys()], slots);
+  } catch (error) {
+    if (slots === 1 || !shortOfMemory(error) || call.signal?.aborted) throw error;
+    beforeRetry();
+    await run(
+      [...items.keys()].filter((index) => !done[index]),
+      1,
+    );
+  }
+  return results;
+}

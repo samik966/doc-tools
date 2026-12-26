@@ -8,7 +8,7 @@ import { IMAGE_MIME } from '@/platform/image-encode';
 import { imageSize } from '@/platform/image-size';
 import { pixelLimit } from '@/platform/limits';
 import { outputNames } from '@/platform/names';
-import { inPool, poolSize, shortOfMemory, slotsWithin } from '@/platform/pool';
+import { inPool, inPoolOrOne, poolSize, shortOfMemory, slotsWithin } from '@/platform/pool';
 import { type CallOptions, createWorkerClient } from '@/platform/worker-rpc';
 import type {
   Compressed,
@@ -114,24 +114,16 @@ async function convertBatch(
   const { format, names, quality } = options;
   if (files.length === 0 || names.length !== files.length) throw badRequest();
   const signal = call.signal;
-  const slots = await slotsFor(files, 'convert');
-  const convert = (count: number) =>
-    inPool(
-      files,
-      count,
-      (file, _, slot) =>
-        worker(slot).call('convertOne', [file, format, quality], [], { signal, keep: true }),
-      call,
-    );
-  let blobs: Blob[];
-  try {
-    blobs = await convert(slots);
-  } catch (error) {
-    // A worker short of memory, the estimate being low: again on one, as before the pool.
-    if (slots === 1 || !shortOfMemory(error) || signal?.aborted) throw error;
-    for (const w of workers) w.release();
-    blobs = await convert(1);
-  }
+  const blobs = await inPoolOrOne(
+    files,
+    await slotsFor(files, 'convert'),
+    (file, _, slot) =>
+      worker(slot).call('convertOne', [file, format, quality], [], { signal, keep: true }),
+    call,
+    () => {
+      for (const w of workers) w.release();
+    },
+  );
   const [only] = blobs;
   if (only && blobs.length === 1) return { data: only, mime: IMAGE_MIME[format] };
   const entries = blobs.map((data, i) => ({ name: names[i] as string, data }));

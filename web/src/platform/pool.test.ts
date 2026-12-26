@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { EngineError } from './errors';
-import { inPool, poolSize, shortOfMemory, slotsWithin } from './pool';
+import { inPool, inPoolOrOne, poolSize, shortOfMemory, slotsWithin } from './pool';
 
 const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -84,5 +84,50 @@ describe('slotsWithin', () => {
     expect(slotsWithin(100, 1000, 4)).toBe(4);
     expect(slotsWithin(300, 1000, 4)).toBe(3);
     expect(slotsWithin(2000, 1000, 4)).toBe(1);
+  });
+});
+
+describe('inPoolOrOne', () => {
+  it('runs the items not done on one worker after a shortage of memory', async () => {
+    const tries: [number, number][] = [];
+    let crashed = false;
+    let retried = false;
+    const progress: number[] = [];
+    const results = await inPoolOrOne(
+      [1, 2, 3, 4],
+      2,
+      async (n, _, slot) => {
+        tries.push([n, slot]);
+        await later(n === 2 ? 1 : 5);
+        if (n === 2 && !crashed) {
+          crashed = true;
+          throw new EngineError('worker_crashed', 'x');
+        }
+        return n * 10;
+      },
+      { onProgress: (done) => progress.push(done) },
+      () => {
+        retried = true;
+      },
+    );
+    expect(results).toEqual([10, 20, 30, 40]);
+    expect(retried).toBe(true);
+    // Item 1 was done in the pool and kept; 2, 3 and 4 ran again on slot 0.
+    expect(tries.filter(([n]) => n === 1)).toHaveLength(1);
+    expect(tries.slice(2).every(([, slot]) => slot === 0)).toBe(true);
+    expect(progress.at(-1)).toBe(4);
+  });
+
+  it('gives other failures as they are', async () => {
+    const run = inPoolOrOne(
+      [1, 2],
+      2,
+      async () => {
+        throw new EngineError('invalid_pdf', 'x');
+      },
+      {},
+      () => {},
+    );
+    await expect(run).rejects.toMatchObject({ code: 'invalid_pdf' });
   });
 });
