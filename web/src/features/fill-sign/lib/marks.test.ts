@@ -6,6 +6,7 @@ import {
   marksReducer,
   type NewMark,
   NO_MARKS,
+  today,
   toSpecs,
 } from './marks';
 
@@ -40,6 +41,14 @@ describe('marks', () => {
     expect(state.marks).toEqual([]);
     // Ids are never reused, so a stale reference can't reach a new mark.
     expect(marksReducer(state, { type: 'add', mark: tick }).marks[0]?.id).toBe(3);
+  });
+
+  it('writes the date in figures where the month name may lack a font', () => {
+    const day = new Date(2026, 11, 26);
+    expect(today('en-US', day)).toBe('December 26, 2026');
+    expect(today('ru', day)).toMatch(/декабря/);
+    expect(today('ka', day)).toMatch(/^[\d./ -]+$/);
+    expect(today('ar-EG', day)).toMatch(/^[\d./ -]+$/);
   });
 
   it('finds a signature put in a field', () => {

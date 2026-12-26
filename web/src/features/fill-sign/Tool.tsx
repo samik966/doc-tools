@@ -97,8 +97,10 @@ export default function FillSign() {
   const input = useSingleFile({
     accept: isPdf,
     inspect: readWith(formFields),
-    onChange: () => {
+    onChange: (next) => {
       job.reset();
+      // A retry checks the same file again: the work on it stays.
+      if (next !== undefined && next === input.file) return;
       dispatch({ type: 'clear' });
       setLock(false);
     },
@@ -186,7 +188,8 @@ export default function FillSign() {
     box?: Box,
   ) => {
     const size = sizes[page] ?? [0, 0];
-    let w = SIGNATURE_WIDTH;
+    // As wide as a signature usually is, smaller if that won't fit the page.
+    let w = Math.min(SIGNATURE_WIDTH, size[0], size[1] * s.aspect);
     let h = w / s.aspect;
     let x = at.x - w / 2;
     let y = at.y - h / 2;

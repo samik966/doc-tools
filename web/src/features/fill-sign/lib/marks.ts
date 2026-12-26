@@ -133,8 +133,15 @@ export function freeSpot<M extends NewMark>(mark: M, marks: Mark[], size: [numbe
 }
 
 /** Today as people write it where the browser is set, e.g. "26 December 2026". */
-export function today(locale?: string): string {
-  return new Intl.DateTimeFormat(locale, { dateStyle: 'long' }).format(new Date());
+export function today(locale?: string, date = new Date()): string {
+  const long = new Intl.DateTimeFormat(locale, { dateStyle: 'long' }).format(date);
+  // Month names in scripts the bundled fonts may lack (Georgian, Armenian, Ethiopic…) would fail
+  // the save: those get the date in figures, in the locale's order.
+  if (/^[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{Script=Common}]*$/u.test(long))
+    return long;
+  return new Intl.DateTimeFormat(locale, { dateStyle: 'short', numberingSystem: 'latn' })
+    .format(date)
+    .replace(/[\u200e\u200f\u061c]/g, '');
 }
 
 /** Whether a picture mark on `page` has its centre inside `box`: a signature put in a field. */
