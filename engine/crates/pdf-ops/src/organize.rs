@@ -7,7 +7,7 @@ use crate::{Error, Files, Output, PageSpec};
 ///
 /// Bookmarks, forms, tags, layers and other document-level entries are kept:
 /// they follow their pages, and links to pages left out become null. Page
-/// labels are kept only when every page stays in its order.
+/// labels follow their pages too (i, ii, 1 stay with the pages they name).
 ///
 /// Errors: [`Error::NoInput`] without a file, the file's open error,
 /// [`Error::NoPages`] for no pages, [`Error::PageOutOfRange`] for an index

@@ -7,7 +7,8 @@ use crate::{Error, Files, NamedDests, Output, PageSpec};
 /// A page may appear in several groups, or twice in one.
 ///
 /// Each part keeps the bookmarks that lead to its pages, with the headings
-/// above them, and the form fields with a widget on them.
+/// above them, the form fields with a widget on them, and its pages' page
+/// labels.
 ///
 /// Errors: [`Error::NoInput`] without a file, the file's open error,
 /// [`Error::NoPages`] for no groups or an empty group, and
