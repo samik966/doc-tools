@@ -618,7 +618,7 @@ fn cut(items: &[Item], line: &Line) -> bool {
 fn break_lines(
     items: &[Item],
     frame: &Frame,
-    beside: &[Beside],
+    mut beside: &[Beside],
     height: impl Fn(&Line) -> f32,
 ) -> Vec<Line> {
     let mut lines: Vec<Line> = Vec::new();
@@ -675,6 +675,10 @@ fn break_lines(
         line.gap = gap;
         y += gap + height(&line);
         let end = line.end;
+        // The pictures stay on the page a page break leaves.
+        if line.page_break {
+            beside = &[];
+        }
         lines.push(line);
         if end == start {
             break;
@@ -1188,6 +1192,7 @@ impl Measured<'_> {
 
 /// Measure a paragraph, its lines beside the pictures in it that text flows
 /// beside.
+/// `paged`: laid out in the body, where page breaks start a page.
 fn measure<'a>(
     fonts: &Fonts,
     layout: &mut Layout,
@@ -1195,6 +1200,7 @@ fn measure<'a>(
     paragraph: &'a Paragraph,
     (before, mut after): (f32, f32),
     values: FieldValues,
+    paged: bool,
 ) -> Measured<'a> {
     let style = &paragraph.style;
     let (items, floats, notes) = items(fonts, paragraph, layout, values);
@@ -1207,7 +1213,7 @@ fn measure<'a>(
         };
         let (left, width) = across(setup, position.x_from);
         let x = offset(position.x, left, width, picture.width) - setup.left;
-        let y = offset(position.y, 0.0, 0.0, picture.height);
+        let y = beside_top(setup, picture, position);
         tall = tall.max(y + picture.height);
         beside.push(Beside {
             left: x - wrap.dist.left,
@@ -1267,7 +1273,8 @@ fn measure<'a>(
         .max(tall);
     let text = heights.iter().map(|&(h, _)| h).sum::<f32>();
     let bottom = beside.iter().map(|b| b.bottom).fold(0.0, f32::max);
-    if page == lines.len() {
+    // Where page breaks are kept, the pictures stay on the page before.
+    if page == lines.len() || !paged {
         after = after.max(bottom - text);
     }
     Measured {
@@ -1282,6 +1289,14 @@ fn measure<'a>(
         before,
         after,
     }
+}
+
+/// How far below its paragraph's top a picture text flows beside goes:
+/// as placed, but within a page's text area.
+fn beside_top(setup: PageSetup, picture: &Picture, position: &Position) -> f32 {
+    let body = setup.height - setup.top - setup.bottom;
+    let y = offset(position.y, 0.0, 0.0, picture.height);
+    y.min(body - picture.height).max(0.0)
 }
 
 /// Whether text flows beside a picture placed at `position`.
@@ -1496,7 +1511,7 @@ fn measure_blocks<'a>(
         match stretch {
             Stretch::Paragraphs(ps) => {
                 for (i, p) in ps.iter().enumerate() {
-                    let m = measure(fonts, layout, setup, p, spacing(&ps, i), values);
+                    let m = measure(fonts, layout, setup, p, spacing(&ps, i), values, false);
                     pieces.push(Piece::Paragraph(m));
                 }
             }
@@ -1824,6 +1839,7 @@ fn flow(
                     paragraph,
                     spacing(paragraphs, measured),
                     pager.values(),
+                    true,
                 ));
             }
             measured += 1;
@@ -2312,10 +2328,12 @@ fn place_floats(
             VFrom::Paragraph => (paragraph_top, 0.0),
             VFrom::Line => (line_top, 0.0),
         };
-        let (x, y) = (
-            offset(position.x, left, width, picture.width),
-            offset(position.y, top, height, picture.height),
-        );
+        let y = if beside_text(position) {
+            top + beside_top(setup, picture, position)
+        } else {
+            offset(position.y, top, height, picture.height)
+        };
+        let x = offset(position.x, left, width, picture.width);
         page.images.push(PlacedImage {
             x,
             y,
@@ -2959,6 +2977,36 @@ mod tests {
                 .fold(f32::INFINITY, f32::min);
             assert!(picture.y + height <= note, "{height}: {} {note}", picture.y);
         }
+    }
+
+    #[test]
+    fn after_a_page_break_lines_go_on_without_the_picture() {
+        let fonts = fonts();
+        let mut p = beside(0, Offset::Start, (380.0, 300.0), WrapSide::Wider);
+        p.inlines.push(Inline::Text("Intro".into(), body()));
+        p.inlines.push(Inline::PageBreak);
+        p.inlines
+            .push(Inline::Text("Incomprehensibilities".into(), body()));
+        let laid = layout(&document(vec![p]), &fonts);
+        // At the top of the next page, not below where the picture was.
+        let y = laid.pages[1].runs.first().map_or(0.0, |r| r.y);
+        assert!(y < 72.0 + 20.0, "{y}");
+    }
+
+    #[test]
+    fn a_picture_placed_past_the_page_stays_on_it() {
+        let fonts = fonts();
+        let p = beside(3, Offset::Start, (100.0, 200.0), WrapSide::Wider);
+        let mut p = p;
+        p.inlines.retain(|i| !matches!(i, Inline::Float(..)));
+        let mut float = beside(0, Offset::Start, (100.0, 200.0), WrapSide::Wider).inlines;
+        if let Some(Inline::Float(_, position, _)) = float.first_mut() {
+            position.y = Offset::At(600.0);
+        }
+        p.inlines.splice(0..0, float);
+        let laid = layout(&document(vec![p]), &fonts);
+        let image = laid.pages[0].images[0];
+        assert!(image.y + 200.0 <= 720.0 + 0.01, "{}", image.y);
     }
 
     #[test]

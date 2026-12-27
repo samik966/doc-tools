@@ -616,6 +616,28 @@ mod tests {
     }
 
     #[test]
+    fn a_row_after_a_cell_picture_with_a_page_break_goes_below_it() {
+        use crate::model::{Inline, Offset, ParagraphStyle, WrapSide};
+        let mut p = super::super::tests::beside(0, Offset::Start, (100.0, 200.0), WrapSide::Wider);
+        p.inlines.push(Inline::Text("One".into(), body()));
+        p.inlines.push(Inline::PageBreak);
+        p.inlines.push(Inline::Text("Two".into(), body()));
+        let mut c = cell("");
+        c.blocks = vec![Block::Paragraph(p)];
+        let out = laid(vec![
+            Block::Table(table(&[468.0], vec![row(vec![c]), row(vec![cell("Next")])])),
+            Block::Paragraph(paragraph("After", ParagraphStyle::default())),
+        ]);
+        let image = out.pages[0].images[0];
+        let below: Vec<f32> = lines(&out, 0)
+            .iter()
+            .map(|l| l.0)
+            .filter(|&y| y > image.y + 200.0)
+            .collect();
+        assert_eq!(below.len(), 2, "{:?}", lines(&out, 0));
+    }
+
+    #[test]
     fn a_row_of_fixed_height_cuts_a_paragraph_with_a_picture_a_line_at_a_time() {
         use crate::model::{Offset, ParagraphStyle, WrapSide};
         let mut c = cell("Intro");
