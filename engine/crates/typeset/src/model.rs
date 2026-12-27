@@ -130,6 +130,8 @@ pub enum WrapSide {
     Wider,
     Left,
     Right,
+    /// Neither side: text goes above and below it.
+    Neither,
 }
 
 /// A picture's place along one axis of the area it is positioned in.
