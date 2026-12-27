@@ -15,7 +15,7 @@ pub use error::Error;
 pub use layout::{layout, Fonts, Layout};
 
 use font::FaceId;
-use model::{Document, Inline};
+use model::{Document, FieldKind, Inline, NumberFormat};
 use std::collections::BTreeSet;
 
 /// The font files a document needs, as (face, extended) pairs: the
@@ -24,14 +24,31 @@ use std::collections::BTreeSet;
 pub fn fonts_needed(document: &Document) -> Vec<(FaceId, bool)> {
     let mut basic = BTreeSet::new();
     let mut extended = BTreeSet::new();
+    // Page numbers in the Russian alphabet need the extended file.
+    let cyrillic = |f: Option<NumberFormat>| {
+        matches!(
+            f,
+            Some(NumberFormat::RussianLower | NumberFormat::RussianUpper)
+        )
+    };
+    let pages = document
+        .sections
+        .iter()
+        .any(|s| cyrillic(Some(s.numbering.format)));
     for paragraph in document.paragraphs() {
         basic.insert(paragraph.mark.face);
         for inline in &paragraph.inlines {
             let (text, style) = match inline {
                 Inline::Text(text, style) | Inline::Note(_, text, style) => (text.as_str(), style),
                 Inline::Tab(style) => ("", style),
-                // Digits and Latin letters (roman numerals): the basic file.
-                Inline::Field(_, style) | Inline::Picture(_, style) => ("", style),
+                // Digits and Latin letters (roman numerals, words): the
+                // basic file, unless a page number is in Russian letters.
+                Inline::Field(field, style) => {
+                    let section = field.kind == FieldKind::Page && field.format.is_none();
+                    let russian = cyrillic(field.format) || (section && pages);
+                    (if russian { "\u{430}" } else { "" }, style)
+                }
+                Inline::Picture(_, style) => ("", style),
                 Inline::LineBreak | Inline::PageBreak | Inline::Float(..) => continue,
             };
             basic.insert(style.face);
@@ -100,6 +117,29 @@ mod tests {
     use super::*;
     use crate::model::{Block, Paragraph, ParagraphStyle};
     use crate::test_util::{body, document, fonts_for, paragraph, run_on_pdf};
+
+    #[test]
+    fn loads_cyrillic_for_page_numbers_in_russian_letters() {
+        use crate::model::{Field, FieldKind, NumberFormat};
+        let mut doc = document(vec![Paragraph {
+            style: ParagraphStyle::default(),
+            inlines: vec![Inline::Field(
+                Field {
+                    kind: FieldKind::Page,
+                    format: None,
+                },
+                body(),
+            )],
+            mark: body(),
+            outline: None,
+            anchors: Vec::new(),
+        }]);
+        doc.sections[0].numbering.format = NumberFormat::RussianLower;
+        assert_eq!(fonts_needed(&doc), [(body().face, true)]);
+        let fonts = fonts_for(&doc);
+        let refs: Vec<&[u8]> = fonts.iter().map(Vec::as_slice).collect();
+        assert_eq!(render(&doc, &refs).unwrap().missing_glyphs, 0);
+    }
 
     #[test]
     fn writes_a_valid_pdf_with_extractable_text() {

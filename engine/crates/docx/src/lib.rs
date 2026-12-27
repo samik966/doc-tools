@@ -32,8 +32,8 @@ pub struct Report {
     pub equations: usize,
     /// Footnote and endnote references whose note the file lacks.
     pub footnotes: usize,
-    /// List labels in a number format other than decimal, letters or roman
-    /// numerals, written as decimal.
+    /// List labels in a number format the bundled fonts can't show (in
+    /// another script, or enclosed or full-width digits), written as decimal.
     pub number_formats: usize,
 }
 

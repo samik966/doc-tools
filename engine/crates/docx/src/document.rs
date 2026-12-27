@@ -4,7 +4,7 @@
 use crate::drawing::{self, Drawn, Place};
 use crate::fonts::{family_for, font_name, FontTable, Theme};
 use crate::notes::NoteNumbering;
-use crate::numbering::{Numbering, Suffix};
+use crate::numbering::{number_format, Numbering, Suffix};
 use crate::styles::{twips, ParaProps, RunProps, Styles, TabKind};
 use crate::table::{self, CellStyle};
 use crate::xml::{Element, Node, Ns};
@@ -540,25 +540,26 @@ impl<'a> Walker<'a> {
         let mark = self.styles.run(&direct, None, &mark_direct, &self.cell.run);
         let mut inlines = Vec::new();
         if let (Some((id, l)), Some(level)) = (&list, &level) {
-            if let Some(label) = self.numbering.next(id, *l) {
+            let mut props = self.styles.run(
+                &direct,
+                None,
+                &mark_direct.overlay(&level.run),
+                &self.cell.run,
+            );
+            let font = font_name(props.font.as_ref(), self.theme).to_string();
+            let symbols = is_symbol_font(&font);
+            if symbols {
+                // Symbol-font characters are drawn as their Unicode
+                // equivalents in the paragraph's font. Only the template's
+                // own are symbol codes: a number's § (Chicago) is not.
+                props.font = mark.font.clone();
+            }
+            let literal = |ch| if symbols { symbol_char(&font, ch) } else { ch };
+            if let Some(label) = self.numbering.next(id, *l, literal) {
                 if level.unsupported {
                     self.report.number_formats += 1;
                 }
-                let mut props = self.styles.run(
-                    &direct,
-                    None,
-                    &mark_direct.overlay(&level.run),
-                    &self.cell.run,
-                );
-                let font = font_name(props.font.as_ref(), self.theme).to_string();
-                let text = if is_symbol_font(&font) {
-                    // Symbol-font bullets are drawn as their Unicode
-                    // equivalents in the paragraph's font.
-                    props.font = mark.font.clone();
-                    symbol_text(&font, &label.text)
-                } else {
-                    label.text
-                };
+                let text = label.text;
                 // A hidden label still counts, but takes no room.
                 if props.vanish != Some(true) {
                     let style = self.run_style(&props);
@@ -968,16 +969,14 @@ fn is_symbol_font(name: &str) -> bool {
     )
 }
 
-/// Text in a symbol font as Unicode. Symbol characters (the private use
-/// area and the upper half of the code page) without an equivalent become
-/// bullets; others, such as the digits of a number, stay as they are.
-fn symbol_text(font: &str, text: &str) -> String {
-    text.chars()
-        .map(|ch| match u32::from(ch) {
-            0x80..=0xFF | 0xF000..=0xF0FF => symbol(Some(font), u32::from(ch)).unwrap_or('•'),
-            _ => ch,
-        })
-        .collect()
+/// A character of a symbol font as Unicode. Symbol characters (the
+/// private use area and the upper half of the code page) without an
+/// equivalent become bullets; others, such as ASCII punctuation, stay.
+fn symbol_char(font: &str, ch: char) -> char {
+    match u32::from(ch) {
+        0x80..=0xFF | 0xF000..=0xF0FF => symbol(Some(font), u32::from(ch)).unwrap_or('•'),
+        _ => ch,
+    }
 }
 
 /// A `w:sym` character from a symbol font, where Unicode has it.
@@ -1055,13 +1054,10 @@ fn section_setup(sect: Option<&Element>, tab_stop: f32) -> (Section, bool) {
             .and_then(|v| v.trim().parse::<u32>().ok())
             // Word's largest page number; larger ones are file damage.
             .map(|n| n.min(MAX_PAGE_NUMBER)),
-        format: match numbers.and_then(|n| n.attr(Ns::W, "fmt")) {
-            Some("lowerRoman") => NumberFormat::LowerRoman,
-            Some("upperRoman") => NumberFormat::UpperRoman,
-            Some("lowerLetter") => NumberFormat::LowerLetter,
-            Some("upperLetter") => NumberFormat::UpperLetter,
-            _ => NumberFormat::Decimal,
-        },
+        format: numbers
+            .and_then(|n| n.attr(Ns::W, "fmt"))
+            .and_then(number_format)
+            .unwrap_or(NumberFormat::Decimal),
     };
     let title_page = sect
         .child(Ns::W, "titlePg")

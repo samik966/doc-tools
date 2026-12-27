@@ -17,14 +17,32 @@ const MAX_LINKS: usize = 4;
 /// How a level writes its number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
-    Decimal,
-    DecimalZero,
-    LowerLetter,
-    UpperLetter,
-    LowerRoman,
-    UpperRoman,
+    Number(NumberFormat),
     Bullet,
     None,
+}
+
+/// A number format by its ECMA-376 name (`ST_NumberFormat`, §17.18.59), as
+/// lists, notes and page numbers name it; `None` for those not written.
+pub fn number_format(name: &str) -> Option<NumberFormat> {
+    Some(match name {
+        // Half-width digits are the digits the fonts have.
+        "decimal" | "decimalHalfWidth" => NumberFormat::Decimal,
+        "decimalZero" => NumberFormat::DecimalZero,
+        "lowerLetter" => NumberFormat::LowerLetter,
+        "upperLetter" => NumberFormat::UpperLetter,
+        "lowerRoman" => NumberFormat::LowerRoman,
+        "upperRoman" => NumberFormat::UpperRoman,
+        "ordinal" => NumberFormat::Ordinal,
+        "cardinalText" => NumberFormat::CardinalText,
+        "ordinalText" => NumberFormat::OrdinalText,
+        "hex" => NumberFormat::Hex,
+        "chicago" => NumberFormat::Chicago,
+        "numberInDash" => NumberFormat::NumberInDash,
+        "russianLower" => NumberFormat::RussianLower,
+        "russianUpper" => NumberFormat::RussianUpper,
+        _ => return None,
+    })
 }
 
 /// What follows the label.
@@ -56,7 +74,7 @@ impl Default for Level {
     fn default() -> Self {
         Level {
             start: 1,
-            format: Format::Decimal,
+            format: Format::Number(NumberFormat::Decimal),
             text: String::new(),
             suffix: Suffix::Tab,
             restart: None,
@@ -72,15 +90,12 @@ impl Level {
     fn parse(e: &Element) -> Level {
         let val = |name: &str| e.child(Ns::W, name).and_then(Element::val);
         let (format, unsupported) = match val("numFmt").unwrap_or("decimal") {
-            "decimal" => (Format::Decimal, false),
-            "decimalZero" => (Format::DecimalZero, false),
-            "lowerLetter" => (Format::LowerLetter, false),
-            "upperLetter" => (Format::UpperLetter, false),
-            "lowerRoman" => (Format::LowerRoman, false),
-            "upperRoman" => (Format::UpperRoman, false),
             "bullet" => (Format::Bullet, false),
             "none" => (Format::None, false),
-            _ => (Format::Decimal, true),
+            name => match number_format(name) {
+                Some(f) => (Format::Number(f), false),
+                None => (Format::Number(NumberFormat::Decimal), true),
+            },
         };
         Level {
             start: val("start")
@@ -270,11 +285,17 @@ impl Numbering {
         a.levels.get(usize::from(level))?.as_ref()
     }
 
-    /// Count a paragraph in list `num_id` at `level` and return its label.
-    pub fn next(&mut self, num_id: &str, level: u8) -> Option<Label> {
+    /// Count a paragraph in list `num_id` at `level` and return its label,
+    /// with the template's own characters (not the numbers) through `literal`.
+    pub fn next(
+        &mut self,
+        num_id: &str,
+        level: u8,
+        literal: impl Fn(char) -> char,
+    ) -> Option<Label> {
         // What the count needs of each level, copied out so the counters can
         // be updated while the definitions stay borrowed nowhere.
-        let mut defs = [(1u32, Format::Decimal, None::<u32>); LEVELS];
+        let mut defs = [(1u32, Format::Number(NumberFormat::Decimal), None::<u32>); LEVELS];
         for (l, def) in (0u8..).zip(defs.iter_mut()) {
             if let Some(found) = self.level(num_id, l) {
                 *def = (found.start, found.format, found.restart);
@@ -331,13 +352,13 @@ impl Numbering {
                     // Legal numbering shows every level in Arabic numerals.
                     let format = match def.map(|d| d.1) {
                         Some(Format::None) => continue,
-                        Some(Format::Bullet) | None => Format::Decimal,
-                        _ if legal => Format::Decimal,
+                        Some(Format::Bullet) | None => Format::Number(NumberFormat::Decimal),
+                        _ if legal => Format::Number(NumberFormat::Decimal),
                         Some(f) => f,
                     };
                     text.push_str(&format_number(n, format));
                 }
-                _ => text.push(ch),
+                _ => text.push(literal(ch)),
             }
         }
         Some(Label { text, suffix })
@@ -346,16 +367,11 @@ impl Numbering {
 
 /// A list number in the given format.
 pub fn format_number(n: u32, format: Format) -> String {
-    let model = match format {
-        Format::None => return String::new(),
-        Format::DecimalZero if n < 10 => return format!("0{n}"),
-        Format::Decimal | Format::DecimalZero | Format::Bullet => NumberFormat::Decimal,
-        Format::LowerLetter => NumberFormat::LowerLetter,
-        Format::UpperLetter => NumberFormat::UpperLetter,
-        Format::LowerRoman => NumberFormat::LowerRoman,
-        Format::UpperRoman => NumberFormat::UpperRoman,
-    };
-    model.format(n)
+    match format {
+        Format::None => String::new(),
+        Format::Bullet => n.to_string(),
+        Format::Number(f) => f.format(n),
+    }
 }
 
 #[cfg(test)]
@@ -388,7 +404,7 @@ mod tests {
     fn labels(n: &mut Numbering, items: &[(&str, u8)]) -> Vec<String> {
         items
             .iter()
-            .map(|&(id, level)| n.next(id, level).unwrap().text)
+            .map(|&(id, level)| n.next(id, level, |c| c).unwrap().text)
             .collect()
     }
 
@@ -402,7 +418,7 @@ mod tests {
             ),
             ["1.", "1.a)", "1.b)", "i.", "2.", "2.a)"]
         );
-        assert_eq!(n.next("1", 2).unwrap().suffix, Suffix::Space);
+        assert_eq!(n.next("1", 2, |c| c).unwrap().suffix, Suffix::Space);
         assert_eq!(n.level("1", 0).unwrap().para.indent_left, Some(36.0));
     }
 
@@ -418,15 +434,55 @@ mod tests {
     #[test]
     fn keeps_bullet_text_as_written() {
         let mut n = numbering(OUTLINE);
-        assert_eq!(n.next("3", 0).unwrap().text, "\u{F0B7}");
-        assert!(n.next("9", 0).is_none());
+        assert_eq!(n.next("3", 0, |c| c).unwrap().text, "\u{F0B7}");
+        assert!(n.next("9", 0, |c| c).is_none());
+    }
+
+    #[test]
+    fn reads_the_formats_the_fonts_can_show() {
+        let level = |format: &str| {
+            let body = format!(
+                r#"<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="2"/><w:numFmt w:val="{format}"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#
+            );
+            let mut n = numbering(&body);
+            let label = n.next("1", 0, |c| c).unwrap().text;
+            let unsupported = n
+                .abstracts
+                .values()
+                .any(|a| a.levels.iter().flatten().any(|l| l.unsupported));
+            (label, unsupported)
+        };
+        assert_eq!(level("ordinalText"), ("Second.".to_owned(), false));
+        assert_eq!(level("russianUpper"), ("Б.".to_owned(), false));
+        assert_eq!(level("chicago"), ("\u{2020}.".to_owned(), false));
+        assert_eq!(level("decimalHalfWidth"), ("2.".to_owned(), false));
+        // Digits the fonts can't enclose stay decimal, and are reported.
+        assert_eq!(level("decimalEnclosedCircle"), ("2.".to_owned(), true));
     }
 
     #[test]
     fn formats_numbers_like_word() {
-        assert_eq!(format_number(28, Format::LowerLetter), "bb");
-        assert_eq!(format_number(1994, Format::UpperRoman), "MCMXCIV");
-        assert_eq!(format_number(7, Format::DecimalZero), "07");
-        assert_eq!(format_number(0, Format::UpperLetter), "");
+        assert_eq!(NumberFormat::LowerLetter.format(28), "bb");
+        assert_eq!(NumberFormat::UpperRoman.format(1994), "MCMXCIV");
+        assert_eq!(NumberFormat::DecimalZero.format(7), "07");
+        assert_eq!(NumberFormat::UpperLetter.format(0), "");
+        assert_eq!(NumberFormat::Ordinal.format(1), "1st");
+        assert_eq!(NumberFormat::Ordinal.format(12), "12th");
+        assert_eq!(NumberFormat::Ordinal.format(23), "23rd");
+        assert_eq!(NumberFormat::Ordinal.format(111), "111th");
+        assert_eq!(NumberFormat::CardinalText.format(21), "Twenty-one");
+        assert_eq!(
+            NumberFormat::CardinalText.format(1101),
+            "One thousand one hundred one"
+        );
+        assert_eq!(NumberFormat::OrdinalText.format(12), "Twelfth");
+        assert_eq!(NumberFormat::OrdinalText.format(40), "Fortieth");
+        assert_eq!(NumberFormat::OrdinalText.format(103), "One hundred third");
+        assert_eq!(NumberFormat::Hex.format(255), "FF");
+        assert_eq!(NumberFormat::Chicago.format(6), "\u{2020}\u{2020}");
+        assert_eq!(NumberFormat::NumberInDash.format(3), "- 3 -");
+        assert_eq!(NumberFormat::RussianLower.format(10), "к");
+        assert_eq!(NumberFormat::RussianLower.format(30), "аа");
+        assert_eq!(NumberFormat::RussianUpper.format(31), "ББ");
     }
 }
