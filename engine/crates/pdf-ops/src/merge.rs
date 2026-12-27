@@ -1,12 +1,13 @@
 //! Merge: all pages of every input, in input order.
 
-use crate::{Error, Files, NamedDests, Output, PageSpec};
+use crate::{Error, Files, NamedDests, Output, PageLabels, PageSpec};
 
 /// Combine every page of every file, in the order given.
 ///
 /// Each file's bookmarks follow the previous file's, and its form fields
 /// come along; a field whose name an earlier file took gets a numbered one
-/// (`name_2`), so the two don't share a value.
+/// (`name_2`), so the two don't share a value. Each page keeps its page
+/// label; a file without labels counts its own pages from 1.
 ///
 /// Errors: [`Error::NoInput`] for zero files, or the first file that fails to open.
 pub fn merge(files: &Files) -> Result<Vec<u8>, Error> {
@@ -18,8 +19,9 @@ pub fn merge(files: &Files) -> Result<Vec<u8>, Error> {
         let src = files.open(index)?;
         let all: Vec<PageSpec> = (0..src.pages().len()).map(PageSpec::from).collect();
         let dests = NamedDests::new(&src);
+        let labels = PageLabels::new(&src);
         let mut importer = out.importer(&src);
-        importer.bookmarks_and_forms(&dests);
+        importer.bookmarks_and_forms(&dests, &labels);
         importer.pages(&all);
         importer.finish();
     }

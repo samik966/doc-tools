@@ -42,7 +42,7 @@
 
 ## Known limitations
 
-- Merge and split carry bookmarks and form fields (ADR 0023), not page labels, tags, layers or attachments. Links to pages left out of a part become null. Form scripts aren't updated for fields renamed in a merge.
+- Merge and split carry bookmarks, form fields and page labels (ADR 0023), not tags, layers or attachments. Links to pages left out of a part become null. Form scripts aren't updated for fields renamed in a merge.
 - Text stamps (page numbers, watermark) cover Latin, Greek, Cyrillic and Vietnamese (ADR 0020) and the scripts that need shaping: Indic, Sinhala, Thai, Lao, Khmer, Myanmar, Arabic and Hebrew (ADR 0021), and Chinese, Japanese and Korean (ADR 0022), horizontal only. Urdu is drawn in Naskh, not Nastaliq.
 - Filling forms (ADR 0024) doesn't run form scripts, so calculated fields aren't updated; signature fields take a signature picture over them (ADR 0026), not a digital signature. In tagged PDFs, locked answers aren't tagged, so screen readers skip them.
 - Legacy `.doc` (pre-2007 binary) isn't supported.

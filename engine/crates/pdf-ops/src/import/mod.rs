@@ -8,10 +8,11 @@
 //! Operations that keep a whole document (rotate, stamp, compress) also copy
 //! the document-level catalog entries (bookmarks, forms, names, page labels)
 //! with [`Importer::catalog`]. Those that combine or divide documents (merge,
-//! split) carry the bookmarks and form fields of the pages they copy with
-//! [`Importer::bookmarks_and_forms`].
+//! split) carry the bookmarks, form fields and page labels of the pages they
+//! copy with [`Importer::bookmarks_and_forms`].
 
 mod forms;
+mod labels;
 mod outline;
 
 pub(crate) use forms::text as text_string;
@@ -33,6 +34,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 pub(crate) use forms::Form;
+pub use labels::PageLabels;
 pub(crate) use outline::Item;
 pub use outline::NamedDests;
 
@@ -109,6 +111,10 @@ pub struct Output {
     outline: Vec<Item>,
     /// Form fields gathered from the sources, written by [`Output::finish`].
     form: Form,
+    /// The page labels of the pages carried, one per page, written by
+    /// [`Output::finish`] when a source had any.
+    labels: Vec<labels::Label>,
+    labelled: bool,
     /// AES left to the caller.
     later: Later,
 }
@@ -165,6 +171,8 @@ impl Output {
             has_id: false,
             outline: Vec::new(),
             form: Form::default(),
+            labels: Vec::new(),
+            labelled: false,
             later: Later::default(),
         }
     }
@@ -258,6 +266,7 @@ impl Output {
             copy_catalog: false,
             skip_catalog: &[],
             carry: false,
+            labels: None,
             form_pending: false,
             rewrites: Rewrites::default(),
             replaced: None,
@@ -284,6 +293,15 @@ impl Output {
             }
             if let Some(form) = form {
                 catalog.insert(Name(b"AcroForm")).primitive(form);
+            }
+            // Only when every page has its label: pages added otherwise
+            // have none to give.
+            if self.labelled && self.labels.len() == self.kids.len() {
+                labels::write(
+                    catalog.insert(Name(b"PageLabels")),
+                    &self.labels,
+                    self.crypt.as_mut(),
+                );
             }
         }
         self.pdf
@@ -343,6 +361,8 @@ pub struct Importer<'a> {
     skip_catalog: &'a [&'a [u8]],
     /// Carry the bookmarks and form fields of the pages written.
     carry: bool,
+    /// The source's page labels, when carrying.
+    labels: Option<&'a PageLabels>,
     /// The form is still to be gathered, at the first pages written.
     form_pending: bool,
     rewrites: Rewrites<'a>,
@@ -466,8 +486,8 @@ impl<'a> Importer<'a> {
     /// They are copied only when no source page was written twice, into an
     /// output that had no pages before: most refer to pages by object, which
     /// follows a page wherever it lands, and references to pages left out
-    /// become null. Page labels refer to pages by index, so they are copied
-    /// only when every page was written in order.
+    /// become null. Page labels refer to pages by index: in a new order,
+    /// they are written anew, each page with its own label.
     pub fn catalog(&mut self) {
         self.copy_catalog = true;
     }
@@ -478,10 +498,12 @@ impl<'a> Importer<'a> {
     /// name an earlier source took gets a numbered one, so fields of
     /// different documents don't share a value. Named destinations (`dests`,
     /// read once per source), in bookmarks and links, are written as the
-    /// destination they name. Call before [`Importer::pages`]; the form is
+    /// destination they name. Each page takes its label from `labels`, also
+    /// read once per source. Call before [`Importer::pages`]; the form is
     /// gathered from the pages of its first call.
-    pub fn bookmarks_and_forms(&mut self, dests: &'a NamedDests<'a>) {
+    pub fn bookmarks_and_forms(&mut self, dests: &'a NamedDests<'a>, labels: &'a PageLabels) {
         self.carry = true;
+        self.labels = Some(labels);
         self.form_pending = true;
         self.rewrites.dests = Some(dests);
     }
@@ -545,6 +567,14 @@ impl<'a> Importer<'a> {
             self.write_info();
         }
         if self.carry {
+            // Page labels follow their pages (a file without any counts its
+            // own pages from 1).
+            if let Some(labels) = self.labels {
+                self.out.labelled |= labels.any();
+                for &index in &self.order {
+                    self.out.labels.push(labels.label(index));
+                }
+            }
             // Forms first: they decide which objects are left out.
             self.gather_outline();
         }
@@ -647,9 +677,23 @@ impl<'a> Importer<'a> {
             // Perms (signatures) and the old page tree no longer apply; Threads
             // point at page beads, which aren't copied.
             if matches!(key.as_ref(), b"Type" | b"Pages" | b"Perms" | b"Threads")
-                || (key.as_ref() == b"PageLabels" && !in_order)
                 || self.skip_catalog.contains(&key.as_ref())
             {
+                continue;
+            }
+            // Page labels count pages by index: in a new order, each page
+            // takes its own label along.
+            if key.as_ref() == b"PageLabels" && !in_order {
+                let source = PageLabels::new(self.src);
+                if source.any() {
+                    let labels: Vec<labels::Label> =
+                        self.order.iter().map(|&i| source.label(i)).collect();
+                    labels::write(
+                        out.insert(Name(b"PageLabels")),
+                        &labels,
+                        ctx.crypt.as_deref_mut(),
+                    );
+                }
                 continue;
             }
             match value {
@@ -1433,7 +1477,8 @@ mod tests {
         assert!(catalog_has(&whole, b"PageMode"));
         assert!(catalog_has(&whole, b"PageLabels"));
 
-        // Reordered or partial: kept, but page labels count pages by index.
+        // Reordered or partial: kept, and page labels written anew for the
+        // pages in their new places.
         for pages in [[spec(1, 0), spec(0, 0)].as_slice(), &[spec(1, 0)]] {
             let pdf = run(&linked(), |i| {
                 i.catalog();
@@ -1441,7 +1486,7 @@ mod tests {
             });
             qpdf_check(&pdf);
             assert!(catalog_has(&pdf, b"PageMode"));
-            assert!(!catalog_has(&pdf, b"PageLabels"));
+            assert!(catalog_has(&pdf, b"PageLabels"));
         }
 
         let repeated = run(&linked(), |i| {

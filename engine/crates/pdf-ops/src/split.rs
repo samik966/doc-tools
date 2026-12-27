@@ -1,13 +1,14 @@
 //! Split: one new PDF per group of pages. Also covers extracting and deleting
 //! pages (a single group).
 
-use crate::{Error, Files, NamedDests, Output, PageSpec};
+use crate::{Error, Files, NamedDests, Output, PageLabels, PageSpec};
 
 /// Build one PDF per group of 0-based page indices, in the order given.
 /// A page may appear in several groups, or twice in one.
 ///
 /// Each part keeps the bookmarks that lead to its pages, with the headings
-/// above them, and the form fields with a widget on them.
+/// above them, the form fields with a widget on them, and its pages' page
+/// labels.
 ///
 /// Errors: [`Error::NoInput`] without a file, the file's open error,
 /// [`Error::NoPages`] for no groups or an empty group, and
@@ -25,6 +26,7 @@ pub fn split(file: &Files, groups: &[Vec<usize>]) -> Result<Vec<Vec<u8>>, Error>
         return Err(Error::PageOutOfRange { page, count });
     }
     let dests = NamedDests::new(&src);
+    let labels = PageLabels::new(&src);
     Ok(groups
         .iter()
         .map(|group| {
@@ -33,7 +35,7 @@ pub fn split(file: &Files, groups: &[Vec<usize>]) -> Result<Vec<Vec<u8>>, Error>
             // is held until all are done, so each drops its spare capacity.
             let mut out = Output::new();
             let mut importer = out.importer(&src);
-            importer.bookmarks_and_forms(&dests);
+            importer.bookmarks_and_forms(&dests, &labels);
             importer.pages(&specs);
             importer.finish();
             let mut part = out.finish();
