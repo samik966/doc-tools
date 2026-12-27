@@ -15,7 +15,7 @@ use typeset::font::{FaceId, Family};
 use typeset::model::{
     Align, Block, Field, FieldKind, Inline, LineSpacing, Link, NumberFormat, Offset, PageNumbering,
     PageSetup, Paragraph, ParagraphStyle, PerPage, Position, RunStyle, Section, SectionStart,
-    Sides, TabAlign, TabStop, Table, VFrom, Wrap, WrapSide,
+    TabAlign, TabStop, Table, VFrom,
 };
 
 /// The largest first page number Word accepts.
@@ -801,11 +801,7 @@ impl<'a> Walker<'a> {
                     y: Offset::At(0.0),
                     y_from: VFrom::Line,
                     behind: false,
-                    // Below any picture text flows beside.
-                    wrap: Some(Wrap {
-                        side: WrapSide::Neither,
-                        dist: Sides::default(),
-                    }),
+                    wrap: None,
                 };
                 // One line exactly the picture's height, which is drawn at its top.
                 self.wrapped.push(Paragraph {
