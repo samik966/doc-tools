@@ -936,17 +936,28 @@ fn reads_pictures_in_the_line_floating_and_wrapped() {
         "rIdOther",
         "",
     );
-    // Text beside it, on its left; by its line, taken from the paragraph.
+    // Text beside it, on its left.
     let beside = drawing(
         r#"anchor behindDoc="0" distT="12700" distB="25400" distL="38100" distR="50800""#,
-        r#"<wp:positionH relativeFrom="margin"><wp:posOffset>127000</wp:posOffset></wp:positionH><wp:positionV relativeFrom="line"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:wrapTight wrapText="left"><wp:wrapPolygon edited="0"/></wp:wrapTight>"#,
+        r#"<wp:positionH relativeFrom="margin"><wp:posOffset>127000</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:wrapTight wrapText="left"><wp:wrapPolygon edited="0"/></wp:wrapTight>"#,
         "rIdOther",
         "",
+    );
+    // Above its paragraph, or by its line: a line of its own.
+    let above = drawing(
+        r#"anchor behindDoc="0""#,
+        r#"<wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>-127000</wp:posOffset></wp:positionV><wp:wrapSquare wrapText="bothSides"/>"#,
+        "rIdOther",
+        "",
+    );
+    let by_line = above.replace(
+        r#"relativeFrom="paragraph"><wp:posOffset>-127000"#,
+        r#"relativeFrom="line"><wp:posOffset>0"#,
     );
     let chart = r#"<w:r><w:drawing><wp:inline><wp:extent cx="100" cy="100"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"/></a:graphic></wp:inline></w:drawing></w:r>"#;
     let vml = r#"<w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="width:96px;height:36pt"><v:imagedata r:id="rIdImg"/></v:shape></w:pict></w:r>"#;
     let body = format!(
-        r#"<w:p {WP}><w:r><w:t>Text</w:t></w:r>{inline}{behind}</w:p><w:p {WP}><w:r><w:t>Beside</w:t></w:r>{wrapped}{chart}{vml}{beside}</w:p>"#
+        r#"<w:p {WP}><w:r><w:t>Text</w:t></w:r>{inline}{behind}</w:p><w:p {WP}><w:r><w:t>Beside</w:t></w:r>{wrapped}{chart}{vml}{beside}{above}{by_line}</w:p>"#
     );
     let file = package(
         &body,
@@ -971,7 +982,7 @@ fn reads_pictures_in_the_line_floating_and_wrapped() {
     let ps = paragraphs(&doc);
     assert_eq!(
         ps.iter().map(|p| text(p)).collect::<Vec<_>>(),
-        ["Text**", "*", "Beside**"]
+        ["Text**", "*", "*", "*", "Beside**"]
     );
     let picture = |image, (width, height)| Picture {
         image,
@@ -1020,6 +1031,10 @@ fn reads_pictures_in_the_line_floating_and_wrapped() {
         ps[1].inlines[0],
         Inline::Float(p, Position { x: Offset::Center, x_from: HFrom::Margin, .. }, None) if p.image == 1
     ));
+    assert!(ps[2..4]
+        .iter()
+        .all(|p| p.style.line == LineSpacing::Exact(72.0)));
+    let ps = [ps[0], ps[1], ps[4]];
     assert!(matches!(ps[2].inlines[1], Inline::Picture(p, _) if p == picture(0, (72.0, 36.0))));
     assert_eq!(
         ps[2].inlines[2],

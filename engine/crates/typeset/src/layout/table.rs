@@ -589,6 +589,26 @@ mod tests {
     }
 
     #[test]
+    fn a_table_and_a_rows_end_go_below_a_picture_beside_text() {
+        use crate::model::{Offset, WrapSide};
+        let tall =
+            || super::super::tests::beside(3, Offset::Start, (100.0, 200.0), WrapSide::Wider);
+        let t = table(&[468.0], vec![row(vec![cell("Below")])]);
+        let out = laid(vec![Block::Paragraph(tall()), Block::Table(t)]);
+        let below = lines(&out, 0)[1];
+        assert!(below.0 > 72.0 + 200.0 && (below.1 - 72.0 - PAD).abs() < 0.01);
+        // In a cell, the row is as tall as the picture.
+        let mut first = cell("");
+        first.blocks = vec![Block::Paragraph(tall())];
+        let t = table(
+            &[468.0],
+            vec![row(vec![first]), row(vec![cell("Next row")])],
+        );
+        let out = laid(vec![Block::Table(t)]);
+        assert!(lines(&out, 0)[1].0 > 72.0 + 200.0);
+    }
+
+    #[test]
     fn places_cells_on_the_grid_columns() {
         let t = table(&[100.0, 200.0], vec![row(vec![cell("A"), cell("B")])]);
         let laid = laid(vec![Block::Table(t)]);

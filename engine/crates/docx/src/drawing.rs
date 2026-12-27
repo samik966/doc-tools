@@ -167,12 +167,17 @@ fn anchor(frame: &Element) -> Place {
         (x, x_from, y, y_from) = (at("x"), HFrom::Page, at("y"), VFrom::Page);
     }
     let space = |name| emu(frame.attr(Ns::None, name)).unwrap_or(0.0).max(0.0);
-    // Text flows beside a picture that moves with its paragraph; it goes
-    // around the picture's box, the outline of a tight wrap aside.
+    // Text flows beside a picture placed from its paragraph's top, at or
+    // below it; it goes around the picture's box, the outline of a tight
+    // wrap aside. Text measured before it can't move, so one reaching above
+    // its paragraph gets a line of its own.
     let beside = ["wrapSquare", "wrapTight", "wrapThrough"]
         .iter()
         .find_map(|w| frame.child(Ns::Wp, w))
-        .filter(|_| matches!(y_from, VFrom::Paragraph | VFrom::Line));
+        .filter(|_| {
+            y_from == VFrom::Paragraph
+                && (y == Offset::Start || matches!(y, Offset::At(d) if d >= 0.0))
+        });
     if let Some(wrap) = beside {
         let side = match wrap.attr(Ns::None, "wrapText") {
             Some("left") => WrapSide::Left,
@@ -183,8 +188,7 @@ fn anchor(frame: &Element) -> Place {
             x,
             x_from,
             y,
-            // Taken from the paragraph's top, where the text beside starts.
-            y_from: VFrom::Paragraph,
+            y_from,
             behind: false,
             wrap: Some(Wrap {
                 side,
