@@ -9,7 +9,7 @@ use crate::font::{FaceId, Font};
 use crate::model::{
     collect_paragraphs, Align, Baseline, Block, Document, Field, FieldKind, HFrom, Inline,
     LineSpacing, NumberFormat, Offset, PageSetup, Paragraph, ParagraphStyle, PerPage, Picture,
-    Position, RunStyle, Section, SectionStart, TabAlign, TabStop, Table, VFrom,
+    Position, RunStyle, Section, SectionStart, TabAlign, TabStop, Table, VFrom, WrapSide,
 };
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::Rc;
@@ -244,6 +244,45 @@ struct Line {
     /// Ends with a page break / is the paragraph's last line.
     page_break: bool,
     last: bool,
+    /// Room the pictures beside it take at its left and right.
+    inset: (f32, f32),
+    /// Space above it, to clear a picture it can't go beside.
+    gap: f32,
+}
+
+/// Text narrower than this beside a picture goes below it instead.
+const MIN_BESIDE: f32 = 36.0;
+
+/// A picture's box that text flows beside, its distance included: across
+/// the text area from its left edge, and down from a paragraph's first
+/// line.
+#[derive(Debug, Clone, Copy)]
+struct Beside {
+    left: f32,
+    right: f32,
+    top: f32,
+    bottom: f32,
+    side: WrapSide,
+}
+
+impl Beside {
+    /// The room it takes from a line running from `start` to `end`, at the
+    /// left and right; `None` when the side text goes on has none.
+    fn room(&self, start: f32, end: f32) -> Option<(f32, f32)> {
+        if self.right <= start || self.left >= end {
+            return Some((0.0, 0.0));
+        }
+        let (before, after) = (self.left - start, end - self.right);
+        let side = match self.side {
+            WrapSide::Wider if before > after => WrapSide::Left,
+            WrapSide::Wider => WrapSide::Right,
+            side => side,
+        };
+        match side {
+            WrapSide::Left => (before > 0.0).then_some((0.0, end - self.left)),
+            _ => (after > 0.0).then_some((self.right - start, 0.0)),
+        }
+    }
 }
 
 /// Metrics of a style for line height: (ascent incl. line gap, descent), in points.
@@ -445,10 +484,129 @@ fn segment(items: &[Item], decimal: bool) -> f32 {
         .sum()
 }
 
-/// Break items into lines within `frame`.
-fn break_lines(items: &[Item], frame: &Frame) -> Vec<Line> {
-    let mut lines = Vec::new();
+/// The line of items from `start`, `width` wide from `left`.
+fn one_line(
+    items: &[Item],
+    frame: &Frame,
+    start: usize,
+    first: bool,
+    width: f32,
+    left: f32,
+) -> Line {
+    let mut xs = Vec::new();
+    let mut ws = Vec::new();
+    let mut leaders = Vec::new();
+    let mut x = 0.0f32;
+    let mut last_ok = None;
+    let mut end = items.len();
+    let mut page_break = false;
+    let mut i = start;
+    while let Some(item) = items.get(i) {
+        if i > start && item.mandatory {
+            end = i;
+            break;
+        }
+        if i > start && item.allowed {
+            // Breaking after a soft hyphen needs room for the hyphen.
+            let hyphen = items
+                .get(i - 1)
+                .filter(|it| it.kind == Kind::SoftHyphen)
+                .map_or(0.0, |it| it.hyphen);
+            if x + hyphen <= width + 0.01 {
+                last_ok = Some(i);
+            }
+        }
+        let w = if item.kind == Kind::Tab {
+            let pos = left + x;
+            let stop = frame.stop(pos, first);
+            let rest = items.get(i + 1..).unwrap_or(&[]);
+            let w = match stop.align {
+                TabAlign::Left => stop.pos - pos,
+                TabAlign::Center => stop.pos - pos - segment(rest, false) / 2.0,
+                TabAlign::Right => stop.pos - pos - segment(rest, false),
+                TabAlign::Decimal => stop.pos - pos - segment(rest, true),
+            }
+            .max(0.0);
+            if let Some(leader) = stop.leader.filter(|_| w > 0.0) {
+                leaders.push((i - start, leader));
+            }
+            w
+        } else {
+            item.width
+        };
+        if i > start && item.kind != Kind::Space && x + w > width + 0.01 {
+            end = last_ok.unwrap_or(i);
+            break;
+        }
+        xs.push(x);
+        ws.push(w);
+        x += w;
+        if matches!(item.kind, Kind::LineBreak | Kind::PageBreak) {
+            page_break = item.kind == Kind::PageBreak;
+            end = i + 1;
+            break;
+        }
+        i += 1;
+    }
+    xs.truncate(end - start);
+    ws.truncate(end - start);
+    leaders.retain(|&(n, _)| n < end - start);
+    let mut content_end = end;
+    while content_end > start
+        && items
+            .get(content_end - 1)
+            .is_some_and(|it| matches!(it.kind, Kind::Space | Kind::LineBreak | Kind::PageBreak))
+    {
+        content_end -= 1;
+    }
+    let content_width = if content_end > start {
+        let last = content_end - 1 - start;
+        xs.get(last).copied().unwrap_or(0.0) + ws.get(last).copied().unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    // Ending at a soft hyphen shows a hyphen, if it fits: a word broken
+    // there only because nothing else fit goes without.
+    let hyphen_width = items
+        .get(content_end.wrapping_sub(1))
+        .filter(|it| {
+            end < items.len()
+                && content_end == end
+                && content_end > start
+                && it.kind == Kind::SoftHyphen
+                && it.hyphen > 0.0
+                && content_width + it.hyphen <= width + 0.01
+        })
+        .map(|it| it.hyphen);
+    let hyphen = hyphen_width.is_some();
+    let width_used = content_width + hyphen_width.unwrap_or(0.0);
+    Line {
+        start,
+        content_end,
+        end,
+        xs,
+        ws,
+        width: width_used,
+        leaders,
+        hyphen,
+        page_break,
+        last: false,
+        inset: (0.0, 0.0),
+        gap: 0.0,
+    }
+}
+
+/// Break items into lines within `frame`, beside the pictures in `beside`
+/// (from the first line's top); `height` measures a line.
+fn break_lines(
+    items: &[Item],
+    frame: &Frame,
+    beside: &[Beside],
+    height: impl Fn(&Line) -> f32,
+) -> Vec<Line> {
+    let mut lines: Vec<Line> = Vec::new();
     let mut start = 0;
+    let mut y = 0.0;
     while start < items.len() || lines.is_empty() {
         let first = lines.is_empty();
         let slot = usize::from(!first);
@@ -456,105 +614,47 @@ fn break_lines(items: &[Item], frame: &Frame) -> Vec<Line> {
             frame.avail.get(slot).copied().unwrap_or(0.0),
             frame.origin.get(slot).copied().unwrap_or(0.0),
         );
-        let mut xs = Vec::new();
-        let mut ws = Vec::new();
-        let mut leaders = Vec::new();
-        let mut x = 0.0f32;
-        let mut last_ok = None;
-        let mut end = items.len();
-        let mut page_break = false;
-        let mut i = start;
-        while let Some(item) = items.get(i) {
-            if i > start && item.mandatory {
-                end = i;
-                break;
-            }
-            if i > start && item.allowed {
-                // Breaking after a soft hyphen needs room for the hyphen.
-                let hyphen = items
-                    .get(i - 1)
-                    .filter(|it| it.kind == Kind::SoftHyphen)
-                    .map_or(0.0, |it| it.hyphen);
-                if x + hyphen <= width + 0.01 {
-                    last_ok = Some(i);
-                }
-            }
-            let w = if item.kind == Kind::Tab {
-                let pos = left + x;
-                let stop = frame.stop(pos, first);
-                let rest = items.get(i + 1..).unwrap_or(&[]);
-                let w = match stop.align {
-                    TabAlign::Left => stop.pos - pos,
-                    TabAlign::Center => stop.pos - pos - segment(rest, false) / 2.0,
-                    TabAlign::Right => stop.pos - pos - segment(rest, false),
-                    TabAlign::Decimal => stop.pos - pos - segment(rest, true),
-                }
-                .max(0.0);
-                if let Some(leader) = stop.leader.filter(|_| w > 0.0) {
-                    leaders.push((i - start, leader));
-                }
-                w
-            } else {
-                item.width
+        let mut line = one_line(items, frame, start, first, width, left);
+        // A line beside a picture is broken again in the room left; with
+        // too little room, it moves below the picture.
+        let mut gap = 0.0f32;
+        for _ in 0..=beside.len() {
+            let h = height(&line);
+            let near = || {
+                beside
+                    .iter()
+                    .filter(move |b| b.top < y + gap + h && y + gap < b.bottom)
             };
-            if i > start && item.kind != Kind::Space && x + w > width + 0.01 {
-                end = last_ok.unwrap_or(i);
-                break;
+            let mut inset = (0.0f32, 0.0f32);
+            let mut blocked = false;
+            for cut in near().map(|b| b.room(left, left + width)) {
+                match cut {
+                    Some(cut) => inset = (inset.0.max(cut.0), inset.1.max(cut.1)),
+                    None => blocked = true,
+                }
             }
-            xs.push(x);
-            ws.push(w);
-            x += w;
-            if matches!(item.kind, Kind::LineBreak | Kind::PageBreak) {
-                page_break = item.kind == Kind::PageBreak;
-                end = i + 1;
-                break;
+            if blocked || width - inset.0 - inset.1 < MIN_BESIDE.min(width) {
+                // Below the pictures beside it; checked again there.
+                gap = near().map(|b| b.bottom - y).fold(gap, f32::max);
+                continue;
             }
-            i += 1;
+            if inset != (0.0, 0.0) {
+                line = one_line(
+                    items,
+                    frame,
+                    start,
+                    first,
+                    width - inset.0 - inset.1,
+                    left + inset.0,
+                );
+                line.inset = inset;
+            }
+            break;
         }
-        xs.truncate(end - start);
-        ws.truncate(end - start);
-        leaders.retain(|&(n, _)| n < end - start);
-        let mut content_end = end;
-        while content_end > start
-            && items.get(content_end - 1).is_some_and(|it| {
-                matches!(it.kind, Kind::Space | Kind::LineBreak | Kind::PageBreak)
-            })
-        {
-            content_end -= 1;
-        }
-        let content_width = if content_end > start {
-            let last = content_end - 1 - start;
-            xs.get(last).copied().unwrap_or(0.0) + ws.get(last).copied().unwrap_or(0.0)
-        } else {
-            0.0
-        };
-        // Ending at a soft hyphen shows a hyphen, if it fits: a word broken
-        // there only because nothing else fit goes without.
-        let hyphen_width = items
-            .get(content_end.wrapping_sub(1))
-            .filter(|it| {
-                end < items.len()
-                    && content_end == end
-                    && content_end > start
-                    && it.kind == Kind::SoftHyphen
-                    && it.hyphen > 0.0
-                    && content_width + it.hyphen <= width + 0.01
-            })
-            .map(|it| it.hyphen);
-        let hyphen = hyphen_width.is_some();
-        let width_used = content_width + hyphen_width.unwrap_or(0.0);
-        lines.push(Line {
-            start,
-            content_end,
-            end,
-            xs,
-            ws,
-            width: width_used,
-            leaders,
-            hyphen,
-            page_break,
-            last: false,
-        });
+        line.gap = gap;
+        y += gap + height(&line);
+        let end = line.end;
+        lines.push(line);
         if end == start {
             break;
         }
@@ -577,6 +677,8 @@ fn break_lines(items: &[Item], frame: &Frame) -> Vec<Line> {
             hyphen: false,
             page_break: false,
             last: false,
+            inset: (0.0, 0.0),
+            gap: 0.0,
         });
     }
     if let Some(line) = lines.last_mut() {
@@ -1057,6 +1159,10 @@ impl Measured<'_> {
     }
 }
 
+/// Measure a paragraph. `beside` holds the boxes of earlier paragraphs'
+/// pictures that text flows beside, from where this paragraph's space
+/// before starts; it is left holding them, and this paragraph's, from
+/// where the next one's starts.
 fn measure<'a>(
     fonts: &Fonts,
     layout: &mut Layout,
@@ -1064,10 +1170,31 @@ fn measure<'a>(
     paragraph: &'a Paragraph,
     (before, after): (f32, f32),
     values: FieldValues,
+    beside: &mut Vec<Beside>,
 ) -> Measured<'a> {
     let style = &paragraph.style;
     let (items, floats, notes) = items(fonts, paragraph, layout, values);
     let base = setup.width - setup.left - setup.right - style.indent_left - style.indent_right;
+    move_beside(beside, before);
+    for &(_, picture, position, _) in &floats {
+        let Some(wrap) = position
+            .wrap
+            .filter(|_| position.y_from == VFrom::Paragraph)
+        else {
+            continue;
+        };
+        let (left, width) = across(setup, position.x_from);
+        let x = offset(position.x, left, width, picture.width) - setup.left;
+        let y = offset(position.y, 0.0, 0.0, picture.height);
+        beside.push(Beside {
+            left: x - wrap.dist.left,
+            right: x + picture.width + wrap.dist.right,
+            top: y - wrap.dist.top,
+            bottom: y + picture.height + wrap.dist.bottom,
+            side: wrap.side,
+        });
+    }
+    let height = |line: &Line| line_height(fonts, &items, line, None, style.line).0;
     let lines = break_lines(
         &items,
         &Frame {
@@ -1077,19 +1204,23 @@ fn measure<'a>(
             tabs: &style.tabs,
             tab_stop: setup.tab_stop,
         },
+        beside,
+        height,
     );
-    let heights = lines
+    let heights: Vec<(f32, f32)> = lines
         .iter()
         .map(|line| {
-            line_height(
+            let (h, b) = line_height(
                 fonts,
                 &items,
                 line,
                 line.last.then_some(&paragraph.mark),
                 style.line,
-            )
+            );
+            (h + line.gap, b + line.gap)
         })
         .collect();
+    move_beside(beside, heights.iter().map(|&(h, _)| h).sum::<f32>() + after);
     Measured {
         paragraph,
         items,
@@ -1100,6 +1231,18 @@ fn measure<'a>(
         before,
         after,
     }
+}
+
+/// Move the boxes in `beside` up by `by`, dropping those passed.
+fn move_beside(beside: &mut Vec<Beside>, by: f32) {
+    if beside.is_empty() {
+        return;
+    }
+    for b in beside.iter_mut() {
+        b.top -= by;
+        b.bottom -= by;
+    }
+    beside.retain(|b| b.bottom > 0.0);
 }
 
 /// Lines at the start or end of a paragraph that can't be parted: with
@@ -1298,11 +1441,20 @@ fn measure_blocks<'a>(
     values: FieldValues,
 ) -> Vec<Piece<'a>> {
     let mut pieces = Vec::new();
+    let mut beside = Vec::new();
     for stretch in stretches(blocks) {
         match stretch {
             Stretch::Paragraphs(ps) => {
                 for (i, p) in ps.iter().enumerate() {
-                    let m = measure(fonts, layout, setup, p, spacing(&ps, i), values);
+                    let m = measure(
+                        fonts,
+                        layout,
+                        setup,
+                        p,
+                        spacing(&ps, i),
+                        values,
+                        &mut beside,
+                    );
                     pieces.push(Piece::Paragraph(m));
                 }
             }
@@ -1607,6 +1759,7 @@ fn flow(
     // Paragraphs are measured just ahead of placement, as far as a keep
     // chain reaches, so only that stretch is held in memory.
     let mut window: VecDeque<Measured> = VecDeque::new();
+    let mut beside = Vec::new();
     let mut measured = 0;
     let mut in_chain = false;
     for i in 0..paragraphs.len() {
@@ -1625,6 +1778,7 @@ fn flow(
                     paragraph,
                     spacing(paragraphs, measured),
                     pager.values(),
+                    &mut beside,
                 ));
             }
             measured += 1;
@@ -1909,13 +2063,15 @@ fn emit_line(
     let style = &m.paragraph.style;
     let setup = pager.setup;
     let first = line.start == 0;
-    let indent = style.indent_left + if first { style.first_line } else { 0.0 };
+    let indent = style.indent_left + if first { style.first_line } else { 0.0 } + line.inset.0;
     let avail = setup.width
         - setup.left
         - setup.right
         - style.indent_left
         - style.indent_right
-        - if first { style.first_line } else { 0.0 };
+        - if first { style.first_line } else { 0.0 }
+        - line.inset.0
+        - line.inset.1;
     let slack = (avail - line.width).max(0.0);
     let content = m.items.get(line.start..line.content_end).unwrap_or(&[]);
     // Only spaces after the last tab stretch.
@@ -2075,12 +2231,7 @@ fn place_floats(
         .unwrap_or(0);
     let line_top = baseline - m.heights.get(index).map_or(0.0, |&(_, b)| b);
     for &(_, picture, position, link) in m.floats.iter().filter(|&&(at, ..)| in_line(at)) {
-        let (left, width) = match position.x_from {
-            HFrom::Page => (0.0, setup.width),
-            HFrom::Margin => (setup.left, setup.width - setup.left - setup.right),
-            HFrom::LeftMargin => (0.0, setup.left),
-            HFrom::RightMargin => (setup.width - setup.right, setup.right),
-        };
+        let (left, width) = across(setup, position.x_from);
         let (top, height) = match position.y_from {
             VFrom::Page => (0.0, setup.height),
             VFrom::Margin => (setup.top, setup.height - setup.top - setup.bottom),
@@ -2108,6 +2259,16 @@ fn place_floats(
                 link,
             });
         }
+    }
+}
+
+/// The left edge and width of what a picture is positioned against.
+fn across(setup: PageSetup, from: HFrom) -> (f32, f32) {
+    match from {
+        HFrom::Page => (0.0, setup.width),
+        HFrom::Margin => (setup.left, setup.width - setup.left - setup.right),
+        HFrom::LeftMargin => (0.0, setup.left),
+        HFrom::RightMargin => (setup.width - setup.right, setup.right),
     }
 }
 
@@ -2349,6 +2510,7 @@ mod tests {
             y: Offset::At(5.0),
             y_from,
             behind: false,
+            wrap: None,
         };
         let plain = document(vec![paragraph("Text", ParagraphStyle::default())]);
         let p = Paragraph {
@@ -2364,6 +2526,92 @@ mod tests {
         assert_eq!(page.runs, layout(&plain, &fonts).pages[0].runs);
         let xs: Vec<(f32, f32)> = page.images.iter().map(|i| (i.x, i.y)).collect();
         assert_eq!(xs, [(256.0, 77.0), (256.0, 77.0)]);
+    }
+
+    /// A paragraph of `words`, with a picture text flows beside on `side`,
+    /// `width` by `height` at `x` across the text area.
+    fn beside(words: usize, x: Offset, (width, height): (f32, f32), side: WrapSide) -> Paragraph {
+        use crate::model::{HFrom, Picture, Position, Sides, Wrap};
+        let picture = Picture {
+            image: 0,
+            width,
+            height,
+            crop: Sides::default(),
+        };
+        let position = Position {
+            x,
+            x_from: HFrom::Margin,
+            y: Offset::At(0.0),
+            y_from: VFrom::Paragraph,
+            behind: false,
+            wrap: Some(Wrap {
+                side,
+                dist: Sides {
+                    right: 10.0,
+                    left: 10.0,
+                    ..Sides::default()
+                },
+            }),
+        };
+        Paragraph {
+            inlines: vec![
+                Inline::Float(picture, position, None),
+                Inline::Text("word ".repeat(words), body()),
+            ],
+            ..paragraph("", ParagraphStyle::default())
+        }
+    }
+
+    #[test]
+    fn text_flows_beside_a_picture_then_below_it() {
+        let fonts = fonts();
+        let p = beside(200, Offset::At(0.0), (100.0, 50.0), WrapSide::Wider);
+        let laid = layout(&document(vec![p]), &fonts);
+        let lines = lines(&laid, &fonts);
+        // The picture's top is the first line's (72); its box, with the
+        // distance, runs from 72 to 182 across.
+        let (by, below): (Vec<&(f32, f32, f32)>, Vec<_>) =
+            lines.iter().partition(|l| l.0 < 72.0 + 50.0);
+        assert!(by.len() >= 2 && below.len() >= 2);
+        assert!(by
+            .iter()
+            .all(|l| (l.1 - 182.0).abs() < 0.01 && l.2 <= 540.01));
+        // A line whose top is beside the picture is still beside it.
+        let next = below.first().map_or(0.0, |l| l.1);
+        assert!(below.iter().skip(1).all(|l| (l.1 - 72.0).abs() < 0.01));
+        assert!((next - 182.0).abs() < 0.01 || (next - 72.0).abs() < 0.01);
+        assert_eq!(
+            laid.pages[0].images.first().map(|i| (i.x, i.y)),
+            Some((72.0, 72.0))
+        );
+    }
+
+    #[test]
+    fn text_beside_a_picture_keeps_to_the_side_asked_and_the_next_paragraph() {
+        let fonts = fonts();
+        // At the right, text on its left; taller than its paragraph.
+        let first = beside(3, Offset::End, (100.0, 200.0), WrapSide::Left);
+        let next = paragraph(&"word ".repeat(300), ParagraphStyle::default());
+        let laid = layout(&document(vec![first, next]), &fonts);
+        let lines = lines(&laid, &fonts);
+        let (by, below): (Vec<&(f32, f32, f32)>, Vec<_>) =
+            lines.iter().partition(|l| l.0 < 72.0 + 200.0);
+        assert!(by.len() >= 3, "the next paragraph goes beside it too");
+        assert!(by
+            .iter()
+            .all(|l| (l.1 - 72.0).abs() < 0.01 && l.2 <= 430.01));
+        assert!(below.iter().any(|l| l.2 > 430.01));
+    }
+
+    #[test]
+    fn text_with_too_little_room_beside_a_picture_goes_below_it() {
+        let fonts = fonts();
+        // 380 wide in the middle of 468, plus 10 each side: 34 left each side.
+        let p = beside(10, Offset::Center, (380.0, 50.0), WrapSide::Wider);
+        let laid = layout(&document(vec![p]), &fonts);
+        let lines = lines(&laid, &fonts);
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].0 > 72.0 + 50.0 && (lines[0].1 - 72.0).abs() < 0.01);
     }
 
     #[test]
@@ -2382,6 +2630,7 @@ mod tests {
             y: Offset::End,
             y_from: VFrom::BottomMargin,
             behind: false,
+            wrap: None,
         };
         let p = Paragraph {
             inlines: vec![Inline::Float(picture, corner, Some(0))],
@@ -2414,6 +2663,7 @@ mod tests {
             y: Offset::At(5.0),
             y_from: VFrom::Paragraph,
             behind: false,
+            wrap: None,
         };
         let spacer = ParagraphStyle {
             space_before: 600.0,

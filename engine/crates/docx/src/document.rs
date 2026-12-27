@@ -801,6 +801,7 @@ impl<'a> Walker<'a> {
                     y: Offset::At(0.0),
                     y_from: VFrom::Line,
                     behind: false,
+                    wrap: None,
                 };
                 // One line exactly the picture's height, which is drawn at its top.
                 self.wrapped.push(Paragraph {

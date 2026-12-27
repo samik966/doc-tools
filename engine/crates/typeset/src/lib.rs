@@ -234,6 +234,7 @@ mod tests {
             y: Offset::At(10.0),
             y_from: VFrom::Page,
             behind: true,
+            wrap: None,
         };
         let mut doc = document(vec![Paragraph {
             style: ParagraphStyle::default(),
