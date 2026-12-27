@@ -609,6 +609,45 @@ mod tests {
     }
 
     #[test]
+    fn a_cell_continued_on_a_new_page_keeps_no_gap_for_a_picture_left_behind() {
+        use crate::model::{Offset, ParagraphStyle, WrapSide};
+        // The second paragraph's line, indented 50 pt at the right, has no
+        // room beside the first's picture and goes below it.
+        let cell_with = || {
+            let mut c = cell("");
+            let next = paragraph(
+                "Continued",
+                ParagraphStyle {
+                    indent_right: 50.0,
+                    ..ParagraphStyle::default()
+                },
+            );
+            c.blocks = vec![
+                Block::Paragraph(super::super::tests::beside(
+                    1,
+                    Offset::Start,
+                    (380.0, 100.0),
+                    WrapSide::Wider,
+                )),
+                Block::Paragraph(next),
+            ];
+            c
+        };
+        let mut blocks = vec![Block::Table(table(&[468.0], vec![row(vec![cell_with()])]))];
+        let mut out = laid(blocks.clone());
+        while out.pages.len() < 2 {
+            blocks.insert(
+                0,
+                Block::Paragraph(paragraph("x", ParagraphStyle::default())),
+            );
+            out = laid(blocks.clone());
+            assert!(blocks.len() < 200);
+        }
+        let first = lines(&out, 1)[0];
+        assert!(first.0 < 72.0 + PAD + 20.0, "{first:?}");
+    }
+
+    #[test]
     fn places_cells_on_the_grid_columns() {
         let t = table(&[100.0, 200.0], vec![row(vec![cell("A"), cell("B")])]);
         let laid = laid(vec![Block::Table(t)]);

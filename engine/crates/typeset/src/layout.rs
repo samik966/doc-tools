@@ -248,9 +248,9 @@ struct Line {
     inset: (f32, f32),
     /// Space above it, to clear a picture it can't go beside.
     gap: f32,
-    /// The gap clears its own paragraph's picture, from its first line:
-    /// kept at the top of a page, where the picture goes too.
-    keep_gap: bool,
+    /// The part of the gap that clears its own paragraph's pictures, from
+    /// its first line: kept at the top of a page, where they go too.
+    keep_gap: f32,
 }
 
 /// Text narrower than this beside a picture goes below it instead.
@@ -604,8 +604,19 @@ fn one_line(
         last: false,
         inset: (0.0, 0.0),
         gap: 0.0,
-        keep_gap: false,
+        keep_gap: 0.0,
     }
+}
+
+/// Whether `line` ends inside a word, cut where no break is allowed.
+fn cut(items: &[Item], line: &Line) -> bool {
+    items
+        .get(line.end)
+        .is_some_and(|it| !it.allowed && !it.mandatory)
+        && line.end > line.start
+        && !items
+            .get(line.end - 1)
+            .is_some_and(|it| matches!(it.kind, Kind::LineBreak | Kind::PageBreak))
 }
 
 /// Break items into lines within `frame`, beside the pictures in `beside`
@@ -613,7 +624,7 @@ fn one_line(
 fn break_lines(
     items: &[Item],
     frame: &Frame,
-    beside: &[Beside],
+    mut beside: &[Beside],
     height: impl Fn(&Line) -> f32,
 ) -> Vec<Line> {
     let mut lines: Vec<Line> = Vec::new();
@@ -629,7 +640,7 @@ fn break_lines(
         let mut line = one_line(items, frame, start, first, (width, left), false);
         // A line beside a picture is broken again in the room left; with
         // too little room, it moves below the picture.
-        let (mut gap, mut keep) = (0.0f32, false);
+        let (mut gap, mut keep) = (0.0f32, 0.0f32);
         for _ in 0..=beside.len() {
             let h = height(&line);
             let near = || {
@@ -645,23 +656,37 @@ fn break_lines(
                     None => blocked = true,
                 }
             }
-            if blocked || width - inset.0 - inset.1 < MIN_BESIDE.min(width) {
+            // Broken again in the room left, unless a word is wider than it
+            // (cut where no break is allowed, which a full line didn't need).
+            let room = (width - inset.0 - inset.1, left + inset.0);
+            let narrow = room.0 >= MIN_BESIDE.min(width) && inset != (0.0, 0.0);
+            let narrowed =
+                (narrow && !blocked).then(|| one_line(items, frame, start, first, room, true));
+            if blocked
+                || room.0 < MIN_BESIDE.min(width)
+                || narrowed
+                    .as_ref()
+                    .is_some_and(|n| n.width > room.0 + 0.01 || cut(items, n) && !cut(items, &line))
+            {
                 // Below the pictures beside it; checked again there.
-                keep |= first && near().any(|b| b.own);
+                let own = near().filter(|b| b.own && first).map(|b| b.bottom - y);
+                keep = own.fold(keep, f32::max);
                 let clear = near().map(|b| b.bottom - y).fold(gap, f32::max);
                 gap = clear;
                 continue;
             }
-            if inset != (0.0, 0.0) {
-                let room = (width - inset.0 - inset.1, left + inset.0);
-                line = one_line(items, frame, start, first, room, true);
-                line.inset = inset;
+            if let Some(narrowed) = narrowed {
+                line = Line { inset, ..narrowed };
             }
             break;
         }
         (line.gap, line.keep_gap) = (gap, keep);
         y += gap + height(&line);
         let end = line.end;
+        // Pictures stay on the page a page break leaves.
+        if line.page_break {
+            beside = &[];
+        }
         lines.push(line);
         if end == start {
             break;
@@ -687,7 +712,7 @@ fn break_lines(
             last: false,
             inset: (0.0, 0.0),
             gap: 0.0,
-            keep_gap: false,
+            keep_gap: 0.0,
         });
     }
     if let Some(line) = lines.last_mut() {
@@ -1184,6 +1209,10 @@ fn measure<'a>(
     let style = &paragraph.style;
     let (items, floats, notes) = items(fonts, paragraph, layout, values);
     let base = setup.width - setup.left - setup.right - style.indent_left - style.indent_right;
+    // Pictures stay on the page a page break leaves.
+    if style.page_break_before {
+        beside.clear();
+    }
     move_beside(beside, before);
     for &(_, picture, position, _) in &floats {
         let Some(wrap) = position
@@ -1230,6 +1259,9 @@ fn measure<'a>(
             (h + line.gap, b + line.gap)
         })
         .collect();
+    if lines.iter().any(|l| l.page_break) {
+        beside.clear();
+    }
     move_beside(beside, heights.iter().map(|&(h, _)| h).sum::<f32>() + after);
     Measured {
         paragraph,
@@ -1528,6 +1560,10 @@ fn draw_flow(
                 while let (Some(line), Some(&(height, baseline))) =
                     (m.lines.get(at.line), m.heights.get(at.line))
                 {
+                    // Continued on a new page, the first line keeps no gap
+                    // for a picture left on the page before.
+                    let drop = dropped_gap(line, !drawn && from != Cursor::default());
+                    let (height, baseline) = (height - drop, baseline - drop);
                     if drawn && y + height > limit + 0.01 || Some(at) == to {
                         break 'pieces;
                     }
@@ -2026,8 +2062,8 @@ fn place_paragraph(
 /// The gap above `line` left out at the top of a page (`top`): the picture
 /// it cleared stayed on the page before.
 fn dropped_gap(line: &Line, top: bool) -> f32 {
-    if top && !line.keep_gap {
-        line.gap
+    if top {
+        line.gap - line.keep_gap
     } else {
         0.0
     }
@@ -2757,6 +2793,67 @@ mod tests {
         // The picture's box starts at 540 - 110 = 430.
         assert_eq!(lines.len(), 1);
         assert!((lines[0].2 - 430.0).abs() < 0.01, "{lines:?}");
+    }
+
+    #[test]
+    fn a_page_break_leaves_the_pictures_beside_text_behind() {
+        let fonts = fonts();
+        let tall = beside(3, Offset::Start, (100.0, 400.0), WrapSide::Wider);
+        let heading = paragraph(
+            &"word ".repeat(60),
+            ParagraphStyle {
+                page_break_before: true,
+                ..ParagraphStyle::default()
+            },
+        );
+        let mut broken = beside(3, Offset::Start, (100.0, 400.0), WrapSide::Wider);
+        broken.inlines.push(Inline::PageBreak);
+        broken
+            .inlines
+            .push(Inline::Text("word ".repeat(60), body()));
+        for doc in [vec![tall, heading], vec![broken]] {
+            let laid = layout(&document(doc), &fonts);
+            let first = laid.pages[1].runs.first().map(|r| r.x);
+            assert_eq!(first, Some(72.0));
+        }
+    }
+
+    #[test]
+    fn a_word_wider_than_the_room_beside_a_picture_goes_below_it() {
+        let fonts = fonts();
+        // 78 pt beside the picture; the word takes more.
+        let mut p = beside(0, Offset::Start, (380.0, 60.0), WrapSide::Wider);
+        p.inlines
+            .push(Inline::Text("Incomprehensibilities".into(), body()));
+        let laid = layout(&document(vec![p]), &fonts);
+        let lines = lines(&laid, &fonts);
+        assert_eq!(lines.len(), 1);
+        assert!(
+            lines[0].0 > 132.0 && (lines[0].1 - 72.0).abs() < 0.01,
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn at_the_top_of_a_page_a_line_keeps_only_the_gap_for_its_own_picture() {
+        let fonts = fonts();
+        // A ends a page beside a tall picture; B, on the next, has a picture
+        // 30 pt tall that leaves its first line no room.
+        let a = beside(1, Offset::Start, (100.0, 300.0), WrapSide::Wider);
+        let b = beside(1, Offset::Center, (400.0, 30.0), WrapSide::Wider);
+        let mut paragraphs = vec![a, b];
+        let mut laid = layout(&document(paragraphs.clone()), &fonts);
+        while laid.pages.len() < 2 {
+            paragraphs.insert(0, paragraph("x", ParagraphStyle::default()));
+            laid = layout(&document(paragraphs.clone()), &fonts);
+            assert!(paragraphs.len() < 200);
+        }
+        let run = &laid.pages[1].runs[0];
+        assert!(
+            run.y > 72.0 + 30.0 && run.y < 72.0 + 30.0 + 20.0,
+            "{}",
+            run.y
+        );
     }
 
     #[test]
