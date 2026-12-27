@@ -43,23 +43,34 @@ impl Label {
     }
 }
 
-/// A source's label ranges: the first page index of each, and its label.
-pub(super) struct Labels(Vec<(usize, Label)>);
+/// A source's page labels: the first page index of each range, and its
+/// label. Read once per source, as a split reads it for every part.
+pub struct PageLabels(Option<Vec<(usize, Label)>>);
 
-impl Labels {
-    /// The source's ranges; `None` when it has no `/PageLabels`.
-    pub(super) fn read(src: &Source) -> Option<Labels> {
-        let catalog = src.xref().get::<Dict<'_>>(src.xref().root_id())?;
-        let tree = catalog.get::<Dict<'_>>(b"PageLabels")?;
-        let mut ranges = Vec::new();
-        number_tree(src, &tree, &mut ranges, &mut HashSet::new(), 0);
-        Some(Labels(ranges))
+impl PageLabels {
+    /// The source's ranges, if it has a `/PageLabels` tree.
+    pub fn new(src: &Source) -> PageLabels {
+        let tree = src
+            .xref()
+            .get::<Dict<'_>>(src.xref().root_id())
+            .and_then(|c| c.get::<Dict<'_>>(b"PageLabels"));
+        PageLabels(tree.map(|tree| {
+            let mut ranges = Vec::new();
+            number_tree(src, &tree, &mut ranges, &mut HashSet::new(), 0);
+            ranges
+        }))
     }
 
-    /// The label of page `index`.
+    /// Whether the source has page labels.
+    pub(super) fn any(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// The label of page `index`: its own number without labels.
     pub(super) fn label(&self, index: usize) -> Label {
-        let at = self.0.partition_point(|r| r.0 <= index);
-        match at.checked_sub(1).and_then(|i| self.0.get(i)) {
+        let ranges = self.0.as_deref().unwrap_or_default();
+        let at = ranges.partition_point(|r| r.0 <= index);
+        match at.checked_sub(1).and_then(|i| ranges.get(i)) {
             Some((start, label)) => {
                 let offset = i32::try_from(index - start).unwrap_or(i32::MAX);
                 Label {
@@ -192,7 +203,8 @@ mod tests {
     /// Each page's label; `None` without labels.
     fn labels(pdf: &[u8]) -> Option<Vec<Shown>> {
         let src = hayro_syntax::Pdf::new(pdf.to_vec()).unwrap();
-        let labels = Labels::read(&src)?;
+        let labels = PageLabels::new(&src);
+        labels.any().then_some(())?;
         Some(
             (0..src.pages().len())
                 .map(|i| labels.label(i))

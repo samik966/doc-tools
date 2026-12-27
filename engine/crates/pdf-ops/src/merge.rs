@@ -1,6 +1,6 @@
 //! Merge: all pages of every input, in input order.
 
-use crate::{Error, Files, NamedDests, Output, PageSpec};
+use crate::{Error, Files, NamedDests, Output, PageLabels, PageSpec};
 
 /// Combine every page of every file, in the order given.
 ///
@@ -19,8 +19,9 @@ pub fn merge(files: &Files) -> Result<Vec<u8>, Error> {
         let src = files.open(index)?;
         let all: Vec<PageSpec> = (0..src.pages().len()).map(PageSpec::from).collect();
         let dests = NamedDests::new(&src);
+        let labels = PageLabels::new(&src);
         let mut importer = out.importer(&src);
-        importer.bookmarks_and_forms(&dests);
+        importer.bookmarks_and_forms(&dests, &labels);
         importer.pages(&all);
         importer.finish();
     }

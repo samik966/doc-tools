@@ -34,6 +34,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 pub(crate) use forms::Form;
+pub use labels::PageLabels;
 pub(crate) use outline::Item;
 pub use outline::NamedDests;
 
@@ -265,6 +266,7 @@ impl Output {
             copy_catalog: false,
             skip_catalog: &[],
             carry: false,
+            labels: None,
             form_pending: false,
             rewrites: Rewrites::default(),
             replaced: None,
@@ -359,6 +361,8 @@ pub struct Importer<'a> {
     skip_catalog: &'a [&'a [u8]],
     /// Carry the bookmarks and form fields of the pages written.
     carry: bool,
+    /// The source's page labels, when carrying.
+    labels: Option<&'a PageLabels>,
     /// The form is still to be gathered, at the first pages written.
     form_pending: bool,
     rewrites: Rewrites<'a>,
@@ -494,10 +498,12 @@ impl<'a> Importer<'a> {
     /// name an earlier source took gets a numbered one, so fields of
     /// different documents don't share a value. Named destinations (`dests`,
     /// read once per source), in bookmarks and links, are written as the
-    /// destination they name. Call before [`Importer::pages`]; the form is
+    /// destination they name. Each page takes its label from `labels`, also
+    /// read once per source. Call before [`Importer::pages`]; the form is
     /// gathered from the pages of its first call.
-    pub fn bookmarks_and_forms(&mut self, dests: &'a NamedDests<'a>) {
+    pub fn bookmarks_and_forms(&mut self, dests: &'a NamedDests<'a>, labels: &'a PageLabels) {
         self.carry = true;
+        self.labels = Some(labels);
         self.form_pending = true;
         self.rewrites.dests = Some(dests);
     }
@@ -563,13 +569,11 @@ impl<'a> Importer<'a> {
         if self.carry {
             // Page labels follow their pages (a file without any counts its
             // own pages from 1).
-            let labels = labels::Labels::read(self.src);
-            self.out.labelled |= labels.is_some();
-            for &index in &self.order {
-                let label = labels
-                    .as_ref()
-                    .map_or_else(|| labels::Label::plain(index), |l| l.label(index));
-                self.out.labels.push(label);
+            if let Some(labels) = self.labels {
+                self.out.labelled |= labels.any();
+                for &index in &self.order {
+                    self.out.labels.push(labels.label(index));
+                }
             }
             // Forms first: they decide which objects are left out.
             self.gather_outline();
@@ -680,7 +684,8 @@ impl<'a> Importer<'a> {
             // Page labels count pages by index: in a new order, each page
             // takes its own label along.
             if key.as_ref() == b"PageLabels" && !in_order {
-                if let Some(source) = labels::Labels::read(self.src) {
+                let source = PageLabels::new(self.src);
+                if source.any() {
                     let labels: Vec<labels::Label> =
                         self.order.iter().map(|&i| source.label(i)).collect();
                     labels::write(
