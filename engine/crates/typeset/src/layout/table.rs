@@ -648,6 +648,25 @@ mod tests {
     }
 
     #[test]
+    fn a_row_whose_picture_doesnt_fit_starts_on_the_next_page() {
+        use crate::model::{Offset, ParagraphStyle, WrapSide};
+        let mut c = cell("");
+        c.blocks = vec![Block::Paragraph(super::super::tests::beside(
+            200,
+            Offset::Start,
+            (100.0, 400.0),
+            WrapSide::Wider,
+        ))];
+        let mut blocks: Vec<Block> = (0..30)
+            .map(|_| Block::Paragraph(paragraph("x", ParagraphStyle::default())))
+            .collect();
+        blocks.push(Block::Table(table(&[468.0], vec![row(vec![c])])));
+        let out = laid(blocks);
+        assert!(out.pages[0].images.is_empty());
+        assert_eq!(out.pages[1].images.len(), 1);
+    }
+
+    #[test]
     fn places_cells_on_the_grid_columns() {
         let t = table(&[100.0, 200.0], vec![row(vec![cell("A"), cell("B")])]);
         let laid = laid(vec![Block::Table(t)]);

@@ -249,8 +249,11 @@ struct Line {
     /// Space above it, to clear a picture it can't go beside.
     gap: f32,
     /// The part of the gap that clears its own paragraph's pictures, from
-    /// its first line: kept at the top of a page, where they go too.
+    /// its first line, which they go with.
     keep_gap: f32,
+    /// The picture that sets the rest of the gap (its `Beside::id`); 0 for
+    /// none. The rest is left out on a page other than that picture's.
+    gap_from: usize,
 }
 
 /// Text narrower than this beside a picture goes below it instead.
@@ -268,6 +271,8 @@ struct Beside {
     side: WrapSide,
     /// Of the paragraph being measured.
     own: bool,
+    /// The picture's identity: its address in the document.
+    id: usize,
 }
 
 impl Beside {
@@ -605,6 +610,7 @@ fn one_line(
         inset: (0.0, 0.0),
         gap: 0.0,
         keep_gap: 0.0,
+        gap_from: 0,
     }
 }
 
@@ -640,7 +646,7 @@ fn break_lines(
         let mut line = one_line(items, frame, start, first, (width, left), false);
         // A line beside a picture is broken again in the room left; with
         // too little room, it moves below the picture.
-        let (mut gap, mut keep) = (0.0f32, 0.0f32);
+        let (mut gap, mut keep, mut from) = (0.0f32, 0.0f32, 0);
         for _ in 0..=beside.len() {
             let h = height(&line);
             let near = || {
@@ -669,8 +675,17 @@ fn break_lines(
                     .is_some_and(|n| n.width > room.0 + 0.01 || cut(items, n) && !cut(items, &line))
             {
                 // Below the pictures beside it; checked again there.
-                let own = near().filter(|b| b.own && first).map(|b| b.bottom - y);
-                keep = own.fold(keep, f32::max);
+                let own = |b: &&Beside| b.own && first;
+                keep = near()
+                    .filter(own)
+                    .map(|b| b.bottom - y)
+                    .fold(keep, f32::max);
+                let other = near()
+                    .filter(|b| !own(b))
+                    .max_by(|a, b| a.bottom.total_cmp(&b.bottom));
+                if let Some(b) = other.filter(|b| b.bottom - y > gap) {
+                    from = b.id;
+                }
                 let clear = near().map(|b| b.bottom - y).fold(gap, f32::max);
                 gap = clear;
                 continue;
@@ -680,7 +695,7 @@ fn break_lines(
             }
             break;
         }
-        (line.gap, line.keep_gap) = (gap, keep);
+        (line.gap, line.keep_gap, line.gap_from) = (gap, keep, from);
         y += gap + height(&line);
         let end = line.end;
         // Pictures stay on the page a page break leaves.
@@ -713,6 +728,7 @@ fn break_lines(
             inset: (0.0, 0.0),
             gap: 0.0,
             keep_gap: 0.0,
+            gap_from: 0,
         });
     }
     if let Some(line) = lines.last_mut() {
@@ -809,9 +825,9 @@ struct Pager {
     /// Height of the last body line: room kept for the body on a page that
     /// notes continued from the page before would fill.
     line: f32,
-    /// The page of the last picture text flows beside: gaps that clear an
-    /// earlier paragraph's picture are dropped on other pages.
-    picture_page: usize,
+    /// Pictures text flows beside, by `Beside::id`, and the page each was
+    /// last drawn on.
+    pictures: Vec<(usize, usize)>,
 }
 
 /// Height of the line above a page's footnotes.
@@ -896,7 +912,7 @@ impl Pager {
             waiting: Vec::new(),
             notes: Vec::new(),
             line: SEPARATOR,
-            picture_page: usize::MAX,
+            pictures: Vec::new(),
         }
     }
 
@@ -1133,6 +1149,19 @@ impl Pager {
     }
 
     /// The bottom of the body text: above the page's footnotes.
+    /// Whether the picture that sets `line`'s gap was drawn on another page;
+    /// one not drawn yet goes on this one, with its paragraph.
+    fn elsewhere(&self, line: &Line) -> bool {
+        let page = self.pages.len().saturating_sub(1);
+        line.gap_from != 0
+            && self
+                .pictures
+                .iter()
+                .rev()
+                .find(|p| p.0 == line.gap_from)
+                .is_some_and(|p| p.1 != page)
+    }
+
     fn limit(&self) -> f32 {
         self.bottom - self.notes.last().map_or(0.0, |n| n.height)
     }
@@ -1220,12 +1249,7 @@ fn measure<'a>(
     if style.page_break_before {
         beside.clear();
     }
-    // A picture text goes above and below starts below those beside text.
-    let neither = |p: &Position| p.wrap.is_some_and(|w| w.side == WrapSide::Neither);
-    if floats.iter().any(|f| neither(f.2)) {
-        before = before.max(clear_beside(beside));
-    }
-    move_beside(beside, before);
+    let mut own = Vec::new();
     let mut tall = 0.0f32;
     for &(_, picture, position, _) in &floats {
         let Some(wrap) = position.wrap.filter(|_| beside_text(position)) else {
@@ -1235,16 +1259,33 @@ fn measure<'a>(
         let x = offset(position.x, left, width, picture.width) - setup.left;
         let y = offset(position.y, 0.0, 0.0, picture.height);
         tall = tall.max(y + picture.height);
-        beside.push(Beside {
+        own.push(Beside {
             left: x - wrap.dist.left,
             right: x + picture.width + wrap.dist.right,
             top: y - wrap.dist.top,
             bottom: y + picture.height + wrap.dist.bottom,
             side: wrap.side,
             own: true,
+            id: std::ptr::from_ref(picture) as usize,
         });
     }
-    let height = |line: &Line| line_height(fonts, &items, line, None, style.line).0;
+    // A picture text goes above and below, or one that would meet an
+    // earlier picture, starts below the earlier pictures text flows beside.
+    let neither = floats
+        .iter()
+        .any(|f| f.2.wrap.is_some_and(|w| w.side == WrapSide::Neither));
+    let meets = own
+        .iter()
+        .any(|o| beside.iter().any(|b| o.left < b.right && b.left < o.right));
+    if neither || meets {
+        before = before.max(clear_beside(beside));
+    }
+    move_beside(beside, before);
+    beside.extend(own);
+    let height = |line: &Line| {
+        let mark = (line.end >= items.len()).then_some(&paragraph.mark);
+        line_height(fonts, &items, line, mark, style.line).0
+    };
     let lines = break_lines(
         &items,
         &Frame {
@@ -1360,7 +1401,9 @@ fn kept_height(chain: &[Measured]) -> Option<f32> {
             .position(|l| l.page_break)
             .map(|p| count = p + 1)
             .is_some();
-        height += m.before + m.heights.iter().take(count).map(|&(h, _)| h).sum::<f32>();
+        let lines = m.heights.iter().take(count).map(|&(h, _)| h).sum::<f32>();
+        // The paragraph's pictures go with its first line.
+        height += m.before + lines.max(m.tall);
         if !more || broken {
             break;
         }
@@ -1495,7 +1538,10 @@ impl Piece<'_> {
     /// line with the space before it, a table's first rows.
     fn first_line(&self) -> f32 {
         match self {
-            Piece::Paragraph(m) => m.before + m.heights.first().map_or(0.0, |&(h, _)| h),
+            // With the pictures that go with it.
+            Piece::Paragraph(m) => {
+                m.before + m.heights.first().map_or(0.0, |&(h, _)| h).max(m.tall)
+            }
             Piece::Table(grid) => grid.first_rows(),
         }
     }
@@ -1579,8 +1625,7 @@ fn draw_flow(
                     (m.lines.get(at.line), m.heights.get(at.line))
                 {
                     // A gap for a picture left on another page is dropped.
-                    let elsewhere = pager.pages.len().saturating_sub(1) != pager.picture_page;
-                    let drop = dropped_gap(line, elsewhere);
+                    let drop = dropped_gap(line, pager.elsewhere(line));
                     let (height, baseline) = (height - drop, baseline - drop);
                     if drawn && y + height > limit + 0.01 || Some(at) == to {
                         break 'pieces;
@@ -2010,16 +2055,8 @@ fn place_paragraph(
         // A line fits with room for the start of its notes below it; once
         // drawn, its notes take room from the lines after it.
         let (mut limit, mut fresh) = (pager.limit(), pager.notes_fresh());
-        // This paragraph's pictures go on this page with its first line.
-        let page = pager.pages.len().saturating_sub(1);
-        let own = index == 0 && m.tall > 0.0;
-        for (n, (line, &(h, _))) in lines.iter().zip(heights).skip(index).enumerate() {
-            let picture = if own && n > 0 {
-                page
-            } else {
-                pager.picture_page
-            };
-            let h = h - dropped_gap(line, page != picture);
+        for (line, &(h, _)) in lines.iter().zip(heights).skip(index) {
+            let h = h - dropped_gap(line, pager.elsewhere(line));
             let (need, take) = pager.note_room(m.notes_in(line), fresh);
             if y + h + need > limit + 0.01 {
                 break;
@@ -2069,13 +2106,13 @@ fn place_paragraph(
             if line_index == 0 {
                 start = Some((pager.pages.len().saturating_sub(1), top));
             }
-            let elsewhere = pager.pages.len().saturating_sub(1) != pager.picture_page;
-            let drop = dropped_gap(line, elsewhere);
+            let drop = dropped_gap(line, pager.elsewhere(line));
             let (height, baseline) = (height - drop, baseline - drop);
             emit_line(pager, fonts, text, m, line, (top + baseline, paragraph_top));
             pager.y += height;
             pager.empty = false;
-            pager.line = height;
+            // Room for a body line, its gap aside.
+            pager.line = height - (line.gap - drop);
             pager.commit_notes(pager.y);
             if line.page_break {
                 pager.new_page(false);
@@ -2093,7 +2130,7 @@ fn place_paragraph(
 }
 
 /// The gap above `line` left out on a page other than the one of the
-/// earlier paragraph's picture it cleared (`elsewhere`).
+/// picture it cleared (`elsewhere`).
 fn dropped_gap(line: &Line, elsewhere: bool) -> f32 {
     if elsewhere {
         line.gap - line.keep_gap
@@ -2317,7 +2354,11 @@ fn emit_line(
     page.runs.extend(current.take());
     place_floats(page, setup, m, line, (baseline, paragraph_top));
     if line.start == 0 && m.tall > 0.0 {
-        pager.picture_page = pager.pages.len().saturating_sub(1);
+        let page = pager.pages.len().saturating_sub(1);
+        let drawn = m.floats.iter().filter(|f| beside_text(f.2));
+        pager
+            .pictures
+            .extend(drawn.map(|f| (std::ptr::from_ref(f.1) as usize, page)));
     }
     pager.pending.extend(m.notes_in(line));
 }
@@ -2997,6 +3038,108 @@ mod tests {
             below.is_some_and(|i| i.y >= 72.0 + 200.0 - 0.01),
             "{below:?}"
         );
+    }
+
+    #[test]
+    fn a_gap_is_left_out_by_the_page_of_the_picture_it_clears() {
+        use crate::model::{HFrom, Picture, Position, Sides, Wrap};
+        let fonts = fonts();
+        // As above, with a small picture of the next paragraph's own at the
+        // right: it goes to the next page; the one the gap clears doesn't.
+        let first = beside(1, Offset::Start, (300.0, 300.0), WrapSide::Wider);
+        let small = Picture {
+            image: 1,
+            width: 50.0,
+            height: 20.0,
+            crop: Sides::default(),
+        };
+        let at_right = Position {
+            x: Offset::End,
+            x_from: HFrom::Margin,
+            y: Offset::At(0.0),
+            y_from: VFrom::Paragraph,
+            behind: false,
+            wrap: Some(Wrap {
+                side: WrapSide::Wider,
+                dist: Sides::default(),
+            }),
+        };
+        let mut next = paragraph("Next", ParagraphStyle::default());
+        next.style.keep_next = true;
+        next.inlines.insert(0, Inline::Float(small, at_right, None));
+        next.inlines.push(Inline::LineBreak);
+        next.inlines.push(Inline::Text("x".repeat(40), body()));
+        let mut kept = paragraph(&"word ".repeat(150), ParagraphStyle::default());
+        kept.style.keep_lines = true;
+        let mut paragraphs = filler(20);
+        paragraphs.extend([first, next, kept]);
+        let laid = layout(&document(paragraphs), &fonts);
+        assert!(page_text(&laid, 1).starts_with("Next"));
+        assert_eq!(laid.pages[1].images.len(), 1);
+        let page = &laid.pages[1];
+        let gap = page.runs.get(1).map_or(0.0, |r| r.y) - page.runs[0].y;
+        assert!(gap > 0.0 && gap < 30.0, "{gap}");
+    }
+
+    #[test]
+    fn a_heading_kept_with_a_picture_too_tall_for_the_page_goes_with_it() {
+        let fonts = fonts();
+        let mut heading = paragraph("Heading", ParagraphStyle::default());
+        heading.style.keep_next = true;
+        let tall = beside(3, Offset::Start, (100.0, 400.0), WrapSide::Wider);
+        let mut paragraphs = filler(30);
+        paragraphs.extend([heading, tall]);
+        let laid = layout(&document(paragraphs), &fonts);
+        assert!(
+            page_text(&laid, 1).starts_with("Heading"),
+            "{}",
+            page_text(&laid, 1)
+        );
+    }
+
+    #[test]
+    fn a_picture_that_would_meet_an_earlier_one_starts_below_it() {
+        let fonts = fonts();
+        let first = beside(1, Offset::Start, (100.0, 200.0), WrapSide::Wider);
+        let mut second = beside(1, Offset::Start, (100.0, 50.0), WrapSide::Wider);
+        if let Some(Inline::Float(p, ..)) = second.inlines.first_mut() {
+            p.image = 1;
+        }
+        let laid = layout(&document(vec![first, second]), &fonts);
+        let below = laid.pages[0].images.iter().find(|i| i.picture.image == 1);
+        assert!(
+            below.is_some_and(|i| i.y >= 72.0 + 200.0 - 0.01),
+            "{below:?}"
+        );
+    }
+
+    #[test]
+    fn a_tall_paragraph_mark_meets_a_picture_below_the_text() {
+        use crate::model::{HFrom, Picture, Position, Sides, Wrap};
+        let fonts = fonts();
+        // 11 pt text, a 24 pt mark; the picture starts 15 pt down.
+        let picture = Picture {
+            image: 0,
+            width: 100.0,
+            height: 50.0,
+            crop: Sides::default(),
+        };
+        let position = Position {
+            x: Offset::Start,
+            x_from: HFrom::Margin,
+            y: Offset::At(15.0),
+            y_from: VFrom::Paragraph,
+            behind: false,
+            wrap: Some(Wrap {
+                side: WrapSide::Wider,
+                dist: Sides::default(),
+            }),
+        };
+        let mut p = paragraph("word", ParagraphStyle::default());
+        p.inlines.insert(0, Inline::Float(picture, position, None));
+        p.mark.size = 24.0;
+        let laid = layout(&document(vec![p]), &fonts);
+        assert_eq!(lines(&laid, &fonts)[0].1, 172.0);
     }
 
     #[test]
