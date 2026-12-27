@@ -791,7 +791,20 @@ impl<'a> Walker<'a> {
             style.link = Some(self.link_index(Link::Uri(uri.to_string())));
         }
         let link = style.link;
-        match drawn.place {
+        // In a header, footer or note, laid out in a set height, a picture
+        // text flows beside gets a line of its own.
+        let place = match drawn.place {
+            Place::Float(p) if self.in_part => match p.wrap {
+                Some(w) => Place::Line {
+                    x: p.x,
+                    x_from: p.x_from,
+                    space: (w.dist.top, w.dist.bottom),
+                },
+                None => drawn.place,
+            },
+            place => place,
+        };
+        match place {
             Place::Inline => out.push(Inline::Picture(picture, style)),
             Place::Float(position) => out.push(Inline::Float(picture, position, link)),
             Place::Line { x, x_from, space } => {

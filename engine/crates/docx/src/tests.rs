@@ -1621,3 +1621,31 @@ fn lays_out_libreoffice_notes() {
     assert_eq!(out.pages, 2);
     tool("qpdf", &["--check"], &out.pdf);
 }
+
+#[test]
+fn a_header_picture_text_would_flow_beside_gets_a_line_of_its_own() {
+    let beside = drawing(
+        r#"anchor behindDoc="0" distT="0" distB="0""#,
+        r#"<wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>3810000</wp:posOffset></wp:positionV><wp:wrapSquare wrapText="bothSides"/>"#,
+        "rIdLogo",
+        "",
+    );
+    let header =
+        format!(r#"<w:hdr {{W}} {WP}><w:p><w:r><w:t>Acme</w:t></w:r>{beside}</w:p></w:hdr>"#);
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdLogo" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/logo.png"/></Relationships>"#;
+    let body = r#"<w:p><w:r><w:t>Body</w:t></w:r></w:p><w:sectPr><w:headerReference w:type="default" r:id="rH1"/></w:sectPr>"#;
+    let file = package(
+        body,
+        "",
+        None,
+        "",
+        &[
+            ("rH1", "header", "header1.xml", &header),
+            ("", "", "_rels/header1.xml.rels", rels),
+            ("", "", "media/logo.png", "PNG"),
+        ],
+    );
+    let (doc, _) = read(&file).unwrap();
+    // Laid out in a set height: not stretched to the picture's offset.
+    assert_eq!(margin_text(&doc.sections[0].headers.default), "*|Acme");
+}
