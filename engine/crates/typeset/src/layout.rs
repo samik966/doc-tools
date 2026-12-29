@@ -1274,12 +1274,20 @@ fn measure<'a>(
             .iter()
             .position(|l| l.page_break)
             .map_or(lines.len(), |n| n + 1);
+        // Beside them: lines set around a picture, and lines starting above
+        // the lowest picture's foot, even one that takes no room.
+        let mut top = 0.0;
+        let above = heights.iter().take(page).take_while(|&&(h, _)| {
+            top += h;
+            top - h < tall
+        });
         let beside_lines = lines
             .get(..page)
             .unwrap_or(&[])
             .iter()
             .rposition(|l| l.inset != (0.0, 0.0) || l.gap > 0.0)
-            .map_or(0, |n| n + 1);
+            .map_or(0, |n| n + 1)
+            .max(above.count());
         let bound = heights
             .iter()
             .take(beside_lines)
@@ -1365,15 +1373,14 @@ fn kept_height(chain: &[Measured], notes: impl Fn(&Measured) -> f32) -> Option<f
             .is_some();
         let lines = m.heights.iter().take(count).map(|&(h, _)| h).sum::<f32>();
         height += m.before + lines;
+        // Notes of the lines beside its pictures go below them.
+        if m.bound > 0.0 {
+            height += notes(m);
+        }
         if !more || broken {
             // Its pictures go with its first line; a space after counted
             // below clears them.
-            let bound = if m.bound > 0.0 {
-                m.bound + notes(m)
-            } else {
-                0.0
-            };
-            height = height.max(height - lines + bound);
+            height = height.max(height - lines + m.bound);
             break;
         }
         height += m.after;
@@ -2948,15 +2955,17 @@ mod tests {
     fn a_heading_stays_with_a_picture_whose_lines_have_notes() {
         let fonts = fonts();
         // Near the page's foot, the heading and the picture fit, but not
-        // with the note of the line beside it: both go to the next page.
-        for count in 25..40 {
+        // with the note of the line beside it: both go to the next page,
+        // also with the picture's paragraph kept with one more.
+        for (count, middle) in (25..40).flat_map(|n| [(n, false), (n, true)]) {
             let mut heading = paragraph("Heading", ParagraphStyle::default());
             heading.style.keep_next = true;
             let mut p = beside(0, Offset::Start, (100.0, 200.0), WrapSide::Wider);
             p.inlines.push(Inline::Text("Noted".into(), body()));
             p.inlines.push(Inline::Note(0, "1".into(), body()));
+            p.style.keep_next = middle;
             let mut paragraphs = filler(count);
-            paragraphs.extend([heading, p]);
+            paragraphs.extend([heading, p, paragraph("After", ParagraphStyle::default())]);
             let mut doc = document(paragraphs);
             let note =
                 (0..3).map(|_| Block::Paragraph(paragraph("note", ParagraphStyle::default())));
@@ -2964,7 +2973,7 @@ mod tests {
             let laid = layout(&doc, &fonts);
             let picture = laid.pages.iter().position(|p| !p.images.is_empty());
             let heading = (0..laid.pages.len()).find(|&n| page_text(&laid, n).contains("Heading"));
-            assert_eq!(picture, heading, "{count}");
+            assert_eq!(picture, heading, "{count} {middle}");
         }
     }
 
@@ -3032,10 +3041,17 @@ mod tests {
     fn a_picture_leaves_room_for_the_notes_of_the_lines_beside_it() {
         let fonts = fonts();
         // About 150 pt left: the picture and its line stay or move to the
-        // next page, but the note never meets the picture.
-        for height in (100..=140).step_by(10) {
+        // next page, but the note never meets the picture, also one in the
+        // paragraph's indent that takes no room.
+        let cases = (100..=140)
+            .step_by(10)
+            .flat_map(|h| [(h, false), (h, true)]);
+        for (height, indented) in cases {
             let height = height as f32;
             let mut p = beside(0, Offset::Start, (100.0, height), WrapSide::Wider);
+            if indented {
+                p.style.indent_left = 120.0;
+            }
             p.inlines.push(Inline::Text("Noted".into(), body()));
             let note = (0..4).map(|_| paragraph("note", ParagraphStyle::default()));
             let mut doc = with_note(p, note.collect());
@@ -3050,7 +3066,10 @@ mod tests {
                 .unwrap_or(0);
             // The note starts on its reference's page.
             let text = page_text(&laid, page);
-            assert!(text.contains("Noted") && text.contains("note"), "{height}");
+            assert!(
+                text.contains("Noted") && text.contains("note"),
+                "{height} {indented}"
+            );
             let picture = laid.pages[page].images[0];
             let note = laid.pages[page]
                 .runs
@@ -3059,7 +3078,11 @@ mod tests {
                 .filter(|r| r.y > picture.y && r.x < picture.x + 100.0)
                 .map(|r| r.y)
                 .fold(f32::INFINITY, f32::min);
-            assert!(picture.y + height <= note, "{height}: {} {note}", picture.y);
+            assert!(
+                picture.y + height <= note,
+                "{height} {indented}: {} {note}",
+                picture.y
+            );
         }
     }
 
