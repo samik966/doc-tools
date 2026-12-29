@@ -1175,7 +1175,11 @@ struct Measured<'a> {
     /// The lines beside those pictures, from the first.
     beside_lines: usize,
     before: f32,
+    /// The space after it, clearing its pictures.
     after: f32,
+    /// The space after it as asked: where it ends on a page after its
+    /// pictures'.
+    space_after: f32,
 }
 
 impl Measured<'_> {
@@ -1218,7 +1222,8 @@ fn measure<'a>(
         let y = beside_top(setup, picture, position);
         let (left, right) = (x - wrap.dist.left, x + picture.width + wrap.dist.right);
         // One clear of the text, in a margin, takes no room.
-        if right <= style.indent_left || left >= style.indent_left + base {
+        let start = style.indent_left + style.first_line.min(0.0);
+        if right <= start || left >= style.indent_left + base {
             continue;
         }
         tall = tall.max(y + picture.height);
@@ -1265,7 +1270,7 @@ fn measure<'a>(
     // A page break ends what stays with them.
     let page = lines
         .iter()
-        .position(|l| l.page_break)
+        .position(|l| l.page_break && paged)
         .map_or(lines.len(), |n| n + 1);
     let beside_lines = lines
         .get(..page)
@@ -1281,8 +1286,9 @@ fn measure<'a>(
         .max(tall);
     let text = heights.iter().map(|&(h, _)| h).sum::<f32>();
     let bottom = beside.iter().map(|b| b.bottom).fold(0.0, f32::max);
+    let space_after = after;
     // Where page breaks are kept, the pictures stay on the page before.
-    if page == lines.len() || !paged {
+    if page == lines.len() {
         after = after.max(bottom - text);
     }
     Measured {
@@ -1296,6 +1302,7 @@ fn measure<'a>(
         beside_lines,
         before,
         after,
+        space_after,
     }
 }
 
@@ -1596,7 +1603,7 @@ fn draw_flow(
                     at.line += 1;
                     drawn = true;
                 }
-                y += m.after;
+                y += if continued { m.space_after } else { m.after };
             }
             Piece::Table(grid) => {
                 let height = grid.height();
@@ -2096,7 +2103,8 @@ fn place_paragraph(
             pager.new_page(true);
         }
     }
-    pager.y += m.after;
+    let split = start.is_some_and(|(page, _)| page + 1 < pager.pages.len());
+    pager.y += if split { m.space_after } else { m.after };
     start
 }
 
@@ -2939,6 +2947,61 @@ mod tests {
         p.mark.size = 24.0;
         let laid = layout(&document(vec![p]), &fonts);
         assert_eq!(lines(&laid, &fonts)[0].1, 172.0);
+    }
+
+    #[test]
+    fn in_a_cell_the_lines_after_a_page_break_stay_with_the_picture() {
+        use crate::model::PageSetup;
+        let fonts = fonts();
+        let mut p = beside(0, Offset::Start, (100.0, 30.0), WrapSide::Wider);
+        p.inlines.push(Inline::Text("One".into(), body()));
+        p.inlines.push(Inline::PageBreak);
+        p.inlines.push(Inline::Text("Two".into(), body()));
+        let values = FieldValues {
+            page: 1,
+            format: NumberFormat::Decimal,
+            pages: 1,
+            section_pages: 1,
+            exact: false,
+        };
+        let setup = PageSetup::default();
+        let mut laid = Layout::default();
+        // Page breaks are ignored in a cell: both lines are beside it.
+        let m = measure(&fonts, &mut laid, setup, &p, (0.0, 0.0), values, false);
+        assert_eq!(m.beside_lines, 2);
+        let m = measure(&fonts, &mut laid, setup, &p, (0.0, 0.0), values, true);
+        assert_eq!(m.beside_lines, 1);
+    }
+
+    #[test]
+    fn a_paragraph_split_from_its_picture_ends_without_clearing_it() {
+        let fonts = fonts();
+        // A picture taller than the page, near the page's foot.
+        let p = beside(150, Offset::Start, (100.0, 650.0), WrapSide::Wider);
+        let mut paragraphs = filler(40);
+        paragraphs.push(p);
+        paragraphs.push(paragraph("Next", ParagraphStyle::default()));
+        let laid = layout(&document(paragraphs), &fonts);
+        // "Next" follows the paragraph's last lines on the next page.
+        let next = laid.pages.last().and_then(|p| p.runs.last()).map(|r| r.y);
+        assert_eq!(laid.pages.len(), 2);
+        assert!(next.is_some_and(|y| y < 300.0), "{next:?}");
+    }
+
+    #[test]
+    fn a_picture_in_a_hanging_indent_takes_room() {
+        let fonts = fonts();
+        // The first line starts left of the indent, over the picture.
+        let mut p = beside(3, Offset::At(20.0), (12.0, 12.0), WrapSide::Wider);
+        if let Some(Inline::Float(_, position, _)) = p.inlines.first_mut() {
+            if let Some(wrap) = &mut position.wrap {
+                wrap.dist = crate::model::Sides::default();
+            }
+        }
+        p.style.indent_left = 36.0;
+        p.style.first_line = -18.0;
+        let laid = layout(&document(vec![p]), &fonts);
+        assert!(lines(&laid, &fonts)[0].1 >= 72.0 + 32.0 - 0.01);
     }
 
     #[test]
