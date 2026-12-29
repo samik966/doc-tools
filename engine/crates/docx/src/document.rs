@@ -13,9 +13,9 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use typeset::font::{FaceId, Family};
 use typeset::model::{
-    Align, Block, Field, FieldKind, Inline, LineSpacing, Link, NumberFormat, Offset, PageNumbering,
-    PageSetup, Paragraph, ParagraphStyle, PerPage, Position, RunStyle, Section, SectionStart,
-    TabAlign, TabStop, Table, VFrom,
+    Align, Block, Field, FieldKind, HFrom, Inline, LineSpacing, Link, NumberFormat, Offset,
+    PageNumbering, PageSetup, Paragraph, ParagraphStyle, PerPage, Picture, Position, RunStyle,
+    Section, SectionStart, TabAlign, TabStop, Table, VFrom,
 };
 
 /// The largest first page number Word accepts.
@@ -260,6 +260,8 @@ impl<'a> Walker<'a> {
     fn end_section(&mut self, sect: Option<&Element>) {
         let (mut section, title_page) = section_setup(sect, self.tab_stop);
         section.blocks = std::mem::take(&mut self.blocks);
+        let page = section.page;
+        limit_beside(&mut section.blocks, page.height - page.top - page.bottom);
         section.headers = self.margins(sect, "headerReference", title_page, true);
         section.footers = self.margins(sect, "footerReference", title_page, false);
         self.sections.push(section);
@@ -791,10 +793,11 @@ impl<'a> Walker<'a> {
             style.link = Some(self.link_index(Link::Uri(uri.to_string())));
         }
         let link = style.link;
-        // In a header, footer or note, laid out in a set height, a picture
-        // text flows beside gets a line of its own.
+        // In a header, footer, note or table cell, a picture text flows
+        // beside gets a line of its own: text flows beside one only in the
+        // body.
         let place = match drawn.place {
-            Place::Float(p) if self.in_part => match p.wrap {
+            Place::Float(p) if self.in_part || self.depth > 0 => match p.wrap {
                 Some(w) => Place::Line {
                     x: p.x,
                     x_from: p.x_from,
@@ -808,28 +811,8 @@ impl<'a> Walker<'a> {
             Place::Inline => out.push(Inline::Picture(picture, style)),
             Place::Float(position) => out.push(Inline::Float(picture, position, link)),
             Place::Line { x, x_from, space } => {
-                let position = Position {
-                    x,
-                    x_from,
-                    y: Offset::At(0.0),
-                    y_from: VFrom::Line,
-                    behind: false,
-                    wrap: None,
-                };
-                // One line exactly the picture's height, which is drawn at its top.
-                self.wrapped.push(Paragraph {
-                    style: ParagraphStyle {
-                        space_before: space.0,
-                        space_after: space.1,
-                        line: LineSpacing::Exact(picture.height),
-                        keep_next: true,
-                        ..ParagraphStyle::default()
-                    },
-                    inlines: vec![Inline::Float(picture, position, link)],
-                    mark: style,
-                    outline: None,
-                    anchors: Vec::new(),
-                });
+                let line = own_line(picture, (x, x_from), space, link, style);
+                self.wrapped.push(line);
             }
         }
     }
@@ -1011,6 +994,87 @@ fn symbol(font: Option<&str>, code: u32) -> Option<char> {
 /// A section without its content: page size, margins, how it starts and
 /// numbers its pages, from a `w:sectPr`; and whether its first page has its
 /// own header and footer.
+/// A paragraph of one line exactly a picture's height, drawn at its top and
+/// kept with the next: a picture's line of its own.
+fn own_line(
+    picture: Picture,
+    (x, x_from): (Offset, HFrom),
+    space: (f32, f32),
+    link: Option<usize>,
+    mark: RunStyle,
+) -> Paragraph {
+    let position = Position {
+        x,
+        x_from,
+        y: Offset::At(0.0),
+        y_from: VFrom::Line,
+        behind: false,
+        wrap: None,
+    };
+    Paragraph {
+        style: ParagraphStyle {
+            space_before: space.0,
+            space_after: space.1,
+            line: LineSpacing::Exact(picture.height),
+            keep_next: true,
+            ..ParagraphStyle::default()
+        },
+        inlines: vec![Inline::Float(picture, position, link)],
+        mark,
+        outline: None,
+        anchors: Vec::new(),
+    }
+}
+
+/// Give a line of its own to each picture text would flow beside that
+/// reaches past the top half of the text area, `body` tall from its
+/// paragraph's top: the picture and the lines beside it must fit on a page.
+fn limit_beside(blocks: &mut Vec<Block>, body: f32) {
+    let tall = |inline: &Inline| match inline {
+        Inline::Float(picture, position, _) => position.wrap.is_some_and(|w| {
+            let y = match position.y {
+                Offset::At(d) => d,
+                _ => 0.0,
+            };
+            y + picture.height + w.dist.bottom > body / 2.0
+        }),
+        _ => false,
+    };
+    let mut at = 0;
+    while at < blocks.len() {
+        let Some(Block::Paragraph(p)) = blocks.get_mut(at) else {
+            at += 1;
+            continue;
+        };
+        let (moved, kept): (Vec<Inline>, Vec<Inline>) =
+            std::mem::take(&mut p.inlines).into_iter().partition(tall);
+        p.inlines = kept;
+        let mut lines = Vec::new();
+        for inline in moved {
+            if let Inline::Float(picture, position, link) = inline {
+                let space = position
+                    .wrap
+                    .map_or((0.0, 0.0), |w| (w.dist.top, w.dist.bottom));
+                let line = own_line(
+                    picture,
+                    (position.x, position.x_from),
+                    space,
+                    link,
+                    p.mark.clone(),
+                );
+                lines.push(Block::Paragraph(line));
+            }
+        }
+        // A page break before the paragraph comes before its pictures.
+        if let Some(Block::Paragraph(first)) = lines.first_mut() {
+            first.style.page_break_before = std::mem::take(&mut p.style.page_break_before);
+        }
+        let count = lines.len();
+        blocks.splice(at..at, lines);
+        at += count + 1;
+    }
+}
+
 fn section_setup(sect: Option<&Element>, tab_stop: f32) -> (Section, bool) {
     let mut page = PageSetup {
         tab_stop,

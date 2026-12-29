@@ -338,8 +338,7 @@ impl<'a> Grid<'a> {
             }
             let height = match (done, first) {
                 (true, true) => used.max(min).min(limit - top),
-                // Space below a picture in the cell ends at the page's foot.
-                (true, false) => used.min(limit - top),
+                (true, false) => used,
                 (false, _) => limit - top,
             };
             draw_boxes(pager, *under, cells.iter().map(|g| (g, top, height)));
@@ -607,75 +606,6 @@ mod tests {
         );
         let out = laid(vec![Block::Table(t)]);
         assert!(lines(&out, 0)[1].0 > 72.0 + 200.0);
-    }
-
-    #[test]
-    fn a_row_after_a_cell_picture_with_a_page_break_goes_below_it() {
-        use crate::model::{Inline, Offset, ParagraphStyle, WrapSide};
-        let mut p = super::super::tests::beside(0, Offset::Start, (100.0, 200.0), WrapSide::Wider);
-        p.inlines.push(Inline::Text("One".into(), body()));
-        p.inlines.push(Inline::PageBreak);
-        p.inlines.push(Inline::Text("Two".into(), body()));
-        let mut c = cell("");
-        c.blocks = vec![Block::Paragraph(p)];
-        let out = laid(vec![
-            Block::Table(table(&[468.0], vec![row(vec![c]), row(vec![cell("Next")])])),
-            Block::Paragraph(paragraph("After", ParagraphStyle::default())),
-        ]);
-        let image = out.pages[0].images[0];
-        // "Two", after the break, isn't drawn over the picture.
-        let over = lines(&out, 0)
-            .iter()
-            .any(|l| l.0 > image.y && l.0 < image.y + 200.0 && l.1 < image.x + 100.0);
-        assert!(!over, "{:?}", lines(&out, 0));
-        let below: Vec<f32> = lines(&out, 0)
-            .iter()
-            .map(|l| l.0)
-            .filter(|&y| y > image.y + 200.0)
-            .collect();
-        // In a cell, text goes below the picture: "One", "Two", the next
-        // row and the paragraph after the table.
-        assert_eq!(below.len(), 4, "{:?}", lines(&out, 0));
-    }
-
-    #[test]
-    fn a_cell_paragraph_whose_picture_doesnt_fit_continues_on_the_next_page() {
-        use crate::model::{Offset, ParagraphStyle, WrapSide};
-        let mut c = cell("");
-        c.blocks = vec![
-            Block::Paragraph(paragraph(&"word ".repeat(500), ParagraphStyle::default())),
-            Block::Paragraph(super::super::tests::beside(
-                3,
-                Offset::Start,
-                (100.0, 300.0),
-                WrapSide::Wider,
-            )),
-        ];
-        let out = laid(vec![Block::Table(table(&[468.0], vec![row(vec![c])]))]);
-        assert!(out.pages.len() > 1);
-        let pages: Vec<usize> = out.pages.iter().map(|p| p.images.len()).collect();
-        // On the page where it starts, with room for all of it.
-        let page = pages.iter().position(|&n| n == 1).unwrap_or(0);
-        let image = out.pages[page].images[0];
-        assert!(image.y + 300.0 <= 720.0 + 0.01, "{pages:?} {}", image.y);
-    }
-    #[test]
-    fn a_row_whose_picture_doesnt_fit_starts_on_the_next_page() {
-        use crate::model::{Offset, ParagraphStyle, WrapSide};
-        let mut c = cell("");
-        c.blocks = vec![Block::Paragraph(super::super::tests::beside(
-            200,
-            Offset::Start,
-            (100.0, 400.0),
-            WrapSide::Wider,
-        ))];
-        let mut blocks: Vec<Block> = (0..30)
-            .map(|_| Block::Paragraph(paragraph("x", ParagraphStyle::default())))
-            .collect();
-        blocks.push(Block::Table(table(&[468.0], vec![row(vec![c])])));
-        let out = laid(blocks);
-        assert!(out.pages[0].images.is_empty());
-        assert_eq!(out.pages[1].images.len(), 1);
     }
 
     #[test]

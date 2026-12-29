@@ -1649,3 +1649,58 @@ fn a_header_picture_text_would_flow_beside_gets_a_line_of_its_own() {
     // Laid out in a set height: not stretched to the picture's offset.
     assert_eq!(margin_text(&doc.sections[0].headers.default), "*|Acme");
 }
+
+#[test]
+fn text_flows_beside_a_picture_only_in_the_top_half_of_the_body() {
+    let square = |offset: u32, height: u32| {
+        drawing(
+            r#"anchor behindDoc="0" distT="0" distB="0""#,
+            &format!(
+                r#"<wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>{offset}</wp:posOffset></wp:positionV><wp:wrapSquare wrapText="bothSides"/>"#
+            ),
+            "rIdOther",
+            "",
+        )
+        .replace(r#"cy="914400""#, &format!(r#"cy="{height}""#))
+    };
+    // 1 in tall at the top; 5 in tall; 1 in tall, 4 in down; in a cell.
+    let (small, big, low) = (
+        square(0, 914_400),
+        square(0, 4_572_000),
+        square(3_657_600, 914_400),
+    );
+    let body = format!(
+        r#"<w:p {WP}><w:r><w:t>Small</w:t></w:r>{small}</w:p>
+        <w:p {WP}><w:r><w:t>Big</w:t></w:r>{big}</w:p>
+        <w:p {WP}><w:r><w:t>Low</w:t></w:r>{low}</w:p>
+        <w:tbl><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc><w:p {WP}><w:r><w:t>Cell</w:t></w:r>{small}</w:p></w:tc></w:tr></w:tbl>{A4}"#
+    );
+    let file = package(
+        &body,
+        "",
+        None,
+        "",
+        &[("rIdOther", "image", "media/image2.png", "PNG")],
+    );
+    let (doc, _) = read(&file).unwrap();
+    let floats = |p: &Paragraph| {
+        p.inlines
+            .iter()
+            .filter(|i| matches!(i, Inline::Float(_, position, _) if position.wrap.is_some()))
+            .count()
+    };
+    let ps = paragraphs(&doc);
+    let beside: Vec<(String, usize)> = ps.iter().map(|p| (text(p), floats(p))).collect();
+    assert_eq!(
+        beside,
+        [
+            ("Small*".to_string(), 1),
+            ("*".to_string(), 0),
+            ("Big".to_string(), 0),
+            ("*".to_string(), 0),
+            ("Low".to_string(), 0),
+            ("*".to_string(), 0),
+            ("Cell".to_string(), 0),
+        ]
+    );
+}
