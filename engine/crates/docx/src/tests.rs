@@ -910,7 +910,9 @@ const WP: &str =
 
 #[test]
 fn reads_pictures_in_the_line_floating_and_wrapped() {
-    use typeset::model::{HFrom, ImageData, Offset, Picture, Position, Sides, VFrom};
+    use typeset::model::{
+        HFrom, ImageData, Offset, Picture, Position, Sides, VFrom, Wrap, WrapSide,
+    };
     let inline = drawing(
         "inline",
         "",
@@ -930,14 +932,32 @@ fn reads_pictures_in_the_line_floating_and_wrapped() {
     );
     let wrapped = drawing(
         r#"anchor behindDoc="0" distT="63500" distB="0""#,
-        r#"<wp:positionH relativeFrom="column"><wp:align>center</wp:align></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:wrapSquare wrapText="bothSides"/>"#,
+        r#"<wp:positionH relativeFrom="column"><wp:align>center</wp:align></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:wrapTopAndBottom/>"#,
         "rIdOther",
         "",
+    );
+    // Text beside it, on its left.
+    let beside = drawing(
+        r#"anchor behindDoc="0" distT="12700" distB="25400" distL="38100" distR="50800""#,
+        r#"<wp:positionH relativeFrom="margin"><wp:posOffset>127000</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV><wp:wrapTight wrapText="left"><wp:wrapPolygon edited="0"/></wp:wrapTight>"#,
+        "rIdOther",
+        "",
+    );
+    // Above its paragraph, or by its line: a line of its own.
+    let above = drawing(
+        r#"anchor behindDoc="0""#,
+        r#"<wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>-127000</wp:posOffset></wp:positionV><wp:wrapSquare wrapText="bothSides"/>"#,
+        "rIdOther",
+        "",
+    );
+    let by_line = above.replace(
+        r#"relativeFrom="paragraph"><wp:posOffset>-127000"#,
+        r#"relativeFrom="line"><wp:posOffset>0"#,
     );
     let chart = r#"<w:r><w:drawing><wp:inline><wp:extent cx="100" cy="100"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"/></a:graphic></wp:inline></w:drawing></w:r>"#;
     let vml = r#"<w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" style="width:96px;height:36pt"><v:imagedata r:id="rIdImg"/></v:shape></w:pict></w:r>"#;
     let body = format!(
-        r#"<w:p {WP}><w:r><w:t>Text</w:t></w:r>{inline}{behind}</w:p><w:p {WP}><w:r><w:t>Beside</w:t></w:r>{wrapped}{chart}{vml}</w:p>"#
+        r#"<w:p {WP}><w:r><w:t>Text</w:t></w:r>{inline}{behind}</w:p><w:p {WP}><w:r><w:t>Beside</w:t></w:r>{wrapped}{chart}{vml}{beside}{above}{by_line}</w:p>"#
     );
     let file = package(
         &body,
@@ -962,7 +982,7 @@ fn reads_pictures_in_the_line_floating_and_wrapped() {
     let ps = paragraphs(&doc);
     assert_eq!(
         ps.iter().map(|p| text(p)).collect::<Vec<_>>(),
-        ["Text**", "*", "Beside*"]
+        ["Text**", "*", "*", "*", "Beside**"]
     );
     let picture = |image, (width, height)| Picture {
         image,
@@ -996,6 +1016,7 @@ fn reads_pictures_in_the_line_floating_and_wrapped() {
                 y: Offset::At(10.0),
                 y_from: VFrom::Paragraph,
                 behind: true,
+                wrap: None,
             },
             None
         )
@@ -1010,7 +1031,34 @@ fn reads_pictures_in_the_line_floating_and_wrapped() {
         ps[1].inlines[0],
         Inline::Float(p, Position { x: Offset::Center, x_from: HFrom::Margin, .. }, None) if p.image == 1
     ));
+    assert!(ps[2..4]
+        .iter()
+        .all(|p| p.style.line == LineSpacing::Exact(72.0)));
+    let ps = [ps[0], ps[1], ps[4]];
     assert!(matches!(ps[2].inlines[1], Inline::Picture(p, _) if p == picture(0, (72.0, 36.0))));
+    assert_eq!(
+        ps[2].inlines[2],
+        Inline::Float(
+            picture(1, (144.0, 72.0)),
+            Position {
+                x: Offset::At(10.0),
+                x_from: HFrom::Margin,
+                y: Offset::At(0.0),
+                y_from: VFrom::Paragraph,
+                behind: false,
+                wrap: Some(Wrap {
+                    side: WrapSide::Left,
+                    dist: Sides {
+                        top: 1.0,
+                        right: 4.0,
+                        bottom: 2.0,
+                        left: 3.0
+                    },
+                }),
+            },
+            None
+        )
+    );
 }
 
 #[test]
@@ -1075,6 +1123,7 @@ fn places_pictures_by_margin_bands_simple_positions_and_fallbacks() {
             y: Offset::At(0.0),
             y_from: VFrom::BottomMargin,
             behind: false,
+            wrap: None,
         }
     );
     assert_eq!(floats[0].2, Some(&Link::Uri("https://example.com".into())));
@@ -1462,9 +1511,13 @@ fn draws_libreoffice_pictures() {
     assert_eq!(cropped, 1);
     let wrapped = all
         .iter()
-        .find(|p| matches!(p.inlines[..], [Inline::Float(_, pos, _)] if pos.x == Offset::Center))
-        .expect("the wrapped picture on a line of its own");
-    assert!(matches!(wrapped.style.line, LineSpacing::Exact(h) if (h - 113.35).abs() < 0.1));
+        .flat_map(|p| &p.inlines)
+        .find_map(|i| match i {
+            Inline::Float(p, pos, _) if pos.x == Offset::Center => Some((p, pos)),
+            _ => None,
+        })
+        .expect("the picture text flows beside");
+    assert!(wrapped.1.wrap.is_some() && (wrapped.0.height - 113.35).abs() < 0.1);
     tool("qpdf", &["--check"], &out.pdf);
 }
 
@@ -1567,4 +1620,87 @@ fn lays_out_libreoffice_notes() {
     // endnotes follow the text there.
     assert_eq!(out.pages, 2);
     tool("qpdf", &["--check"], &out.pdf);
+}
+
+#[test]
+fn a_header_picture_text_would_flow_beside_gets_a_line_of_its_own() {
+    let beside = drawing(
+        r#"anchor behindDoc="0" distT="0" distB="0""#,
+        r#"<wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>3810000</wp:posOffset></wp:positionV><wp:wrapSquare wrapText="bothSides"/>"#,
+        "rIdLogo",
+        "",
+    );
+    let header =
+        format!(r#"<w:hdr {{W}} {WP}><w:p><w:r><w:t>Acme</w:t></w:r>{beside}</w:p></w:hdr>"#);
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdLogo" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/logo.png"/></Relationships>"#;
+    let body = r#"<w:p><w:r><w:t>Body</w:t></w:r></w:p><w:sectPr><w:headerReference w:type="default" r:id="rH1"/></w:sectPr>"#;
+    let file = package(
+        body,
+        "",
+        None,
+        "",
+        &[
+            ("rH1", "header", "header1.xml", &header),
+            ("", "", "_rels/header1.xml.rels", rels),
+            ("", "", "media/logo.png", "PNG"),
+        ],
+    );
+    let (doc, _) = read(&file).unwrap();
+    // Laid out in a set height: not stretched to the picture's offset.
+    assert_eq!(margin_text(&doc.sections[0].headers.default), "*|Acme");
+}
+
+#[test]
+fn text_flows_beside_a_picture_only_in_the_top_half_of_the_body() {
+    let square = |offset: u32, height: u32| {
+        drawing(
+            r#"anchor behindDoc="0" distT="0" distB="0""#,
+            &format!(
+                r#"<wp:positionH relativeFrom="margin"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>{offset}</wp:posOffset></wp:positionV><wp:wrapSquare wrapText="bothSides"/>"#
+            ),
+            "rIdOther",
+            "",
+        )
+        .replace(r#"cy="914400""#, &format!(r#"cy="{height}""#))
+    };
+    // 1 in tall at the top; 5 in tall; 1 in tall, 4 in down; in a cell.
+    let (small, big, low) = (
+        square(0, 914_400),
+        square(0, 4_572_000),
+        square(3_657_600, 914_400),
+    );
+    let body = format!(
+        r#"<w:p {WP}><w:r><w:t>Small</w:t></w:r>{small}</w:p>
+        <w:p {WP}><w:r><w:t>Big</w:t></w:r>{big}</w:p>
+        <w:p {WP}><w:r><w:t>Low</w:t></w:r>{low}</w:p>
+        <w:tbl><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc><w:p {WP}><w:r><w:t>Cell</w:t></w:r>{small}</w:p></w:tc></w:tr></w:tbl>{A4}"#
+    );
+    let file = package(
+        &body,
+        "",
+        None,
+        "",
+        &[("rIdOther", "image", "media/image2.png", "PNG")],
+    );
+    let (doc, _) = read(&file).unwrap();
+    let floats = |p: &Paragraph| {
+        p.inlines
+            .iter()
+            .filter(|i| matches!(i, Inline::Float(_, position, _) if position.wrap.is_some()))
+            .count()
+    };
+    let ps = paragraphs(&doc);
+    let beside: Vec<(String, usize)> = ps.iter().map(|p| (text(p), floats(p))).collect();
+    assert_eq!(
+        beside,
+        [
+            ("Small*".to_string(), 1),
+            ("*".to_string(), 0),
+            ("Big".to_string(), 0),
+            ("*".to_string(), 0),
+            ("Low".to_string(), 0),
+            ("*".to_string(), 0),
+            ("Cell".to_string(), 0),
+        ]
+    );
 }

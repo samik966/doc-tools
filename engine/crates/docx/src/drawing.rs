@@ -7,7 +7,7 @@
 
 use crate::styles::{decimal, number, universal};
 use crate::xml::{Element, Ns};
-use typeset::model::{HFrom, Offset, Picture, Position, Sides, VFrom};
+use typeset::model::{HFrom, Offset, Picture, Position, Sides, VFrom, Wrap, WrapSide};
 
 /// English Metric Units per point (ISO 29500 §20.1.2.1).
 const EMU_PER_PT: f32 = 12_700.0;
@@ -166,11 +166,45 @@ fn anchor(frame: &Element) -> Place {
         let at = |name| Offset::At(emu(corner.attr(Ns::None, name)).unwrap_or(0.0));
         (x, x_from, y, y_from) = (at("x"), HFrom::Page, at("y"), VFrom::Page);
     }
+    let space = |name| emu(frame.attr(Ns::None, name)).unwrap_or(0.0).max(0.0);
+    // Text flows beside a picture placed from its paragraph's top, at or
+    // below it; it goes around the picture's box, the outline of a tight
+    // wrap aside. Text measured before it can't move, so one reaching above
+    // its paragraph gets a line of its own.
+    let beside = ["wrapSquare", "wrapTight", "wrapThrough"]
+        .iter()
+        .find_map(|w| frame.child(Ns::Wp, w))
+        .filter(|_| {
+            y_from == VFrom::Paragraph
+                && (y == Offset::Start || matches!(y, Offset::At(d) if d >= 0.0))
+        });
+    if let Some(wrap) = beside {
+        let side = match wrap.attr(Ns::None, "wrapText") {
+            Some("left") => WrapSide::Left,
+            Some("right") => WrapSide::Right,
+            _ => WrapSide::Wider,
+        };
+        return Place::Float(Position {
+            x,
+            x_from,
+            y,
+            y_from,
+            behind: false,
+            wrap: Some(Wrap {
+                side,
+                dist: Sides {
+                    top: space("distT"),
+                    right: space("distR"),
+                    bottom: space("distB"),
+                    left: space("distL"),
+                },
+            }),
+        });
+    }
     let wraps = ["wrapSquare", "wrapTight", "wrapThrough", "wrapTopAndBottom"]
         .iter()
         .any(|w| frame.child(Ns::Wp, w).is_some());
     if wraps {
-        let space = |name| emu(frame.attr(Ns::None, name)).unwrap_or(0.0).max(0.0);
         return Place::Line {
             x,
             x_from,
@@ -185,6 +219,7 @@ fn anchor(frame: &Element) -> Place {
         behind: frame
             .attr(Ns::None, "behindDoc")
             .is_some_and(|b| b == "1" || b == "true"),
+        wrap: None,
     })
 }
 

@@ -102,7 +102,7 @@ pub struct Picture {
     pub crop: Sides<f32>,
 }
 
-/// Where a picture outside the text flow goes. Text doesn't wrap around it.
+/// Where a picture outside the text flow goes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Position {
     pub x: Offset,
@@ -111,6 +111,25 @@ pub struct Position {
     pub y_from: VFrom,
     /// Drawn under the text and fills rather than over them.
     pub behind: bool,
+    /// Text flows beside it; `None`, text runs under or over it. Only a
+    /// picture placed by its paragraph moves the text.
+    pub wrap: Option<Wrap>,
+}
+
+/// How text flows beside a picture: around its box, `dist` away from it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Wrap {
+    pub side: WrapSide,
+    pub dist: Sides<f32>,
+}
+
+/// The sides of a picture text flows on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WrapSide {
+    /// The wider side: text isn't split around a picture.
+    Wider,
+    Left,
+    Right,
 }
 
 /// A picture's place along one axis of the area it is positioned in.
