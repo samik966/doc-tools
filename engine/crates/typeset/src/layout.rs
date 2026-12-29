@@ -1215,6 +1215,8 @@ fn measure<'a>(
     let base = setup.width - setup.left - setup.right - style.indent_left - style.indent_right;
     let mut beside = Vec::new();
     let mut tall = 0.0f32;
+    let mut reach = 0.0f32;
+    let column = setup.width - setup.left - setup.right;
     for &(_, picture, position, _) in &floats {
         let Some(wrap) = position.wrap.filter(|_| beside_text(position)) else {
             continue;
@@ -1224,7 +1226,12 @@ fn measure<'a>(
         let y = offset(position.y, 0.0, 0.0, picture.height);
         tall = tall.max(y + picture.height);
         let (left, right) = (x - wrap.dist.left, x + picture.width + wrap.dist.right);
-        // One clear of the text, in a margin, takes no room.
+        // What follows starts below one in the text area.
+        let foot = y + picture.height + wrap.dist.bottom;
+        if right > 0.0 && left < column {
+            reach = reach.max(foot);
+        }
+        // One clear of the text, in a margin or an indent, takes no room.
         let start = style.indent_left + style.first_line.min(0.0);
         if right <= start || left >= style.indent_left + base {
             continue;
@@ -1298,7 +1305,7 @@ fn measure<'a>(
     };
     let (lines, heights, page, beside_lines, bound) = lay(&beside);
     let text = heights.iter().map(|&(h, _)| h).sum::<f32>();
-    let bottom = beside.iter().map(|b| b.bottom).fold(0.0, f32::max);
+    let bottom = beside.iter().map(|b| b.bottom).fold(reach, f32::max);
     // Where page breaks are kept, the pictures stay on the page before.
     if page == lines.len() {
         after = after.max(bottom - text);
@@ -1345,7 +1352,7 @@ fn kept_height(chain: &[Measured], notes: impl Fn(&Measured) -> f32) -> Option<f
     if !style.keep_next && !style.keep_lines {
         return None;
     }
-    let mut height = 0.0;
+    let (mut height, mut need) = (0.0, 0.0f32);
     for (n, m) in chain.iter().enumerate() {
         let style = &m.paragraph.style;
         // A page break before ends the chain: the break moves it anyway.
@@ -1372,20 +1379,21 @@ fn kept_height(chain: &[Measured], notes: impl Fn(&Measured) -> f32) -> Option<f
             .map(|p| count = p + 1)
             .is_some();
         let lines = m.heights.iter().take(count).map(|&(h, _)| h).sum::<f32>();
-        height += m.before + lines;
-        // Notes of the lines beside its pictures go below them.
+        let top = height + m.before;
+        height = top + lines;
+        // Its pictures go with its first line, with the notes of the lines
+        // beside them below them.
         if m.bound > 0.0 {
-            height += notes(m);
+            let notes = notes(m);
+            need = need.max(top + m.bound + notes);
+            height += notes;
         }
         if !more || broken {
-            // Its pictures go with its first line; a space after counted
-            // below clears them.
-            height = height.max(height - lines + m.bound);
             break;
         }
         height += m.after;
     }
-    Some(height)
+    Some(height.max(need))
 }
 
 /// Space before and after paragraph `i`, less what contextual spacing drops.
@@ -2949,6 +2957,37 @@ mod tests {
             .unwrap_or(0);
         let image = laid.pages[page].images[0];
         assert!(image.y + 300.0 <= 720.0 + 0.01, "{}", image.y);
+    }
+
+    #[test]
+    fn a_heading_stays_with_a_picture_in_the_margin() {
+        let fonts = fonts();
+        for count in 20..45 {
+            let mut heading = paragraph("Heading", ParagraphStyle::default());
+            heading.style.keep_next = true;
+            let mut p = beside(3, Offset::At(-150.0), (100.0, 300.0), WrapSide::Wider);
+            p.style.keep_next = true;
+            let mut paragraphs = filler(count);
+            paragraphs.extend([heading, p, paragraph("After", ParagraphStyle::default())]);
+            let laid = layout(&document(paragraphs), &fonts);
+            let picture = laid.pages.iter().position(|p| !p.images.is_empty());
+            let heading = (0..laid.pages.len()).find(|&n| page_text(&laid, n).contains("Heading"));
+            assert_eq!(picture, heading, "{count}");
+        }
+    }
+
+    #[test]
+    fn the_next_paragraph_goes_below_a_picture_in_an_indent() {
+        let fonts = fonts();
+        let mut p = beside(1, Offset::At(0.0), (100.0, 200.0), WrapSide::Wider);
+        p.style.indent_left = 120.0;
+        let laid = layout(
+            &document(vec![p, paragraph("Next", ParagraphStyle::default())]),
+            &fonts,
+        );
+        let picture = laid.pages[0].images[0];
+        let next = laid.pages[0].runs.iter().map(|r| r.y).fold(0.0, f32::max);
+        assert!(next > picture.y + 200.0, "{} {next}", picture.y);
     }
 
     #[test]
