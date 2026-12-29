@@ -329,7 +329,7 @@ impl<'a> Grid<'a> {
             let mut used: f32 = 0.0;
             let mut done = true;
             for (g, at) in cells.iter().zip(cursors.iter_mut()) {
-                let window = (*at, None, top + g.pad.top, limit - g.pad.bottom, true);
+                let window = (*at, None, top + g.pad.top, limit - g.pad.bottom);
                 let (next, height) =
                     draw_flow(pager, fonts, layout, &g.pieces, g.setup, window, true);
                 *at = next;
@@ -399,13 +399,7 @@ impl<'a> Grid<'a> {
             } else {
                 f32::INFINITY
             };
-            let window = (
-                Cursor::default(),
-                None,
-                y0 + g.pad.top + offset,
-                limit,
-                false,
-            );
+            let window = (Cursor::default(), None, y0 + g.pad.top + offset, limit);
             draw_flow(pager, fonts, layout, &g.pieces, g.setup, window, marks);
         }
     }
@@ -639,27 +633,9 @@ mod tests {
             .map(|l| l.0)
             .filter(|&y| y > image.y + 200.0)
             .collect();
-        assert_eq!(below.len(), 2, "{:?}", lines(&out, 0));
-    }
-
-    #[test]
-    fn a_row_of_fixed_height_cuts_a_paragraph_with_a_picture_a_line_at_a_time() {
-        use crate::model::{Offset, ParagraphStyle, WrapSide};
-        let mut c = cell("Intro");
-        c.blocks.push(Block::Paragraph(super::super::tests::beside(
-            3,
-            Offset::Start,
-            (100.0, 100.0),
-            WrapSide::Wider,
-        )));
-        let mut r = row(vec![c]);
-        r.height = RowHeight::Exact(60.0);
-        let out = laid(vec![
-            Block::Table(table(&[468.0], vec![r])),
-            Block::Paragraph(paragraph("After", ParagraphStyle::default())),
-        ]);
-        // Its first line still shows.
-        assert!(lines(&out, 0).len() >= 3, "{:?}", lines(&out, 0));
+        // In a cell, text goes below the picture: "One", "Two", the next
+        // row and the paragraph after the table.
+        assert_eq!(below.len(), 4, "{:?}", lines(&out, 0));
     }
 
     #[test]
