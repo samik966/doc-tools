@@ -1,0 +1,410 @@
+//! What redaction needs of a font (ISO 32000-1, 9.2.4, 9.6 to 9.7): how
+//! its strings split into codes, each code's exact advance, and how far
+//! its glyphs reach above and below the baseline. Fonts whose codes or
+//! widths can't be read exactly are unknown: their glyphs can't be told
+//! apart, so text in them is never cut.
+
+use super::lex::{Operand, Ops};
+use hayro_syntax::object::{Array, Dict, Name, Object, Stream};
+
+#[derive(Debug)]
+pub(super) struct Metrics {
+    kind: Kind,
+    /// Above and below the baseline, per unit of font size.
+    pub(super) ascent: f32,
+    pub(super) descent: f32,
+}
+
+#[derive(Debug)]
+enum Kind {
+    /// One byte per code: widths from `first`, `missing` past them, and
+    /// glyph space to text space.
+    Simple {
+        first: u32,
+        widths: Vec<f32>,
+        missing: f32,
+        scale: f32,
+    },
+    /// Codes by code space ranges, CIDs by `cids` (none for Identity),
+    /// widths by CID ranges, sorted.
+    Cid {
+        codespace: Vec<(Vec<u8>, Vec<u8>)>,
+        cids: Option<Vec<(u32, u32, u32)>>,
+        widths: Vec<(u32, u32, f32)>,
+        default: f32,
+    },
+    Unknown,
+}
+
+/// One code of a string.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Code {
+    pub(super) len: usize,
+    /// Advance in text space, per unit of font size.
+    pub(super) width: f32,
+    /// A single-byte code 32, which word spacing applies to.
+    pub(super) space: bool,
+}
+
+/// Above and below the baseline, per unit of size, for a font whose
+/// glyphs aren't measured: generous, so that nothing near is missed.
+const UNKNOWN: (f32, f32) = (1.5, -0.5);
+
+impl Metrics {
+    pub(super) fn unknown() -> Self {
+        Self {
+            kind: Kind::Unknown,
+            ascent: UNKNOWN.0,
+            descent: UNKNOWN.1,
+        }
+    }
+
+    pub(super) fn read(font: &Dict<'_>) -> Self {
+        let subtype = font.get::<Name<'_>>(b"Subtype");
+        match subtype.as_deref() {
+            Some(b"Type0") => composite(font),
+            Some(b"Type3") => type3(font),
+            _ => simple(font),
+        }
+        .unwrap_or_else(Metrics::unknown)
+    }
+
+    /// The first code of `bytes`; none when the font is unknown or the
+    /// bytes don't form a code.
+    pub(super) fn code(&self, bytes: &[u8]) -> Option<Code> {
+        match &self.kind {
+            Kind::Simple {
+                first,
+                widths,
+                missing,
+                scale,
+            } => {
+                let code = u32::from(*bytes.first()?);
+                let width = code
+                    .checked_sub(*first)
+                    .and_then(|i| widths.get(i as usize))
+                    .copied()
+                    .unwrap_or(*missing);
+                Some(Code {
+                    len: 1,
+                    width: width * scale,
+                    space: code == 32,
+                })
+            }
+            Kind::Cid {
+                codespace,
+                cids,
+                widths,
+                default,
+            } => {
+                let len = code_length(codespace, bytes)?;
+                let code = bytes
+                    .get(..len)?
+                    .iter()
+                    .fold(0u32, |v, &b| v << 8 | u32::from(b));
+                let cid = match cids {
+                    None => code,
+                    Some(ranges) => find(ranges, code)
+                        .map(|&(lo, _, start)| start.saturating_add(code - lo))
+                        .unwrap_or(0),
+                };
+                let width = find(widths, cid).map_or(*default, |r| r.2);
+                Some(Code {
+                    len,
+                    width: width / 1000.0,
+                    space: len == 1 && code == 32,
+                })
+            }
+            Kind::Unknown => None,
+        }
+    }
+}
+
+/// The range of sorted, non-overlapping-first `ranges` holding `value`.
+fn find<T>(ranges: &[(u32, u32, T)], value: u32) -> Option<&(u32, u32, T)> {
+    let end = ranges.partition_point(|r| r.0 <= value);
+    ranges.get(..end)?.iter().rev().find(|r| value <= r.1)
+}
+
+/// The length of the code `bytes` start with (9.7.6.2): the shortest
+/// code space range their first bytes fall in.
+fn code_length(codespace: &[(Vec<u8>, Vec<u8>)], bytes: &[u8]) -> Option<usize> {
+    (1..=4).find(|&n| {
+        bytes.get(..n).is_some_and(|prefix| {
+            codespace.iter().any(|(lo, hi)| {
+                lo.len() == n
+                    && prefix
+                        .iter()
+                        .zip(lo.iter().zip(hi))
+                        .all(|(b, (l, h))| (l..=h).contains(&b))
+            })
+        })
+    })
+}
+
+/// Ascent and descent of a font descriptor, per unit of size; defaults
+/// for one without, and never less than a typical font's.
+fn extent(descriptor: Option<&Dict<'_>>) -> (f32, f32) {
+    let get = |key: &[u8]| descriptor.and_then(|d| d.get::<f32>(key));
+    let bbox = descriptor.and_then(|d| d.get::<[f32; 4]>(b"FontBBox"));
+    let ascent = get(b"Ascent")
+        .filter(|a| *a > 0.0)
+        .or(bbox.map(|b| b[3]))
+        .unwrap_or(900.0);
+    let descent = get(b"Descent")
+        .filter(|d| *d < 0.0)
+        .or(bbox.map(|b| b[1]))
+        .unwrap_or(-250.0);
+    ((ascent / 1000.0).max(0.75), (descent / 1000.0).min(-0.2))
+}
+
+/// A simple TrueType or Type 1 font: exact only with its `Widths`. The
+/// standard 14 fonts may leave them out; those are unknown here.
+fn simple(font: &Dict<'_>) -> Option<Metrics> {
+    let widths: Vec<f32> = font.get::<Array<'_>>(b"Widths")?.iter::<f32>().collect();
+    if widths.is_empty() {
+        return None;
+    }
+    let descriptor = font.get::<Dict<'_>>(b"FontDescriptor");
+    let missing = descriptor
+        .as_ref()
+        .and_then(|d| d.get::<f32>(b"MissingWidth"))
+        .unwrap_or(0.0);
+    let (ascent, descent) = extent(descriptor.as_ref());
+    Some(Metrics {
+        kind: Kind::Simple {
+            first: font.get::<u32>(b"FirstChar").unwrap_or(0),
+            widths,
+            missing,
+            scale: 0.001,
+        },
+        ascent,
+        descent,
+    })
+}
+
+/// A Type 3 font: its glyph space is its `FontMatrix`, which must scale
+/// without turning or slanting.
+fn type3(font: &Dict<'_>) -> Option<Metrics> {
+    let [a, b, c, d, ..] = font.get::<[f32; 6]>(b"FontMatrix")?;
+    if b != 0.0 || c != 0.0 || a == 0.0 || d == 0.0 {
+        return None;
+    }
+    let widths: Vec<f32> = font.get::<Array<'_>>(b"Widths")?.iter::<f32>().collect();
+    let (y0, y1) = match font.get::<[f32; 4]>(b"FontBBox") {
+        Some([_, y0, _, y1]) if y0 != y1 => ((y0 * d).min(y1 * d), (y0 * d).max(y1 * d)),
+        _ => (UNKNOWN.1, UNKNOWN.0),
+    };
+    Some(Metrics {
+        kind: Kind::Simple {
+            first: font.get::<u32>(b"FirstChar").unwrap_or(0),
+            widths,
+            missing: 0.0,
+            scale: a,
+        },
+        ascent: y1.max(0.75),
+        descent: y0.min(-0.2),
+    })
+}
+
+/// A composite font, written across: Identity-H, or an embedded CMap.
+/// Other predefined CMaps map codes to CIDs by tables not read here.
+fn composite(font: &Dict<'_>) -> Option<Metrics> {
+    let (codespace, cids) = match font.get::<Object<'_>>(b"Encoding")? {
+        Object::Name(n) if &*n == b"Identity-H" => (vec![(vec![0, 0], vec![0xff, 0xff])], None),
+        Object::Stream(s) => embedded_cmap(&s)?,
+        _ => return None,
+    };
+    let cid_font = font
+        .get::<Array<'_>>(b"DescendantFonts")?
+        .iter::<Dict<'_>>()
+        .next()?;
+    let (ascent, descent) = extent(cid_font.get::<Dict<'_>>(b"FontDescriptor").as_ref());
+    Some(Metrics {
+        kind: Kind::Cid {
+            codespace,
+            cids,
+            widths: cid_widths(&cid_font)?,
+            default: cid_font.get::<f32>(b"DW").unwrap_or(1000.0),
+        },
+        ascent,
+        descent,
+    })
+}
+
+type Codespace = Vec<(Vec<u8>, Vec<u8>)>;
+
+/// Codes `first..=last` map to CIDs from `cid` on.
+type CidRange = (u32, u32, u32);
+
+/// An embedded CMap's code space and CIDs (9.7.5.4): written across, and
+/// not built on another (`usecmap`), whose ranges it would need.
+fn embedded_cmap(stream: &Stream<'_>) -> Option<(Codespace, Option<Vec<CidRange>>)> {
+    let data = stream.decoded().ok()?;
+    if stream.dict().get::<i32>(b"WMode").is_some_and(|m| m != 0) {
+        return None;
+    }
+    let mut codespace = Vec::new();
+    let mut cids = Vec::new();
+    for op in Ops::new(&data) {
+        let strings = || {
+            op.operands.iter().map(|o| match o {
+                Operand::Str(s) => Some(s.as_slice()),
+                _ => None,
+            })
+        };
+        let value = |s: &[u8]| s.iter().fold(0u32, |v, &b| v << 8 | u32::from(b));
+        match op.name {
+            b"usecmap" => return None,
+            b"def" if op.operands.first() == Some(&Operand::Name(b"WMode")) => {
+                if op.numbers::<1>().is_some_and(|[m]| m != 0.0) {
+                    return None;
+                }
+            }
+            b"endcodespacerange" => {
+                let list: Vec<Option<&[u8]>> = strings().collect();
+                for pair in list.chunks_exact(2) {
+                    if let [Some(lo), Some(hi)] = pair {
+                        if lo.len() == hi.len() && (1..=4).contains(&lo.len()) {
+                            codespace.push((lo.to_vec(), hi.to_vec()));
+                        }
+                    }
+                }
+            }
+            b"endcidrange" => {
+                for triple in op.operands.chunks_exact(3) {
+                    if let [Operand::Str(lo), Operand::Str(hi), Operand::Number(cid)] = triple {
+                        cids.push((value(lo), value(hi), cid.max(0.0) as u32));
+                    }
+                }
+            }
+            b"endcidchar" => {
+                for pair in op.operands.chunks_exact(2) {
+                    if let [Operand::Str(code), Operand::Number(cid)] = pair {
+                        let code = value(code);
+                        cids.push((code, code, cid.max(0.0) as u32));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if codespace.is_empty() {
+        return None;
+    }
+    cids.sort_by_key(|r| r.0);
+    Some((codespace, Some(cids)))
+}
+
+/// A CIDFont's `W` widths (9.7.4.3), by CID range, sorted; none when the
+/// array doesn't read.
+fn cid_widths(font: &Dict<'_>) -> Option<Vec<(u32, u32, f32)>> {
+    let mut ranges = Vec::new();
+    let Some(w) = font.get::<Array<'_>>(b"W") else {
+        return Some(ranges);
+    };
+    let mut items = w.iter::<Object<'_>>();
+    while let Some(first) = items.next() {
+        let Object::Number(first) = first else {
+            return None;
+        };
+        let first = u32::try_from(first.as_i64()).ok()?;
+        match items.next()? {
+            Object::Array(list) => {
+                for (i, width) in list.iter::<f32>().enumerate() {
+                    let cid = first.saturating_add(i as u32);
+                    ranges.push((cid, cid, width));
+                }
+            }
+            Object::Number(last) => {
+                let last = u32::try_from(last.as_i64()).ok()?;
+                let Some(Object::Number(width)) = items.next() else {
+                    return None;
+                };
+                ranges.push((first, last.max(first), width.as_f32()));
+            }
+            _ => return None,
+        }
+    }
+    ranges.sort_by_key(|r| r.0);
+    Some(ranges)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_util::build;
+
+    /// Font object 2 of a document.
+    fn with_font(font: &str, extra: &[&str], f: impl FnOnce(&Metrics)) {
+        let mut objects = vec!["<< /Type /Catalog /Pages 3 0 R >>", font];
+        objects.push("<< /Type /Pages /Kids [] /Count 0 >>");
+        objects.extend_from_slice(extra);
+        let pdf = hayro_syntax::Pdf::new(build(&objects)).unwrap();
+        let dict = pdf
+            .xref()
+            .get::<Dict<'_>>(hayro_syntax::object::ObjectIdentifier::new(2, 0))
+            .unwrap();
+        f(&Metrics::read(&dict));
+    }
+
+    #[test]
+    fn reads_simple_widths_and_leaves_standard_fonts_without_them_unknown() {
+        with_font(
+            "<< /Type /Font /Subtype /TrueType /FirstChar 32 /Widths [250 500] >>",
+            &[],
+            |m| {
+                let space = m.code(b" ").unwrap();
+                assert_eq!((space.width, space.space), (0.25, true));
+                assert_eq!(m.code(b"!").unwrap().width, 0.5);
+                assert_eq!(m.code(b"A").unwrap().width, 0.0);
+            },
+        );
+        with_font(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            &[],
+            |m| assert_eq!(m.code(b"A"), None),
+        );
+    }
+
+    #[test]
+    fn splits_codes_by_an_embedded_cmap() {
+        let cmap = crate::test_util::stream(
+            "begincmap 2 begincodespacerange <00> <7F> <8000> <FFFF> endcodespacerange \
+             1 begincidrange <8000> <80FF> 100 endcidrange endcmap",
+        );
+        with_font(
+            "<< /Type /Font /Subtype /Type0 /Encoding 4 0 R /DescendantFonts [<< /Subtype /CIDFontType2 /DW 500 /W [101 [300]] >>] >>",
+            &[&cmap],
+            |m| {
+                let one = m.code(&[0x41, 0x80]).unwrap();
+                assert_eq!((one.len, one.width), (1, 0.5));
+                // CID 101.
+                let two = m.code(&[0x80, 0x01]).unwrap();
+                assert_eq!((two.len, two.width), (2, 0.3));
+            },
+        );
+    }
+
+    #[test]
+    fn reads_identity_and_type3_and_leaves_vertical_unknown() {
+        with_font(
+            "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [<< /W [3 5 700] >>] >>",
+            &[],
+            |m| assert_eq!(m.code(&[0, 4]).unwrap().width, 0.7),
+        );
+        with_font(
+            "<< /Type /Font /Subtype /Type0 /Encoding /Identity-V /DescendantFonts [<< >>] >>",
+            &[],
+            |m| assert_eq!(m.code(&[0, 4]), None),
+        );
+        with_font(
+            "<< /Type /Font /Subtype /Type3 /FontMatrix [0.01 0 0 0.01 0 0] /FontBBox [0 -20 100 80] /FirstChar 65 /Widths [50] >>",
+            &[],
+            |m| {
+                assert_eq!(m.code(b"A").unwrap().width, 0.5);
+                assert!((m.ascent - 0.8).abs() < 1e-6 && (m.descent + 0.2).abs() < 1e-6);
+            },
+        );
+    }
+}

@@ -1,0 +1,720 @@
+//! Redact: remove what lies under areas of pages, then cover the areas
+//! with boxes, so the content is gone from the file and not just hidden.
+//!
+//! Each marked page is rewritten without the glyphs, drawings and forms
+//! under its areas (see [`page`]). A page that can't be cut exactly is
+//! replaced by a picture of it, which the caller renders with the areas
+//! painted over: [`pages_to_flatten`] says which. Annotations and form
+//! fields over an area go, as do bookmarks, comments, fields and document
+//! details that mention a term the caller searched for. The structure tree,
+//! which holds a second copy of the text, and page thumbnails always go.
+
+mod font;
+mod lex;
+mod page;
+
+use crate::import::{text_string, Entry, PageContent, Value};
+use crate::stamp::view_to_user;
+use crate::{Error, Files, Geometry, Image, Output, PageSpec};
+use hayro_syntax::object::{Array, Dict, MaybeRef, Object, ObjectIdentifier, String as SrcString};
+use hayro_syntax::Pdf as Source;
+use page::{apply, Area as UserArea, Derived, Flatten, Redactor, Rewrite, IDENTITY};
+use pdf_writer::{Content, Name, Rect, Ref};
+use std::collections::{HashMap, HashSet};
+
+/// An area to redact on page `page` (0-based): `[x, y, width, height]`, in
+/// points in the page's displayed space from its top-left corner, as
+/// [`crate::Mark`]s are placed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Area {
+    pub page: usize,
+    pub rect: [f32; 4],
+}
+
+/// What to redact and how.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Redaction<'a> {
+    pub areas: &'a [Area],
+    /// The boxes' colour: RGB, 0 to 1.
+    pub color: [f32; 3],
+    /// Text the areas were found by: bookmarks, annotations, form fields
+    /// and document details that mention one (ignoring case) go too.
+    pub terms: &'a [&'a str],
+    /// Also remove the document details, its XMP metadata, attached files,
+    /// scripts and actions run on opening.
+    pub clean: bool,
+    /// Pictures of pages to replace, by page, with their areas already
+    /// painted: every page [`pages_to_flatten`] names, and any other
+    /// marked page the caller chooses to flatten.
+    pub pictures: &'a [(usize, Image<'a>)],
+}
+
+/// The largest side of an area, in points (the largest page, Annex C).
+const MAX_SIDE: f32 = 14_400.0;
+/// How far, in points, an area may fall short of a page and still cover it.
+const COVERS: f32 = 0.5;
+
+/// The pages, in order, whose content can't be cut exactly under their
+/// areas: [`redact`] needs a picture of each.
+///
+/// Errors: [`Error::NoInput`], the file's open error, [`Error::PageOutOfRange`]
+/// for an area past the last page, and [`Error::BadRequest`] for an area
+/// that isn't a rectangle of positive size.
+pub fn pages_to_flatten(file: &Files, areas: &[Area]) -> Result<Vec<usize>, Error> {
+    let src = open(file, areas)?;
+    Ok(plan(&src, areas)
+        .into_iter()
+        .filter(|p| matches!(p.outcome, Outcome::Flatten))
+        .map(|p| p.index)
+        .collect())
+}
+
+/// The document without what lies under `redaction`'s areas, the areas
+/// covered with boxes. Everything else is kept: other pages as they are,
+/// bookmarks, links, forms and page labels.
+///
+/// Errors: as [`pages_to_flatten`]; [`Error::BadRequest`] when a page it
+/// names has no picture, a picture is for a page without areas or given
+/// twice, or the colour is out of range; [`Error::InvalidImage`] for a
+/// picture that can't be embedded.
+pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error> {
+    let src = open(file, redaction.areas)?;
+    if !redaction.color.iter().all(|c| (0.0..=1.0).contains(c)) {
+        return Err(Error::BadRequest);
+    }
+    let plans = plan(&src, redaction.areas);
+    let mut pictures: HashMap<usize, (usize, &Image<'_>)> = HashMap::new();
+    for (n, (page, image)) in redaction.pictures.iter().enumerate() {
+        let marked = plans.iter().any(|p| p.index == *page);
+        if !marked || pictures.insert(*page, (n, image)).is_some() {
+            return Err(Error::BadRequest);
+        }
+    }
+    if plans
+        .iter()
+        .any(|p| matches!(p.outcome, Outcome::Flatten) && !pictures.contains_key(&p.index))
+    {
+        return Err(Error::BadRequest);
+    }
+    let terms: Vec<String> = redaction
+        .terms
+        .iter()
+        .map(|t| t.trim().to_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    let mut out = Output::sized_for(file.size(0));
+    let count = src.pages().len();
+    let mut specs: Vec<PageSpec> = (0..count).map(PageSpec::from).collect();
+    let mut contents: Vec<(usize, PageContent)> = Vec::new();
+    let mut edits: Vec<(usize, Rewrite, Vec<Derived>, Vec<u8>)> = Vec::new();
+    // Pages left blank lose all their annotations.
+    let blank: HashSet<usize> = plans
+        .iter()
+        .filter(|p| matches!(p.outcome, Outcome::Blank) && !pictures.contains_key(&p.index))
+        .map(|p| p.index)
+        .collect();
+    let removed = annotations(&src, &plans, &blank, &terms);
+    for plan in plans {
+        let boxes = boxes(&plan.areas, redaction.color);
+        if let Some(&(n, image)) = pictures.get(&plan.index) {
+            let picture = out.alloc();
+            pdf_image::write(&mut out, picture, image).ok_or(Error::InvalidImage { index: n })?;
+            let mut data = whole_page(&plan.geometry);
+            data.extend_from_slice(&boxes);
+            let stream = out.alloc();
+            out.writer().stream(stream, &data);
+            contents.push((
+                plan.index,
+                PageContent {
+                    contents: stream,
+                    x_objects: vec![(PICTURE.to_vec(), picture)],
+                    dropped: Vec::new(),
+                    own_resources: false,
+                },
+            ));
+            continue;
+        }
+        match plan.outcome {
+            Outcome::Blank => {
+                let stream = out.alloc();
+                out.writer().stream(stream, &boxes);
+                contents.push((
+                    plan.index,
+                    PageContent {
+                        contents: stream,
+                        x_objects: Vec::new(),
+                        dropped: Vec::new(),
+                        own_resources: false,
+                    },
+                ));
+            }
+            Outcome::Unchanged => {
+                let g = &plan.geometry;
+                let overlay = out.alloc();
+                let mut form = out.writer().form_xobject(overlay, &boxes);
+                form.bbox(Rect::new(g.x0, g.y0, g.x1, g.y1));
+                drop(form);
+                if let Some(spec) = specs.get_mut(plan.index) {
+                    spec.overlay = Some(overlay);
+                }
+            }
+            Outcome::Edited(rewrite, forms) => edits.push((plan.index, rewrite, forms, boxes)),
+            // Every flattened page has a picture: checked above.
+            Outcome::Flatten => return Err(Error::BadRequest),
+        }
+    }
+
+    let mut importer = out.importer(&src);
+    importer.catalog();
+    importer.skip_catalog_entries(if redaction.clean {
+        CATALOG_CLEAN
+    } else {
+        CATALOG_ALWAYS
+    });
+    importer.skip_page_entries(if redaction.clean {
+        PAGE_CLEAN
+    } else {
+        PAGE_ALWAYS
+    });
+    let keep_none = |_: &Object<'_>| false;
+    let keep_unmentioned = |value: &Object<'_>| !mentions(value, &terms);
+    if redaction.clean {
+        importer.keep_info(&keep_none);
+    } else if !terms.is_empty() {
+        importer.keep_info(&keep_unmentioned);
+    }
+    catalog_entries(&src, &mut importer, redaction.clean);
+    importer.leave_out(removed.objects);
+    for (index, places) in removed.places {
+        importer.leave_out_annots(index, places);
+    }
+    if !terms.is_empty() {
+        outline(&src, &mut importer, &terms);
+    }
+    for (index, rewrite, forms, boxes) in edits {
+        let mut written: Vec<Ref> = Vec::with_capacity(forms.len());
+        for form in &forms {
+            let names = named(&form.x_objects, &written)?;
+            let r = importer
+                .derived_form(form.source, &form.data, &names, &form.dropped)
+                .ok_or(Error::BadRequest)?;
+            written.push(r);
+        }
+        let mut data = rewrite.data;
+        data.extend_from_slice(&boxes);
+        let stream = importer.output().alloc();
+        importer.output().writer().stream(stream, &data);
+        importer.set_content(
+            index,
+            PageContent {
+                contents: stream,
+                x_objects: named(&rewrite.x_objects, &written)?,
+                dropped: rewrite.dropped,
+                own_resources: true,
+            },
+        );
+    }
+    for (index, content) in contents {
+        importer.set_content(index, content);
+    }
+    importer.pages(&specs);
+    importer.finish();
+    Ok(out.finish())
+}
+
+/// The picture of a flattened page, by name in its resources.
+const PICTURE: &[u8] = b"DtPage";
+
+/// Catalog entries that always go: the structure tree, with its copy of
+/// the text, and the claim that the document is tagged.
+const CATALOG_ALWAYS: &[&[u8]] = &[b"StructTreeRoot", b"MarkInfo"];
+/// With `clean`: metadata, actions on opening, private data and attached
+/// files as well.
+const CATALOG_CLEAN: &[&[u8]] = &[
+    b"StructTreeRoot",
+    b"MarkInfo",
+    b"Metadata",
+    b"OpenAction",
+    b"AA",
+    b"PieceInfo",
+    b"AF",
+    b"Collection",
+    b"SpiderInfo",
+];
+/// Page entries that always go: thumbnails, which show the page as it
+/// was, and links into the structure tree.
+const PAGE_ALWAYS: &[&[u8]] = &[b"Thumb", b"StructParents"];
+const PAGE_CLEAN: &[&[u8]] = &[b"Thumb", b"StructParents", b"Metadata", b"PieceInfo", b"AA"];
+
+fn open(file: &Files, areas: &[Area]) -> Result<Source, Error> {
+    if file.is_empty() {
+        return Err(Error::NoInput);
+    }
+    let src = file.open(0)?;
+    let count = src.pages().len();
+    for area in areas {
+        if area.page >= count {
+            return Err(Error::PageOutOfRange {
+                page: area.page,
+                count,
+            });
+        }
+        let [x, y, w, h] = area.rect;
+        let place = |v: f32| v.is_finite() && v.abs() <= MAX_SIDE;
+        let side = |v: f32| v.is_finite() && v > 0.0 && v <= MAX_SIDE;
+        if !(place(x) && place(y) && side(w) && side(h)) {
+            return Err(Error::BadRequest);
+        }
+    }
+    Ok(src)
+}
+
+enum Outcome {
+    /// An area covers the whole page: nothing on it stays.
+    Blank,
+    /// Nothing lies under the areas: the boxes go on top.
+    Unchanged,
+    Edited(Rewrite, Vec<Derived>),
+    Flatten,
+}
+
+struct Plan {
+    index: usize,
+    geometry: Geometry,
+    /// The page's areas, in its default user space.
+    areas: Vec<UserArea>,
+    outcome: Outcome,
+}
+
+/// What becomes of each page with areas, in page order.
+fn plan(src: &Source, areas: &[Area]) -> Vec<Plan> {
+    let pages = src.pages();
+    let mut marked = vec![false; pages.len()];
+    for area in areas {
+        if let Some(m) = marked.get_mut(area.page) {
+            *m = true;
+        }
+    }
+    let indices: Vec<usize> = (0..marked.len())
+        .filter(|&i| marked.get(i) == Some(&true))
+        .collect();
+    let mut plans = Vec::with_capacity(indices.len());
+    for index in indices {
+        let (Some(page), Some(geometry)) = (pages.get(index), Geometry::of(src, index.into()))
+        else {
+            continue;
+        };
+        let user: Vec<UserArea> = areas
+            .iter()
+            .filter(|a| a.page == index)
+            .map(|a| to_user(&geometry, a.rect))
+            .collect();
+        let g = &geometry;
+        let covers = |a: &UserArea| {
+            a[0] <= g.x0 + COVERS
+                && a[1] <= g.y0 + COVERS
+                && a[2] >= g.x1 - COVERS
+                && a[3] >= g.y1 - COVERS
+        };
+        let outcome = if user.iter().any(covers) {
+            Outcome::Blank
+        } else {
+            match page.page_stream() {
+                None => Outcome::Unchanged,
+                Some(data) => {
+                    let mut redactor = Redactor::new(&user);
+                    match redactor.run(data, page.resources(), IDENTITY, 0, true) {
+                        Ok(None) => Outcome::Unchanged,
+                        Ok(Some(rewrite)) => Outcome::Edited(rewrite, redactor.forms),
+                        Err(Flatten) => Outcome::Flatten,
+                    }
+                }
+            }
+        };
+        plans.push(Plan {
+            index,
+            geometry,
+            areas: user,
+            outcome,
+        });
+    }
+    plans
+}
+
+/// `[x, y, width, height]` in displayed space from the top-left, as
+/// left, bottom, right, top in default user space.
+fn to_user(g: &Geometry, [x, y, w, h]: [f32; 4]) -> UserArea {
+    let u = g.user_unit;
+    let (pw, ph) = ((g.x1 - g.x0) * u, (g.y1 - g.y0) * u);
+    let view_height = if g.rotate % 180 == 0 { ph } else { pw };
+    let m = view_to_user(g);
+    let a = apply(m, (x / u, (view_height - y - h) / u));
+    let b = apply(m, ((x + w) / u, (view_height - y) / u));
+    [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)]
+}
+
+/// The boxes over the areas, from the default graphics state.
+fn boxes(areas: &[UserArea], [r, g, b]: [f32; 3]) -> Vec<u8> {
+    let mut content = Content::new();
+    content.save_state();
+    content.set_fill_rgb(r, g, b);
+    for &[x0, y0, x1, y1] in areas {
+        content.rect(x0, y0, x1 - x0, y1 - y0);
+    }
+    content.fill_nonzero();
+    content.restore_state();
+    content.finish().into_vec()
+}
+
+/// A flattened page's content: its picture, upright as the page is shown,
+/// over the whole visible area.
+fn whole_page(g: &Geometry) -> Vec<u8> {
+    let u = g.user_unit;
+    let (pw, ph) = ((g.x1 - g.x0) * u, (g.y1 - g.y0) * u);
+    let (vw, vh) = if g.rotate % 180 == 0 {
+        (pw, ph)
+    } else {
+        (ph, pw)
+    };
+    let mut content = Content::new();
+    content.save_state();
+    content.transform(view_to_user(g));
+    if u != 1.0 {
+        content.transform([1.0 / u, 0.0, 0.0, 1.0 / u, 0.0, 0.0]);
+    }
+    content.transform([vw, 0.0, 0.0, vh, 0.0, 0.0]);
+    content.x_object(Name(PICTURE));
+    content.restore_state();
+    content.finish().into_vec()
+}
+
+/// Names of rewritten forms, with the reference each was written as.
+fn named(x_objects: &[(Vec<u8>, usize)], written: &[Ref]) -> Result<Vec<(Vec<u8>, Ref)>, Error> {
+    x_objects
+        .iter()
+        .map(|(name, i)| Ok((name.clone(), *written.get(*i).ok_or(Error::BadRequest)?)))
+        .collect()
+}
+
+/// Whether a text string `value` mentions one of `terms` (lower case).
+fn mentions(value: &Object<'_>, terms: &[String]) -> bool {
+    match value {
+        Object::String(s) => says(s, terms),
+        _ => false,
+    }
+}
+
+fn says(s: &SrcString<'_>, terms: &[String]) -> bool {
+    if terms.is_empty() {
+        return false;
+    }
+    let text = text_string(s.as_bytes()).to_lowercase();
+    terms.iter().any(|t| text.contains(t.as_str()))
+}
+
+/// Whether an annotation, or the field it belongs to, mentions a term.
+fn annotation_mentions(dict: &Dict<'_>, terms: &[String]) -> bool {
+    if terms.is_empty() {
+        return false;
+    }
+    let own = |d: &Dict<'_>| {
+        [b"Contents".as_slice(), b"T", b"TU", b"Subj", b"RC", b"V"]
+            .iter()
+            .any(|key| {
+                d.get::<SrcString<'_>>(*key)
+                    .is_some_and(|s| says(&s, terms))
+            })
+    };
+    let mut at = Some(dict.clone());
+    for _ in 0..MAX_FIELD_DEPTH {
+        let Some(d) = at else {
+            return false;
+        };
+        if own(&d) {
+            return true;
+        }
+        at = d.get::<Dict<'_>>(b"Parent");
+    }
+    false
+}
+
+/// Field trees deeper than this aren't followed.
+const MAX_FIELD_DEPTH: usize = 32;
+
+struct Removed {
+    objects: HashSet<ObjectIdentifier>,
+    /// Annotations that aren't objects of their own, by page and place.
+    places: Vec<(usize, Vec<usize>)>,
+}
+
+/// The annotations to leave out: over an area, on a page left blank, or
+/// mentioning a term; a widget with its whole field, and the pop-ups of
+/// what goes.
+fn annotations(src: &Source, plans: &[Plan], blank: &HashSet<usize>, terms: &[String]) -> Removed {
+    let mut removed = Removed {
+        objects: HashSet::new(),
+        places: Vec::new(),
+    };
+    for (index, page) in src.pages().iter().enumerate() {
+        let areas = plans
+            .iter()
+            .find(|p| p.index == index)
+            .map_or(&[][..], |p| p.areas.as_slice());
+        if areas.is_empty() && terms.is_empty() {
+            continue;
+        }
+        let Some(list) = page.raw().get::<Array<'_>>(b"Annots") else {
+            continue;
+        };
+        let items: Vec<(Option<ObjectIdentifier>, Option<Dict<'_>>)> = list
+            .raw_iter()
+            .map(|item| match item {
+                MaybeRef::Ref(r) => (Some(r.into()), src.xref().get::<Dict<'_>>(r.into())),
+                MaybeRef::NotRef(Object::Dict(d)) => (None, Some(d)),
+                MaybeRef::NotRef(_) => (None, None),
+            })
+            .collect();
+        let mut places = Vec::new();
+        for (at, (id, dict)) in items.iter().enumerate() {
+            let Some(dict) = dict else {
+                continue;
+            };
+            let over = dict.get::<[f32; 4]>(b"Rect").is_some_and(|r| {
+                let r = [
+                    r[0].min(r[2]),
+                    r[1].min(r[3]),
+                    r[0].max(r[2]),
+                    r[1].max(r[3]),
+                ];
+                areas
+                    .iter()
+                    .any(|a| r[0] <= a[2] && r[2] >= a[0] && r[1] <= a[3] && r[3] >= a[1])
+            });
+            if !(blank.contains(&index) || over || annotation_mentions(dict, terms)) {
+                continue;
+            }
+            match id {
+                Some(id) => {
+                    removed.objects.insert(*id);
+                    if let Some(popup) = dict.get_ref(b"Popup") {
+                        removed.objects.insert(popup.into());
+                    }
+                    field_tree(src, *id, dict, &mut removed.objects);
+                }
+                None => places.push(at),
+            }
+        }
+        // Pop-ups of what goes.
+        for (at, (id, dict)) in items.iter().enumerate() {
+            let parent = dict.as_ref().and_then(|d| d.get_ref(b"Parent"));
+            if parent.is_some_and(|p| removed.objects.contains(&p.into())) {
+                match id {
+                    Some(id) => {
+                        removed.objects.insert(*id);
+                    }
+                    None => places.push(at),
+                }
+            }
+        }
+        if !places.is_empty() {
+            removed.places.push((index, places));
+        }
+    }
+    removed
+}
+
+/// A widget's whole field: its topmost ancestor and everything below it,
+/// whose value the widget shows.
+fn field_tree(
+    src: &Source,
+    id: ObjectIdentifier,
+    dict: &Dict<'_>,
+    out: &mut HashSet<ObjectIdentifier>,
+) {
+    if dict
+        .get::<hayro_syntax::object::Name<'_>>(b"Subtype")
+        .as_deref()
+        != Some(b"Widget")
+    {
+        return;
+    }
+    let mut top = id;
+    let mut at = dict.clone();
+    for _ in 0..MAX_FIELD_DEPTH {
+        let Some(parent) = at.get_ref(b"Parent") else {
+            break;
+        };
+        let Some(d) = src.xref().get::<Dict<'_>>(parent.into()) else {
+            break;
+        };
+        top = parent.into();
+        at = d;
+    }
+    let mut stack = vec![(top, 0usize)];
+    while let Some((id, depth)) = stack.pop() {
+        if !out.insert(id) && id != top || depth > MAX_FIELD_DEPTH {
+            continue;
+        }
+        let kids = src
+            .xref()
+            .get::<Dict<'_>>(id)
+            .and_then(|d| d.get::<Array<'_>>(b"Kids"));
+        for kid in kids.iter().flat_map(Array::raw_iter) {
+            if let MaybeRef::Ref(r) = kid {
+                stack.push((r.into(), depth + 1));
+            }
+        }
+    }
+}
+
+/// Catalog dictionaries edited in place: a form's XFA, which holds its
+/// data apart from its fields, always; with `clean`, the scripts and
+/// attached files of `/Names`.
+fn catalog_entries(src: &Source, importer: &mut crate::Importer<'_>, clean: bool) {
+    let Some(catalog) = src.xref().get::<Dict<'_>>(src.xref().root_id()) else {
+        return;
+    };
+    let mut edit =
+        |key: &[u8], entries: Vec<Entry>, direct: &mut dyn FnMut(Vec<Entry>)| match catalog
+            .get_ref(key)
+        {
+            Some(r) => importer.set_entries(r.into(), entries),
+            None if catalog.get::<Dict<'_>>(key).is_some() => direct(entries),
+            None => {}
+        };
+    let mut form = Vec::new();
+    edit(b"AcroForm", vec![(b"XFA".as_slice(), None)], &mut |e| {
+        form = e
+    });
+    let mut names = Vec::new();
+    if clean {
+        edit(
+            b"Names",
+            vec![(b"JavaScript".as_slice(), None), (b"EmbeddedFiles", None)],
+            &mut |e| names = e,
+        );
+    }
+    if !form.is_empty() {
+        importer.set_form_entries(form);
+    }
+    if !names.is_empty() {
+        importer.set_names_entries(names);
+    }
+}
+
+/// Leave out bookmarks whose title mentions a term, with the bookmarks
+/// below them, and link up those that stay.
+fn outline(src: &Source, importer: &mut crate::Importer<'_>, terms: &[String]) {
+    let Some(catalog) = src.xref().get::<Dict<'_>>(src.xref().root_id()) else {
+        return;
+    };
+    let Some(root) = catalog.get_ref(b"Outlines") else {
+        return;
+    };
+    let mut seen = HashSet::new();
+    let mut edits: Vec<(ObjectIdentifier, Vec<Entry>)> = Vec::new();
+    let mut gone = Vec::new();
+    if prune(
+        src,
+        root.into(),
+        importer,
+        terms,
+        &mut seen,
+        &mut edits,
+        &mut gone,
+        0,
+    )
+    .is_none()
+    {
+        return;
+    }
+    if gone.is_empty() {
+        return;
+    }
+    importer.leave_out(gone);
+    for (id, entries) in edits {
+        importer.set_entries(id, entries);
+    }
+}
+
+/// Bookmarks reached this deep, or this many, aren't followed.
+const MAX_OUTLINE_DEPTH: usize = 64;
+const MAX_OUTLINE_ITEMS: usize = 100_000;
+
+/// Prunes the children of outline item `id`, recording their new links,
+/// and returns how many items below it show when it's open; none if the
+/// outline doesn't read.
+#[allow(clippy::too_many_arguments)]
+fn prune(
+    src: &Source,
+    id: ObjectIdentifier,
+    importer: &mut crate::Importer<'_>,
+    terms: &[String],
+    seen: &mut HashSet<ObjectIdentifier>,
+    edits: &mut Vec<(ObjectIdentifier, Vec<Entry>)>,
+    gone: &mut Vec<ObjectIdentifier>,
+    depth: usize,
+) -> Option<u32> {
+    if depth > MAX_OUTLINE_DEPTH || !seen.insert(id) || seen.len() > MAX_OUTLINE_ITEMS {
+        return None;
+    }
+    let item = src.xref().get::<Dict<'_>>(id)?;
+    let mut kept: Vec<(ObjectIdentifier, u32, bool)> = Vec::new();
+    let mut next = item.get_ref(b"First");
+    while let Some(child) = next {
+        let child: ObjectIdentifier = child.into();
+        let dict = src.xref().get::<Dict<'_>>(child)?;
+        next = dict.get_ref(b"Next");
+        if dict
+            .get::<SrcString<'_>>(b"Title")
+            .is_some_and(|t| says(&t, terms))
+        {
+            gone.push(child);
+            continue;
+        }
+        let shown = prune(src, child, importer, terms, seen, edits, gone, depth + 1)?;
+        let open = dict.get::<i32>(b"Count").is_some_and(|c| c > 0);
+        kept.push((child, shown, open));
+    }
+    let refs: Vec<Ref> = kept.iter().map(|k| importer.target(k.0)).collect();
+    for (i, (child, ..)) in kept.iter().enumerate() {
+        let link = |r: Option<&Ref>| r.map(|r| Value::Ref(*r));
+        let before = i.checked_sub(1).and_then(|p| refs.get(p));
+        let entries = vec![
+            (b"Prev".as_slice(), link(before)),
+            (b"Next".as_slice(), link(refs.get(i + 1))),
+        ];
+        match edits.iter_mut().find(|(id, _)| id == child) {
+            Some((_, e)) => e.extend(entries),
+            None => edits.push((*child, entries)),
+        }
+    }
+    let shown: u32 = kept
+        .iter()
+        .map(|&(_, s, open)| 1 + if open { s } else { 0 })
+        .sum();
+    let root = depth == 0;
+    let sign = if root || item.get::<i32>(b"Count").is_some_and(|c| c > 0) {
+        1
+    } else {
+        -1
+    };
+    let count = i32::try_from(shown).unwrap_or(i32::MAX) * sign;
+    let own = vec![
+        (b"First".as_slice(), refs.first().map(|r| Value::Ref(*r))),
+        (b"Last".as_slice(), refs.last().map(|r| Value::Ref(*r))),
+        (
+            b"Count".as_slice(),
+            (shown > 0).then_some(Value::Int(count)),
+        ),
+    ];
+    match edits.iter_mut().find(|(e, _)| *e == id) {
+        Some((_, e)) => e.extend(own),
+        None => edits.push((id, own)),
+    }
+    Some(shown)
+}
+
+#[cfg(test)]
+mod tests;

@@ -23,11 +23,12 @@ use crate::input::trailer;
 use crate::pending::{Direction, Job, Pending};
 use crate::pictures::Replacement;
 use crate::Error;
+use hayro_syntax::object::Stream;
 use hayro_syntax::object::{
     Array, Dict, MaybeRef, Name as SrcName, Number, Object, ObjectIdentifier, Rect as SrcRect,
     String as SrcString,
 };
-use hayro_syntax::page::{Page, Rotation};
+use hayro_syntax::page::{Page, Resources, Rotation};
 use hayro_syntax::Pdf as Source;
 use pdf_writer::{Name, Null, Obj, Pdf, Rect, Ref, Settings, Str};
 use std::borrow::Cow;
@@ -271,6 +272,10 @@ impl Output {
             rewrites: Rewrites::default(),
             replaced: None,
             first,
+            contents: HashMap::new(),
+            annots_at: HashMap::new(),
+            page_skip: &[],
+            info_keep: None,
         }
     }
 
@@ -370,6 +375,26 @@ pub struct Importer<'a> {
     replaced: Option<&'a HashMap<ObjectIdentifier, Replacement>>,
     /// The output had no pages when this importer started.
     first: bool,
+    /// Pages written with new content, by source index (redaction).
+    contents: HashMap<usize, PageContent>,
+    /// Annotations left out of pages by their place in `/Annots`, for
+    /// those that aren't objects of their own: by source page index.
+    annots_at: HashMap<usize, Vec<usize>>,
+    /// Entries left out of every page.
+    page_skip: &'a [&'a [u8]],
+    /// Which document information entries to keep: all without one.
+    info_keep: Option<&'a dyn Fn(&Object<'_>) -> bool>,
+}
+
+/// A page's new content stream, and its resources: its own with these
+/// XObjects added, or only these.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PageContent {
+    pub(crate) contents: Ref,
+    pub(crate) x_objects: Vec<(Vec<u8>, Ref)>,
+    /// XObjects of the resources left out.
+    pub(crate) dropped: Vec<Vec<u8>>,
+    pub(crate) own_resources: bool,
 }
 
 /// Changes to objects as they are copied, for carrying bookmarks and forms.
@@ -397,6 +422,8 @@ struct Rewrites<'a> {
     /// the same for the catalog's `/AcroForm` when it is direct.
     entries: Vec<(ObjectIdentifier, Vec<Entry>)>,
     form_entries: Vec<Entry>,
+    /// The same for the catalog's `/Names`.
+    names_entries: Vec<Entry>,
 }
 
 /// An entry an object is written with: its key, and its new value, or none
@@ -413,6 +440,8 @@ pub(crate) enum Value {
     Ints(Vec<i32>),
     Refs(Vec<Ref>),
     Bool(bool),
+    Int(i32),
+    Ref(Ref),
     /// An appearance dictionary with this normal appearance.
     Appearance(Ref),
 }
@@ -435,6 +464,8 @@ impl Value {
                 obj.array().items(refs.iter().copied());
             }
             Value::Bool(b) => obj.primitive(*b),
+            Value::Int(n) => obj.primitive(*n),
+            Value::Ref(r) => obj.primitive(*r),
             Value::Appearance(r) => {
                 obj.dict().pair(Name(b"N"), *r);
             }
@@ -556,6 +587,81 @@ impl<'a> Importer<'a> {
         self.replaced = Some(pictures);
     }
 
+    /// Write source page `index` with this content. Call before pages.
+    pub(crate) fn set_content(&mut self, index: usize, content: PageContent) {
+        self.contents.insert(index, content);
+    }
+
+    /// Leave out the annotations at these places in page `index`'s
+    /// `/Annots`. Call before pages.
+    pub(crate) fn leave_out_annots(&mut self, index: usize, places: Vec<usize>) {
+        self.annots_at.insert(index, places);
+    }
+
+    /// Leave these entries out of every page.
+    pub(crate) fn skip_page_entries(&mut self, keys: &'a [&'a [u8]]) {
+        self.page_skip = keys;
+    }
+
+    /// Keep only the document information entries `keep` accepts; none
+    /// leaves the dictionary out.
+    pub(crate) fn keep_info(&mut self, keep: &'a dyn Fn(&Object<'_>) -> bool) {
+        self.info_keep = Some(keep);
+    }
+
+    /// The same as [`Importer::set_form_entries`] for the catalog's `/Names`.
+    pub(crate) fn set_names_entries(&mut self, entries: Vec<Entry>) {
+        self.rewrites.names_entries = entries;
+    }
+
+    /// A copy of Form XObject `id` with content `data`, its resources
+    /// with these XObjects added. None when `id` isn't a stream.
+    pub(crate) fn derived_form(
+        &mut self,
+        id: ObjectIdentifier,
+        data: &[u8],
+        x_objects: &[(Vec<u8>, Ref)],
+        dropped: &[Vec<u8>],
+    ) -> Option<Ref> {
+        let stream = self.src.xref().get::<Stream<'_>>(id)?;
+        let Output {
+            pdf, next, crypt, ..
+        } = &mut *self.out;
+        let mut ctx = Ctx {
+            map: &mut self.map,
+            queue: &mut self.queue,
+            source_pages: &self.source_pages,
+            next,
+            crypt: crypt.as_mut(),
+            rewrites: &self.rewrites,
+        };
+        let target = alloc(ctx.next);
+        let data = seal(ctx.crypt.as_deref_mut(), data);
+        let dict = stream.dict();
+        let mut out = pdf.stream(target, &data);
+        for (key, value) in dict.entries() {
+            match key.as_ref() {
+                b"Length" | b"Filter" | b"DecodeParms" | b"DL" => {}
+                b"Resources" if !x_objects.is_empty() => {}
+                _ => write_value(out.insert(Name(key.as_ref())), value, &mut ctx),
+            }
+        }
+        if !x_objects.is_empty() {
+            let resources = dict
+                .get::<Dict<'_>>(b"Resources")
+                .map(Resources::new)
+                .unwrap_or_else(|| Resources::new(Dict::default()));
+            write_resources(
+                out.insert(Name(b"Resources")),
+                &resources,
+                x_objects,
+                dropped,
+                &mut ctx,
+            );
+        }
+        Some(target)
+    }
+
     /// Write the catalog if requested, and every object the copied pages
     /// still reference.
     pub fn finish(mut self) {
@@ -642,9 +748,21 @@ impl<'a> Importer<'a> {
             crypt: crypt.as_mut(),
             rewrites: &self.rewrites,
         };
+        let kept: Vec<_> = source
+            .entries()
+            .filter(|(key, _)| match self.info_keep {
+                None => true,
+                Some(keep) => source
+                    .get::<Object<'_>>(key.as_ref())
+                    .is_some_and(|value| keep(&value)),
+            })
+            .collect();
+        if kept.is_empty() && self.info_keep.is_some() {
+            return;
+        }
         let id = alloc(ctx.next);
         let mut info = pdf.document_info(id);
-        for (key, value) in source.entries() {
+        for (key, value) in kept {
             write_value(info.insert(Name(key.as_ref())), value, &mut ctx);
         }
     }
@@ -708,6 +826,17 @@ impl<'a> Importer<'a> {
                         &mut ctx,
                     );
                 }
+                MaybeRef::NotRef(Object::Dict(names))
+                    if key.as_ref() == b"Names" && !self.rewrites.names_entries.is_empty() =>
+                {
+                    let entries = &self.rewrites.names_entries;
+                    write_with(
+                        &mut out.insert(Name(b"Names")).dict(),
+                        &names,
+                        entries,
+                        &mut ctx,
+                    );
+                }
                 value => write_value(out.insert(Name(key.as_ref())), value, &mut ctx),
             }
         }
@@ -765,6 +894,8 @@ impl<'a> Importer<'a> {
             crypt: crypt.as_mut(),
             rewrites: &self.rewrites,
         };
+        let content = self.contents.get(&spec.index);
+        let dropped = self.annots_at.get(&spec.index);
         let mut dict = pdf.indirect(target).dict();
         dict.pair(Name(b"Type"), Name(b"Page"));
         dict.pair(Name(b"Parent"), *pages);
@@ -774,17 +905,20 @@ impl<'a> Importer<'a> {
             match key.as_ref() {
                 // Rewritten above. B (article beads) points into threads we don't copy.
                 b"Type" | b"Parent" | b"Rotate" | b"B" => {}
-                b"Contents" | b"Resources" if overlay.is_some() => {}
+                b"Contents" | b"Resources" if overlay.is_some() || content.is_some() => {}
+                key if self.page_skip.contains(&key) => {}
                 // Annotations left out (a locked form's widgets) leave the list.
-                b"Annots" if !self.rewrites.skip.is_empty() => {
+                b"Annots" if !self.rewrites.skip.is_empty() || dropped.is_some() => {
                     let mut out = dict.insert(Name(b"Annots")).array();
-                    for annot in raw
+                    for (at, annot) in raw
                         .get::<Array<'_>>(b"Annots")
                         .iter()
                         .flat_map(Array::raw_iter)
+                        .enumerate()
                     {
-                        if !matches!(&annot, MaybeRef::Ref(r) if self.rewrites.skip.contains(&(*r).into()))
-                        {
+                        let skipped = matches!(&annot, MaybeRef::Ref(r) if self.rewrites.skip.contains(&(*r).into()))
+                            || dropped.is_some_and(|d| d.contains(&at));
+                        if !skipped {
                             write_value(out.push(), annot, &mut ctx);
                         }
                     }
@@ -801,8 +935,24 @@ impl<'a> Importer<'a> {
         if !raw.contains_key(b"CropBox") && !same_rect(page.crop_box(), page.media_box()) {
             dict.pair(Name(b"CropBox"), rect(page.crop_box()));
         }
-        match overlay {
-            Some((name, xobject, open, close)) => {
+        match (content, overlay) {
+            (Some(content), _) => {
+                dict.pair(Name(b"Contents"), content.contents);
+                let empty = Resources::new(Dict::default());
+                let resources = if content.own_resources {
+                    page.resources()
+                } else {
+                    &empty
+                };
+                write_resources(
+                    dict.insert(Name(b"Resources")),
+                    resources,
+                    &content.x_objects,
+                    &content.dropped,
+                    &mut ctx,
+                );
+            }
+            (None, Some((name, xobject, open, close))) => {
                 write_contents(
                     dict.insert(Name(b"Contents")),
                     raw,
@@ -813,15 +963,22 @@ impl<'a> Importer<'a> {
                 );
                 write_resources(
                     dict.insert(Name(b"Resources")),
-                    page,
-                    Some((&name, xobject)),
+                    page.resources(),
+                    &[(name, xobject)],
+                    &[],
                     &mut ctx,
                 );
             }
-            None if !raw.contains_key(b"Resources") => {
-                write_resources(dict.insert(Name(b"Resources")), page, None, &mut ctx);
+            (None, None) if !raw.contains_key(b"Resources") => {
+                write_resources(
+                    dict.insert(Name(b"Resources")),
+                    page.resources(),
+                    &[],
+                    &[],
+                    &mut ctx,
+                );
             }
-            None => {}
+            (None, None) => {}
         }
         drop(dict);
         kids.push(target);
@@ -949,15 +1106,16 @@ fn write_contents(
     array.item(close);
 }
 
-/// The page's effective resources, plus the overlay XObject under `name`.
-/// Always written, even when empty: `/Resources` is required.
+/// Resources (a page's effective ones), plus `extra` XObjects (an
+/// overlay, redacted forms) and without the `dropped` ones. Always
+/// written, even when empty: `/Resources` is required.
 fn write_resources(
     obj: Obj<'_>,
-    page: &Page<'_>,
-    overlay: Option<(&[u8], Ref)>,
+    r: &Resources<'_>,
+    extra: &[(Vec<u8>, Ref)],
+    dropped: &[Vec<u8>],
     ctx: &mut Ctx<'_>,
 ) {
-    let r = page.resources();
     let mut dict = obj.dict();
     for (key, sub) in [
         (b"ExtGState".as_slice(), &r.ext_g_states),
@@ -968,16 +1126,23 @@ fn write_resources(
         (b"Font", &r.fonts),
         (b"Properties", &r.properties),
     ] {
-        let extra = overlay.filter(|_| key == b"XObject");
-        if sub.entries().next().is_none() && extra.is_none() {
+        let (extra, dropped) = if key == b"XObject" {
+            (extra, dropped)
+        } else {
+            (&[][..], &[][..])
+        };
+        if sub.entries().next().is_none() && extra.is_empty() {
             continue;
         }
         let mut out = dict.insert(Name(key)).dict();
         for (name, value) in sub.entries() {
+            if dropped.iter().any(|d| d.as_slice() == name.as_ref()) {
+                continue;
+            }
             write_value(out.insert(Name(name.as_ref())), value, ctx);
         }
-        if let Some((name, xobject)) = extra {
-            out.pair(Name(name), xobject);
+        for (name, xobject) in extra {
+            out.pair(Name(name), *xobject);
         }
     }
 }

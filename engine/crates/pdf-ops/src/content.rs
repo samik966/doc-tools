@@ -96,7 +96,7 @@ fn skip_string(mut s: &[u8]) -> &[u8] {
 
 /// Past the `EI` ending inline image data: whitespace, `EI`, then whitespace
 /// or the end of the stream.
-fn skip_inline_image(s: &[u8]) -> &[u8] {
+pub(crate) fn skip_inline_image(s: &[u8]) -> &[u8] {
     let found = s.windows(4).position(
         |w| matches!(w, [a, b'E', b'I', d] if a.is_ascii_whitespace() && d.is_ascii_whitespace()),
     );

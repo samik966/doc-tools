@@ -11,6 +11,7 @@
 | M5 | PDF → DOCX: reading order, paragraphs, headings, lists, tables | Done |
 | M6 | Offline support (service worker), lossy image recompression, performance pass | Done |
 | M7 | Fill & Sign: fill and lock form fields, place text, dates, ticks and signatures on any PDF | Done |
+| M8 | Redact: remove text, drawings and pictures under marked areas and found text, with metadata cleanup (ADR 0032) | In progress |
 
 ## Targets
 

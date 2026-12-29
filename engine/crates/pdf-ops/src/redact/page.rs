@@ -1,0 +1,819 @@
+//! A page's content without what lies under the areas (ISO 32000-1, 8 and
+//! 9): glyphs under an area leave their strings, the rest of a line kept
+//! in place; drawings mostly under one go; forms drawn under one are
+//! rewritten as copies. Content that can't be cut exactly, pictures under
+//! an area, text whose glyphs can't be measured, patterns, forms nested
+//! too deep, asks for the page to become a picture instead.
+
+use super::font::Metrics;
+use super::lex::{Op, Operand, Ops};
+use hayro_syntax::object::{Dict, Name, ObjectIdentifier, Stream};
+use hayro_syntax::page::Resources;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+pub(super) type Matrix = [f32; 6];
+pub(super) const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+/// An area in the page's default user space: left, bottom, right, top.
+pub(super) type Area = [f32; 4];
+
+/// `m` then `n`: PDF's `m × n`.
+pub(super) fn concat(m: Matrix, n: Matrix) -> Matrix {
+    [
+        m[0] * n[0] + m[1] * n[2],
+        m[0] * n[1] + m[1] * n[3],
+        m[2] * n[0] + m[3] * n[2],
+        m[2] * n[1] + m[3] * n[3],
+        m[4] * n[0] + m[5] * n[2] + n[4],
+        m[4] * n[1] + m[5] * n[3] + n[5],
+    ]
+}
+
+pub(super) fn apply(m: Matrix, (x, y): (f32, f32)) -> (f32, f32) {
+    (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
+}
+
+fn invert(m: Matrix) -> Option<Matrix> {
+    let det = m[0] * m[3] - m[1] * m[2];
+    if det.abs() < 1e-12 || !det.is_finite() {
+        return None;
+    }
+    let [a, b, c, d, e, f] = m;
+    Some([
+        d / det,
+        -b / det,
+        -c / det,
+        a / det,
+        (c * f - d * e) / det,
+        (b * e - a * f) / det,
+    ])
+}
+
+/// Whether convex polygon `points` and `area` overlap (separating axes).
+fn meets(points: &[(f32, f32)], area: &Area) -> bool {
+    let [x0, y0, x1, y1] = *area;
+    let (mut lo, mut hi) = (
+        (f32::INFINITY, f32::INFINITY),
+        (f32::NEG_INFINITY, f32::NEG_INFINITY),
+    );
+    for &(x, y) in points {
+        lo = (lo.0.min(x), lo.1.min(y));
+        hi = (hi.0.max(x), hi.1.max(y));
+    }
+    if hi.0 < x0 || lo.0 > x1 || hi.1 < y0 || lo.1 > y1 {
+        return false;
+    }
+    let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+    for (i, &(ax, ay)) in points.iter().enumerate() {
+        let (bx, by) = points
+            .get((i + 1) % points.len())
+            .copied()
+            .unwrap_or((ax, ay));
+        let normal = (ay - by, bx - ax);
+        if normal == (0.0, 0.0) {
+            continue;
+        }
+        let project = |p: &(f32, f32)| p.0 * normal.0 + p.1 * normal.1;
+        let range = |ps: &mut dyn Iterator<Item = f32>| {
+            ps.fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), v| {
+                (l.min(v), h.max(v))
+            })
+        };
+        let (pl, ph) = range(&mut points.iter().map(project));
+        let (cl, ch) = range(&mut corners.iter().map(project));
+        if ph < cl || pl > ch {
+            return false;
+        }
+    }
+    true
+}
+
+/// A unit square, or any rectangle, as `m` draws it.
+fn quad(m: Matrix, [x0, y0, x1, y1]: [f32; 4]) -> [(f32, f32); 4] {
+    [
+        apply(m, (x0, y0)),
+        apply(m, (x1, y0)),
+        apply(m, (x1, y1)),
+        apply(m, (x0, y1)),
+    ]
+}
+
+/// A form rewritten for one place it's drawn: its source, new content,
+/// and the forms its new content draws, by name and index in
+/// [`Redactor::forms`].
+#[derive(Debug)]
+pub(super) struct Derived {
+    pub(super) source: ObjectIdentifier,
+    pub(super) data: Vec<u8>,
+    pub(super) x_objects: Vec<(Vec<u8>, usize)>,
+    /// Names whose every `Do` now draws a rewritten copy: left out of its
+    /// resources, so the original isn't carried along.
+    pub(super) dropped: Vec<Vec<u8>>,
+}
+
+/// A content stream rewritten.
+#[derive(Debug)]
+pub(super) struct Rewrite {
+    pub(super) data: Vec<u8>,
+    pub(super) x_objects: Vec<(Vec<u8>, usize)>,
+    /// As [`Derived::dropped`].
+    pub(super) dropped: Vec<Vec<u8>>,
+}
+
+/// The page can't be cut exactly: it becomes a picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Flatten;
+
+/// Forms inside forms, at most.
+const MAX_DEPTH: u32 = 8;
+/// Saved graphics states, at most.
+const MAX_SAVED: usize = 1024;
+/// Operations a page may take, forms included, before it's flattened.
+const MAX_WORK: usize = 16_000_000;
+/// The share of a drawing's box under the areas from which it goes.
+const MOSTLY: f32 = 0.5;
+
+#[derive(Debug, Clone)]
+struct State {
+    ctm: Matrix,
+    font: Option<Rc<Metrics>>,
+    size: f32,
+    char_spacing: f32,
+    word_spacing: f32,
+    scale: f32,
+    leading: f32,
+    rise: f32,
+    line_width: f32,
+    fill_pattern: bool,
+    stroke_pattern: bool,
+}
+
+impl State {
+    fn new(ctm: Matrix) -> Self {
+        Self {
+            ctm,
+            font: None,
+            size: 0.0,
+            char_spacing: 0.0,
+            word_spacing: 0.0,
+            scale: 1.0,
+            leading: 0.0,
+            rise: 0.0,
+            line_width: 1.0,
+            fill_pattern: false,
+            stroke_pattern: false,
+        }
+    }
+}
+
+/// One element of a rewritten `TJ` array.
+enum Piece {
+    Codes(Vec<u8>),
+    Shift(f32),
+}
+
+pub(super) struct Redactor<'a> {
+    areas: &'a [Area],
+    fonts: HashMap<ObjectIdentifier, Rc<Metrics>>,
+    pub(super) forms: Vec<Derived>,
+    work: usize,
+}
+
+/// One content stream being read, and its rewrite so far.
+struct Run<'d> {
+    data: &'d [u8],
+    out: Vec<u8>,
+    /// Bytes of `data` copied to `out` so far.
+    copied: usize,
+    /// Something under an area left.
+    cut: bool,
+    x_objects: Vec<(Vec<u8>, usize)>,
+    /// XObject names drawn as they are, and those drawn as copies.
+    drawn: Vec<Vec<u8>>,
+    replaced: Vec<Vec<u8>>,
+}
+
+impl Run<'_> {
+    /// Copy up to `at`, then write `with` in place of `at..end`.
+    fn replace(&mut self, at: usize, end: usize, with: &[u8]) {
+        self.out
+            .extend_from_slice(self.data.get(self.copied..at).unwrap_or_default());
+        self.out.extend_from_slice(with);
+        self.copied = end;
+    }
+}
+
+impl<'a> Redactor<'a> {
+    pub(super) fn new(areas: &'a [Area]) -> Self {
+        Self {
+            areas,
+            fonts: HashMap::new(),
+            forms: Vec::new(),
+            work: MAX_WORK,
+        }
+    }
+
+    fn meets_any(&self, points: &[(f32, f32)]) -> bool {
+        self.areas.iter().any(|a| meets(points, a))
+    }
+
+    fn font(&mut self, resources: &Resources<'_>, name: &[u8]) -> Rc<Metrics> {
+        let Some(dict) = Name::new(name).and_then(|n| resources.get_font(&n)) else {
+            return Rc::new(Metrics::unknown());
+        };
+        match dict.obj_id() {
+            Some(id) => self
+                .fonts
+                .entry(id)
+                .or_insert_with(|| Rc::new(Metrics::read(&dict)))
+                .clone(),
+            None => Rc::new(Metrics::read(&dict)),
+        }
+    }
+
+    /// Content stream `data` without what lies under the areas, drawn with
+    /// `ctm`: none when nothing does. `top`: a page's own content, closed
+    /// so that what follows it starts from the default state.
+    pub(super) fn run(
+        &mut self,
+        data: &[u8],
+        resources: &Resources<'_>,
+        ctm: Matrix,
+        depth: u32,
+        top: bool,
+    ) -> Result<Option<Rewrite>, Flatten> {
+        let mut run = Run {
+            data,
+            out: Vec::new(),
+            copied: 0,
+            cut: false,
+            x_objects: Vec::new(),
+            drawn: Vec::new(),
+            replaced: Vec::new(),
+        };
+        let mut state = State::new(ctm);
+        let mut saved: Vec<State> = Vec::new();
+        let (mut underflow, mut in_text) = (0usize, false);
+        let (mut tm, mut tlm) = (IDENTITY, IDENTITY);
+        // The text position is unknown since the line started: a font that
+        // can't be measured showed text.
+        let mut lost = false;
+        // The path being built: where it starts, its box, and whether it clips.
+        let mut path: Option<(usize, [f32; 4])> = None;
+        let mut clip = false;
+        let mut names = 0u32;
+        for op in Ops::new(data) {
+            self.work = self.work.checked_sub(1).ok_or(Flatten)?;
+            let is_path = matches!(
+                op.name,
+                b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" | b"W" | b"W*"
+            );
+            if !is_path && !is_paint(op.name) {
+                path = None;
+                clip = false;
+            }
+            match op.name {
+                b"q" if saved.len() < MAX_SAVED => saved.push(state.clone()),
+                b"q" => return Err(Flatten),
+                b"Q" => match saved.pop() {
+                    Some(s) => state = s,
+                    None => underflow += 1,
+                },
+                b"cm" => {
+                    if let Some(m) = op.numbers::<6>() {
+                        state.ctm = concat(m, state.ctm);
+                    }
+                }
+                b"w" => {
+                    if let Some([w]) = op.numbers::<1>() {
+                        state.line_width = w;
+                    }
+                }
+                b"scn" | b"SCN" | b"sc" | b"SC" | b"g" | b"G" | b"rg" | b"RG" | b"k" | b"K"
+                | b"cs" | b"CS" => {
+                    // Only a pattern colour has a name, past `cs`.
+                    let pattern = matches!(op.name, b"scn" | b"SCN")
+                        && matches!(op.operands.last(), Some(Operand::Name(_)));
+                    if op.name.iter().any(u8::is_ascii_uppercase) {
+                        state.stroke_pattern = pattern;
+                    } else {
+                        state.fill_pattern = pattern;
+                    }
+                }
+                b"BT" => {
+                    in_text = true;
+                    tm = IDENTITY;
+                    tlm = IDENTITY;
+                    lost = false;
+                }
+                b"ET" => in_text = false,
+                b"Tf" => {
+                    if let (Some(Operand::Name(name)), Some(size)) = (
+                        op.operands.first(),
+                        op.operands.get(1).and_then(Operand::number),
+                    ) {
+                        state.font = Some(self.font(resources, name));
+                        state.size = size;
+                    }
+                }
+                b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Ts" => {
+                    if let Some([v]) = op.numbers::<1>() {
+                        match op.name {
+                            b"Tc" => state.char_spacing = v,
+                            b"Tw" => state.word_spacing = v,
+                            b"Tz" => state.scale = v / 100.0,
+                            b"TL" => state.leading = v,
+                            _ => state.rise = v,
+                        }
+                    }
+                }
+                b"Td" | b"TD" => {
+                    if let Some([x, y]) = op.numbers::<2>() {
+                        if op.name == b"TD" {
+                            state.leading = -y;
+                        }
+                        tlm = concat([1.0, 0.0, 0.0, 1.0, x, y], tlm);
+                        tm = tlm;
+                        lost = false;
+                    }
+                }
+                b"Tm" => {
+                    if let Some(m) = op.numbers::<6>() {
+                        tlm = m;
+                        tm = m;
+                        lost = false;
+                    }
+                }
+                b"T*" => {
+                    tlm = concat([1.0, 0.0, 0.0, 1.0, 0.0, -state.leading], tlm);
+                    tm = tlm;
+                    lost = false;
+                }
+                b"Tj" | b"TJ" | b"'" | b"\"" => {
+                    let mut prefix = Vec::new();
+                    if op.name != b"Tj" && op.name != b"TJ" {
+                        if op.name == b"\"" {
+                            let spacing = op
+                                .operands
+                                .first()
+                                .and_then(Operand::number)
+                                .zip(op.operands.get(1).and_then(Operand::number));
+                            if let Some((aw, ac)) = spacing {
+                                state.word_spacing = aw;
+                                state.char_spacing = ac;
+                                write_number(&mut prefix, aw);
+                                prefix.extend_from_slice(b" Tw ");
+                                write_number(&mut prefix, ac);
+                                prefix.extend_from_slice(b" Tc ");
+                            }
+                        }
+                        prefix.extend_from_slice(b"T* ");
+                        tlm = concat([1.0, 0.0, 0.0, 1.0, 0.0, -state.leading], tlm);
+                        tm = tlm;
+                        lost = false;
+                    }
+                    if let Some(new) = self.show(&op, &state, &mut tm, &mut lost)? {
+                        prefix.extend_from_slice(&new);
+                        prefix.push(b'\n');
+                        run.replace(op.span.start, op.span.end, &prefix);
+                        run.cut = true;
+                    }
+                }
+                b"m" | b"l" | b"c" | b"v" | b"y" | b"re" => {
+                    let numbers: Vec<f32> =
+                        op.operands.iter().filter_map(Operand::number).collect();
+                    let mut points: Vec<(f32, f32)> = numbers
+                        .chunks_exact(2)
+                        .filter_map(|p| Some(apply(state.ctm, (*p.first()?, *p.get(1)?))))
+                        .collect();
+                    if let (b"re", [x, y, w, h]) = (op.name, numbers.as_slice()) {
+                        points = quad(state.ctm, [*x, *y, x + w, y + h]).to_vec();
+                    }
+                    let (start, mut b) = path.unwrap_or((
+                        op.span.start,
+                        [
+                            f32::INFINITY,
+                            f32::INFINITY,
+                            f32::NEG_INFINITY,
+                            f32::NEG_INFINITY,
+                        ],
+                    ));
+                    for (x, y) in points {
+                        b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+                    }
+                    path = Some((start, b));
+                }
+                b"W" | b"W*" => clip = true,
+                b"h" => {}
+                name if is_paint(name) => {
+                    if let Some((start, b)) = path.take() {
+                        if self.drops(name, b, &state)? {
+                            let mut with = Vec::new();
+                            if clip {
+                                with.extend_from_slice(
+                                    data.get(start..op.span.start).unwrap_or_default(),
+                                );
+                                with.extend_from_slice(b"n\n");
+                            }
+                            run.replace(start, op.span.end, &with);
+                            run.cut = true;
+                        }
+                    }
+                    clip = false;
+                }
+                b"Do" => {
+                    if let Some(Operand::Name(name)) = op.operands.last() {
+                        if let Some(new) =
+                            self.x_object(name, resources, &state, depth, &mut names)?
+                        {
+                            let mut with = b"/".to_vec();
+                            with.extend_from_slice(&new.0);
+                            with.extend_from_slice(b" Do");
+                            run.replace(op.span.start, op.span.end, &with);
+                            run.x_objects.push(new);
+                            run.replaced.push(name.to_vec());
+                            run.cut = true;
+                        } else {
+                            run.drawn.push(name.to_vec());
+                        }
+                    }
+                }
+                b"ID" => {
+                    if self.meets_any(&quad(state.ctm, [0.0, 0.0, 1.0, 1.0])) {
+                        return Err(Flatten);
+                    }
+                }
+                b"BDC" | b"DP" => {
+                    if let Some(new) = without_text(&op, data) {
+                        run.replace(op.span.start, op.span.end, &new);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !run.cut {
+            return Ok(None);
+        }
+        let Run {
+            mut out,
+            copied,
+            x_objects,
+            drawn,
+            replaced,
+            ..
+        } = run;
+        let mut dropped: Vec<Vec<u8>> = Vec::new();
+        for name in replaced {
+            if !drawn.contains(&name) && !dropped.contains(&name) {
+                dropped.push(name);
+            }
+        }
+        out.extend_from_slice(data.get(copied..).unwrap_or_default());
+        if top {
+            let mut whole = b"q\n".repeat(underflow + 1);
+            whole.append(&mut out);
+            whole.push(b'\n');
+            if in_text {
+                whole.extend_from_slice(b"ET\n");
+            }
+            whole.extend_from_slice(&b"Q\n".repeat(saved.len() + 1));
+            out = whole;
+        }
+        Ok(Some(Rewrite {
+            data: out,
+            x_objects,
+            dropped,
+        }))
+    }
+
+    /// A text-showing operation without its glyphs under the areas: none
+    /// when it keeps them all.
+    fn show(
+        &mut self,
+        op: &Op<'_>,
+        state: &State,
+        tm: &mut Matrix,
+        lost: &mut bool,
+    ) -> Result<Option<Vec<u8>>, Flatten> {
+        let items: Vec<&Operand<'_>> = match op.operands.last() {
+            Some(Operand::Array(items)) if op.name == b"TJ" => items.iter().collect(),
+            Some(s @ Operand::Str(_)) if op.name != b"TJ" => vec![s],
+            _ => return Ok(None),
+        };
+        let unknown = Metrics::unknown();
+        let font = state.font.as_deref().unwrap_or(&unknown);
+        let size = state.size;
+        let h = state.scale;
+        let place = concat(*tm, state.ctm);
+        // Every code, or none when one can't be read.
+        let codes: Option<Vec<Vec<super::font::Code>>> = items
+            .iter()
+            .map(|item| match item {
+                Operand::Str(bytes) => {
+                    let mut rest = bytes.as_slice();
+                    let mut out = Vec::with_capacity(rest.len());
+                    while !rest.is_empty() {
+                        let code = font.code(rest)?;
+                        out.push(code);
+                        rest = rest.get(code.len..)?;
+                    }
+                    Some(out)
+                }
+                _ => Some(Vec::new()),
+            })
+            .collect();
+        let Some(codes) = codes.filter(|_| !*lost) else {
+            // Where the glyphs fall along the line isn't known: the line as
+            // a whole must clear the areas.
+            if self.line_meets(place, font, state) {
+                return Err(Flatten);
+            }
+            *lost = true;
+            return Ok(None);
+        };
+        let mut pieces: Vec<Piece> = Vec::new();
+        let mut cut = false;
+        let shift = |pieces: &mut Vec<Piece>, n: f32| match pieces.last_mut() {
+            Some(Piece::Shift(m)) => *m += n,
+            _ => pieces.push(Piece::Shift(n)),
+        };
+        for (item, codes) in items.iter().zip(&codes) {
+            match item {
+                Operand::Str(bytes) => {
+                    let mut at = 0usize;
+                    for code in codes {
+                        let bytes = bytes.get(at..at + code.len).unwrap_or_default();
+                        at += code.len;
+                        let spacing =
+                            state.char_spacing + if code.space { state.word_spacing } else { 0.0 };
+                        let glyph = concat(
+                            [size * h, 0.0, 0.0, size, 0.0, state.rise],
+                            concat(*tm, state.ctm),
+                        );
+                        let (left, right) = if code.width.abs() < 0.05 {
+                            (-0.3, 0.3)
+                        } else {
+                            (code.width.min(0.0), code.width.max(0.0))
+                        };
+                        let under =
+                            self.meets_any(&quad(glyph, [left, font.descent, right, font.ascent]));
+                        if under {
+                            if size == 0.0 {
+                                return Err(Flatten);
+                            }
+                            cut = true;
+                            shift(&mut pieces, -(code.width + spacing / size) * 1000.0);
+                        } else {
+                            match pieces.last_mut() {
+                                Some(Piece::Codes(c)) => c.extend_from_slice(bytes),
+                                _ => pieces.push(Piece::Codes(bytes.to_vec())),
+                            }
+                        }
+                        let advance = (code.width * size + spacing) * h;
+                        *tm = concat([1.0, 0.0, 0.0, 1.0, advance, 0.0], *tm);
+                    }
+                }
+                Operand::Number(n) => {
+                    shift(&mut pieces, *n);
+                    *tm = concat([1.0, 0.0, 0.0, 1.0, -n / 1000.0 * size * h, 0.0], *tm);
+                }
+                _ => {}
+            }
+        }
+        if !cut {
+            return Ok(None);
+        }
+        let mut out = b"[".to_vec();
+        for piece in &pieces {
+            match piece {
+                Piece::Codes(bytes) => {
+                    out.push(b'<');
+                    for b in bytes {
+                        for nibble in [b >> 4, b & 15] {
+                            out.push(HEX.get(usize::from(nibble)).copied().unwrap_or(b'0'));
+                        }
+                    }
+                    out.push(b'>');
+                }
+                Piece::Shift(n) => {
+                    out.push(b' ');
+                    write_number(&mut out, *n);
+                    out.push(b' ');
+                }
+            }
+        }
+        out.extend_from_slice(b"] TJ");
+        Ok(Some(out))
+    }
+
+    /// Whether the line text at `place` is on meets an area, wherever along
+    /// it the glyphs are.
+    fn line_meets(&self, place: Matrix, font: &Metrics, state: &State) -> bool {
+        let Some(inverse) = invert(place) else {
+            return !self.areas.is_empty();
+        };
+        let (a, b) = (
+            state.rise + state.size * font.descent,
+            state.rise + state.size * font.ascent,
+        );
+        let (low, high) = (a.min(b), a.max(b));
+        self.areas.iter().any(|&[x0, y0, x1, y1]| {
+            let ys = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|p| apply(inverse, p).1);
+            let (l, h) = ys
+                .iter()
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), &y| {
+                    (l.min(y), h.max(y))
+                });
+            h >= low && l <= high
+        })
+    }
+
+    /// Whether a drawing with box `b` goes: it's mostly under the areas.
+    /// Patterns, whose cells may hold anything, can't be cut.
+    fn drops(&self, paint: &[u8], b: [f32; 4], state: &State) -> Result<bool, Flatten> {
+        if paint == b"n" || !b.iter().all(|v| v.is_finite()) {
+            return Ok(false);
+        }
+        let stroke = matches!(paint, b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*");
+        let fill = paint != b"S" && paint != b"s";
+        let det = (state.ctm[0] * state.ctm[3] - state.ctm[1] * state.ctm[2]).abs();
+        let grow = if stroke {
+            (state.line_width * det.sqrt() / 2.0).max(0.5)
+        } else {
+            0.5
+        };
+        let [x0, y0, x1, y1] = [b[0] - grow, b[1] - grow, b[2] + grow, b[3] + grow];
+        let under: f32 = self
+            .areas
+            .iter()
+            .map(|a| {
+                ((x1.min(a[2]) - x0.max(a[0])).max(0.0)) * ((y1.min(a[3]) - y0.max(a[1])).max(0.0))
+            })
+            .sum();
+        if under <= 0.0 {
+            return Ok(false);
+        }
+        if (fill && state.fill_pattern) || (stroke && state.stroke_pattern) {
+            return Err(Flatten);
+        }
+        Ok(under >= MOSTLY * (x1 - x0) * (y1 - y0))
+    }
+
+    /// For `Do`: the name of a rewritten copy of a form drawn under an
+    /// area, with its index in `forms`; none to draw it as it is.
+    fn x_object(
+        &mut self,
+        name: &[u8],
+        resources: &Resources<'_>,
+        state: &State,
+        depth: u32,
+        names: &mut u32,
+    ) -> Result<Option<(Vec<u8>, usize)>, Flatten> {
+        let Some(stream) = Name::new(name).and_then(|n| resources.get_x_object(&n)) else {
+            return Ok(None);
+        };
+        let dict = stream.dict();
+        match dict.get::<Name<'_>>(b"Subtype").as_deref() {
+            Some(b"Image") => {
+                if self.meets_any(&quad(state.ctm, [0.0, 0.0, 1.0, 1.0])) {
+                    return Err(Flatten);
+                }
+                Ok(None)
+            }
+            Some(b"Form") => {
+                let m = dict.get::<[f32; 6]>(b"Matrix").unwrap_or(IDENTITY);
+                let ctm = concat(m, state.ctm);
+                let under = match dict.get::<[f32; 4]>(b"BBox") {
+                    Some(b) => self.meets_any(&quad(ctm, b)),
+                    None => !self.areas.is_empty(),
+                };
+                if !under {
+                    return Ok(None);
+                }
+                if depth >= MAX_DEPTH {
+                    return Err(Flatten);
+                }
+                self.form(&stream, dict, resources, ctm, depth, names)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// A form drawn under an area, rewritten: see [`Redactor::x_object`].
+    fn form(
+        &mut self,
+        stream: &Stream<'_>,
+        dict: &Dict<'_>,
+        resources: &Resources<'_>,
+        ctm: Matrix,
+        depth: u32,
+        names: &mut u32,
+    ) -> Result<Option<(Vec<u8>, usize)>, Flatten> {
+        let data = stream.decoded().map_err(|_| Flatten)?;
+        let own = dict.get::<Dict<'_>>(b"Resources").map(Resources::new);
+        let Some(rewrite) = self.run(
+            &data,
+            own.as_ref().unwrap_or(resources),
+            ctm,
+            depth + 1,
+            false,
+        )?
+        else {
+            return Ok(None);
+        };
+        // Forms it draws are named in its own resources.
+        if own.is_none() && !rewrite.x_objects.is_empty() {
+            return Err(Flatten);
+        }
+        self.forms.push(Derived {
+            source: stream.obj_id(),
+            data: rewrite.data,
+            x_objects: rewrite.x_objects,
+            dropped: rewrite.dropped,
+        });
+        let name = loop {
+            *names += 1;
+            let candidate = format!("DtRedact{names}").into_bytes();
+            if !resources.x_objects.contains_key(candidate.as_slice()) {
+                break candidate;
+            }
+        };
+        Ok(Some((name, self.forms.len() - 1)))
+    }
+}
+
+const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+fn is_paint(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n"
+    )
+}
+
+/// A marked-content operation without the text it carries for its content
+/// (`ActualText`, `Alt`, `E`, 14.9): none when it carries none.
+fn without_text(op: &Op<'_>, data: &[u8]) -> Option<Vec<u8>> {
+    let (Some(Operand::Name(tag)), Some(Operand::Dict(entries))) =
+        (op.operands.first(), op.operands.get(1))
+    else {
+        return None;
+    };
+    let carries = |key: &[u8]| matches!(key, b"ActualText" | b"Alt" | b"E");
+    if !entries.iter().any(|(key, ..)| carries(key)) {
+        return None;
+    }
+    let mut out = b"/".to_vec();
+    out.extend_from_slice(tag);
+    out.extend_from_slice(b" <<");
+    for (key, _, span) in entries {
+        if !carries(key) {
+            out.push(b' ');
+            out.extend_from_slice(data.get(span.clone()).unwrap_or_default());
+        }
+    }
+    out.extend_from_slice(b" >> ");
+    out.extend_from_slice(op.name);
+    Some(out)
+}
+
+/// `n` as PDF writes numbers: at most four decimals, no exponent.
+fn write_number(out: &mut Vec<u8>, n: f32) {
+    let n = if n.is_finite() { n } else { 0.0 };
+    let mut text = format!("{n:.4}");
+    while text.ends_with('0') {
+        text.pop();
+    }
+    if text.ends_with('.') {
+        text.pop();
+    }
+    if text == "-0" {
+        text = "0".into();
+    }
+    out.extend_from_slice(text.as_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::write_number;
+
+    #[test]
+    fn writes_numbers_without_exponents_or_trailing_zeros() {
+        let cases: [(f32, &str); 8] = [
+            (0.0, "0"),
+            (-0.00001, "0"),
+            (12.5, "12.5"),
+            (-300.0, "-300"),
+            (0.0625, "0.0625"),
+            (-0.05, "-0.05"),
+            (1e9, "1000000000"),
+            (f32::NAN, "0"),
+        ];
+        for (n, text) in cases {
+            let mut out = Vec::new();
+            write_number(&mut out, n);
+            assert_eq!(String::from_utf8(out).unwrap(), text, "{n}");
+        }
+    }
+}

@@ -27,6 +27,7 @@ mod merge;
 mod organize;
 pub mod pending;
 mod pictures;
+mod redact;
 mod rotate;
 mod security;
 mod split;
@@ -50,6 +51,7 @@ pub use marks::{place_marks, text_lines, Mark, MarkKind, Marks, ASCENT, LINE_HEI
 pub use merge::merge;
 pub use organize::organize;
 pub use pictures::{Picture, Pictures, Source as PictureSource};
+pub use redact::{pages_to_flatten, redact, Area, Redaction};
 pub use rotate::rotate;
 pub use security::{encryption, protect, protect_pending, unlock, unlock_pending, Encryption};
 pub use split::split;

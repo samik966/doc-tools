@@ -1,0 +1,480 @@
+use super::*;
+use crate::test_util::{build, fixture, outline, qpdf_check, stream, words};
+
+/// A 200 × 200 page drawing `content`, with font `/F1` (every character
+/// 500 units wide, so 5 points at size 10) and `resources` added; extra
+/// objects are numbered from 6.
+fn page_with(content: &str, resources: &str, page: &str, extra: &[&str]) -> Vec<u8> {
+    let widths = vec!["500"; 95].join(" ");
+    let font = format!(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /LastChar 126 /Widths [{widths}] >>"
+    );
+    let page = format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 5 0 R >> {resources} >> /Contents 4 0 R {page} >>"
+    );
+    let content = stream(content);
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        page.as_str(),
+        content.as_str(),
+        font.as_str(),
+    ];
+    objects.extend_from_slice(extra);
+    build(&objects)
+}
+
+fn page(content: &str) -> Vec<u8> {
+    page_with(content, "", "", &[])
+}
+
+fn files(pdf: Vec<u8>) -> Files {
+    Files::from_vecs(vec![pdf])
+}
+
+fn run(pdf: Vec<u8>, areas: &[Area]) -> Vec<u8> {
+    let out = redact(&files(pdf), &plain(areas)).unwrap();
+    qpdf_check(&out);
+    out
+}
+
+fn plain(areas: &[Area]) -> Redaction<'_> {
+    Redaction {
+        areas,
+        color: [0.0, 0.0, 0.0],
+        terms: &[],
+        clean: false,
+        pictures: &[],
+    }
+}
+
+/// An area on page 1, from the top-left of a 200-point page.
+fn area(x: f32, y: f32, w: f32, h: f32) -> Area {
+    Area {
+        page: 0,
+        rect: [x, y, w, h],
+    }
+}
+
+fn texts(pdf: &[u8]) -> Option<Vec<String>> {
+    Some(words(pdf, 1)?.into_iter().map(|w| w.0).collect())
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// "Public Secret Public" at 10 points from (20, 100): "Secret" runs from
+/// x 55 to 85, the baseline 100 points up.
+const LINE: &str = "BT /F1 10 Tf 20 100 Td (Public Secret Public) Tj ET";
+/// Over "Secret", in displayed space from the top.
+const SECRET: [f32; 4] = [56.0, 90.0, 28.0, 12.0];
+
+#[test]
+fn removes_the_glyphs_under_an_area_and_keeps_the_rest_in_place() {
+    let source = page(LINE);
+    let out = run(
+        source.clone(),
+        &[area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])],
+    );
+    assert!(!contains(&out, b"Secret"));
+    let Some(before) = words(&source, 1) else {
+        return;
+    };
+    let after = words(&out, 1).unwrap();
+    assert_eq!(texts(&out).unwrap(), ["Public", "Public"]);
+    // The second word where it was.
+    assert_eq!(after[1].1, before[2].1);
+    assert_eq!(after[0].1, before[0].1);
+}
+
+#[test]
+fn keeps_spacing_and_kerning_after_a_cut() {
+    let source = page("BT /F1 10 Tf 2 Tc 3 Tw 20 100 Td [(Ab) -300 (cd ef) 120 (gh)] TJ ET");
+    // Over "cd" only: x from 20 + 2 × 7 + 3 = 37 to 37 + 2 × 7 = 51.
+    let out = run(source.clone(), &[area(37.5, 90.0, 12.0, 12.0)]);
+    let (Some(before), Some(after)) = (words(&source, 1), words(&out, 1)) else {
+        return;
+    };
+    // Every other word where it was.
+    let kept: Vec<_> = before.into_iter().filter(|w| w.0 != "cd").collect();
+    assert_eq!(after, kept);
+}
+
+#[test]
+fn cuts_every_way_text_is_shown() {
+    let content =
+        "BT /F1 10 Tf 12 TL 20 150 Td (Secret) Tj (Secret) ' 1 2 (Secret) \" [(Secret)] TJ ET";
+    let out = run(page(content), &[area(0.0, 0.0, 200.0, 199.0)]);
+    let Some(words) = texts(&out) else {
+        return;
+    };
+    assert!(words.is_empty(), "{words:?}");
+    assert!(!contains(&out, b"Secret"));
+}
+
+#[test]
+fn removes_text_drawn_in_a_form() {
+    let form = stream(LINE);
+    let form = format!("<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 5 0 R >> >> /Length {}", &form[12..]);
+    let out = run(
+        page_with(
+            "/Fm1 Do q 1 0 0 1 0 -50 cm /Fm1 Do Q",
+            "/XObject << /Fm1 6 0 R >>",
+            "",
+            &[&form],
+        ),
+        // Over the first copy only.
+        &[area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])],
+    );
+    let Some(words) = texts(&out) else {
+        return;
+    };
+    // The second copy, 50 points lower, keeps its word.
+    assert_eq!(words, ["Public", "Public", "Public", "Secret", "Public"]);
+}
+
+#[test]
+fn removes_drawings_mostly_under_an_area_and_keeps_clips() {
+    let content = "0 0 200 200 re f 60 60 10 10 re f 0 100 m 200 100 l S q 70 50 15 15 re W f 75 55 5 5 re f Q";
+    let out = run(page(content), &[area(50.0, 120.0, 40.0, 40.0)]);
+    // The small box goes; the page's background and the line across stay.
+    assert!(!contains(&out, b"60 60 10 10 re"));
+    assert!(contains(&out, b"0 0 200 200 re f"));
+    assert!(contains(&out, b"0 100 m 200 100 l S"));
+    // A clip that also fills stays a clip; what it painted goes.
+    assert!(contains(&out, b"70 50 15 15 re W n"));
+    assert!(!contains(&out, b"75 55 5 5 re"));
+}
+
+#[test]
+fn asks_for_a_picture_of_a_page_with_a_picture_under_an_area() {
+    let image = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\nA\nendstream";
+    let pdf = page_with(
+        "q 50 0 0 50 10 10 cm /Im1 Do Q",
+        "/XObject << /Im1 6 0 R >>",
+        "",
+        &[image],
+    );
+    let f = files(pdf.clone());
+    // Clear of it, the page is cut as usual.
+    assert!(pages_to_flatten(&f, &[area(100.0, 10.0, 20.0, 20.0)])
+        .unwrap()
+        .is_empty());
+    let over = [area(20.0, 150.0, 10.0, 10.0)];
+    assert_eq!(pages_to_flatten(&f, &over).unwrap(), [0]);
+    assert_eq!(redact(&f, &plain(&over)), Err(Error::BadRequest));
+    let png = fixture("rgb.png");
+    let pictures = [(0, Image::Encoded(&png))];
+    let out = redact(
+        &f,
+        &Redaction {
+            pictures: &pictures,
+            ..plain(&over)
+        },
+    )
+    .unwrap();
+    qpdf_check(&out);
+    let doc = hayro_syntax::Pdf::new(out).unwrap();
+    let pages = doc.pages();
+    let page = pages.first().unwrap();
+    let x = &page.resources().x_objects;
+    assert!(x.contains_key(PICTURE) && !x.contains_key(b"Im1"));
+}
+
+#[test]
+fn asks_for_a_picture_only_where_unmeasured_text_meets_an_area() {
+    // Helvetica without widths: where its glyphs fall isn't known.
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        &stream("BT /F1 10 Tf 20 100 Td (Secret) Tj 0 -50 Td (Other) Tj ET"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]);
+    let f = files(pdf);
+    // On the line, anywhere along it.
+    assert_eq!(
+        pages_to_flatten(&f, &[area(150.0, 92.0, 20.0, 6.0)]).unwrap(),
+        [0]
+    );
+    // Between the lines.
+    assert!(pages_to_flatten(&f, &[area(0.0, 115.0, 200.0, 10.0)])
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn covers_an_area_with_nothing_under_it() {
+    let out = run(page(LINE), &[area(10.0, 10.0, 20.0, 20.0)]);
+    let doc = hayro_syntax::Pdf::new(out.clone()).unwrap();
+    // The content as it was, with an overlay.
+    assert!(texts(&out).is_none_or(|w| w == ["Public", "Secret", "Public"]));
+    assert!(doc
+        .pages()
+        .first()
+        .unwrap()
+        .resources()
+        .x_objects
+        .contains_key(b"DtOverlay0"));
+}
+
+#[test]
+fn leaves_a_page_an_area_covers_blank() {
+    let link = "<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A << /S /URI /URI (https://example.com) >> >>";
+    let pdf = page_with(LINE, "", "/Annots [6 0 R]", &[link]);
+    let out = run(pdf, &[area(0.0, 0.0, 200.0, 200.0)]);
+    assert!(texts(&out).is_none_or(|w| w.is_empty()));
+    assert!(!contains(&out, b"example.com"));
+}
+
+#[test]
+fn removes_annotations_and_fields_over_an_area_and_those_mentioning_a_term() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [5 0 R 6 0 R 7 0 R 8 0 R] /Contents 4 0 R >>",
+        &stream(""),
+        // Over the area.
+        "<< /Type /Annot /Subtype /Link /Rect [50 50 60 60] /A << /S /URI /URI (https://hidden.example) >> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Jane Roe) /Rect [55 55 70 65] >>",
+        // Elsewhere, but naming the term.
+        "<< /Type /Annot /Subtype /Text /Rect [150 150 160 160] /Contents (About ROE) >>",
+        // Elsewhere.
+        "<< /Type /Annot /Subtype /Link /Rect [150 10 160 20] /A << /S /URI /URI (https://kept.example) >> >>",
+    ]);
+    let terms = ["roe"];
+    let areas = [area(40.0, 130.0, 30.0, 30.0)];
+    let out = redact(
+        &files(pdf),
+        &Redaction {
+            terms: &terms,
+            ..plain(&areas)
+        },
+    )
+    .unwrap();
+    qpdf_check(&out);
+    for gone in [b"hidden.example".as_slice(), b"Jane Roe", b"About ROE"] {
+        assert!(!contains(&out, gone), "{}", String::from_utf8_lossy(gone));
+    }
+    assert!(contains(&out, b"kept.example"));
+    let doc = hayro_syntax::Pdf::new(out).unwrap();
+    let annots = doc
+        .pages()
+        .first()
+        .unwrap()
+        .raw()
+        .get::<Array<'_>>(b"Annots")
+        .unwrap();
+    assert_eq!(annots.raw_iter().count(), 1);
+}
+
+#[test]
+fn removes_bookmarks_and_details_mentioning_a_term_and_links_up_the_rest() {
+    let pdf = crate::test_util::build_with_trailer(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+            &stream(""),
+            "<< /Type /Outlines /First 6 0 R /Last 8 0 R /Count 3 >>",
+            "<< /Title (One) /Parent 5 0 R /Next 7 0 R /Dest [3 0 R /Fit] >>",
+            "<< /Title (Case of Roe) /Parent 5 0 R /Prev 6 0 R /Next 8 0 R /Dest [3 0 R /Fit] >>",
+            "<< /Title (Three) /Parent 5 0 R /Prev 7 0 R /Dest [3 0 R /Fit] >>",
+            "<< /Title (Roe v. Wade) /Author (Kept Author) >>",
+        ],
+        "/Info 9 0 R",
+    );
+    let terms = ["ROE"];
+    let areas = [area(0.0, 0.0, 10.0, 10.0)];
+    let out = redact(
+        &files(pdf.clone()),
+        &Redaction {
+            terms: &terms,
+            ..plain(&areas)
+        },
+    )
+    .unwrap();
+    qpdf_check(&out);
+    let titles: Vec<String> = outline(&out).into_iter().map(|i| i.1).collect();
+    assert_eq!(titles, ["One", "Three"]);
+    assert!(!contains(&out, b"Roe") && contains(&out, b"Kept Author"));
+    // Cleaning takes the details whole.
+    let out = redact(
+        &files(pdf),
+        &Redaction {
+            clean: true,
+            ..plain(&areas)
+        },
+    )
+    .unwrap();
+    assert!(!contains(&out, b"Kept Author"));
+    assert_eq!(outline(&out).len(), 3);
+}
+
+#[test]
+fn drops_the_structure_tree_thumbnails_and_alternate_text() {
+    let content = "/Span << /ActualText (Secret) /MCID 0 >> BDC BT /F1 10 Tf 20 100 Td (Public Secret Public) Tj ET EMC";
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /MarkInfo << /Marked true >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R /Thumb 7 0 R /StructParents 0 >>",
+        &stream(content),
+        &format!(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /Widths [{}] >>",
+            vec!["500"; 95].join(" ")
+        ),
+        "<< /Type /StructTreeRoot /K << /S /P /Alt (Secret) >> >>",
+        "<< /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\nS\nendstream",
+    ]);
+    let out = run(pdf, &[area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])]);
+    assert!(!contains(&out, b"Secret"));
+    assert!(!contains(&out, b"StructTreeRoot") && !contains(&out, b"Thumb"));
+    assert!(contains(&out, b"/MCID 0"));
+}
+
+#[test]
+fn finds_areas_on_turned_pages() {
+    // Shown turned a quarter clockwise: the line runs down the page.
+    let pdf = page_with(LINE, "", "/Rotate 90", &[]);
+    // In displayed space, user (x, y) shows at (200 - y, x): "Secret" at
+    // x 88 to 102, y 55 to 85.
+    let out = run(pdf, &[area(88.0, 56.0, 14.0, 28.0)]);
+    assert!(!contains(&out, b"Secret"));
+    assert!(texts(&out).is_none_or(|w| w == ["Public", "Public"]));
+}
+
+#[test]
+fn reads_real_documents() {
+    for name in [
+        "text-2p.pdf",
+        "article.pdf",
+        "form.pdf",
+        "tables.pdf",
+        "headers.pdf",
+    ] {
+        let f = files(fixture(name));
+        let areas = [area(72.0, 72.0, 200.0, 100.0)];
+        let flatten = pages_to_flatten(&f, &areas).unwrap();
+        let png = fixture("rgb.png");
+        let pictures: Vec<(usize, Image<'_>)> =
+            flatten.iter().map(|&p| (p, Image::Encoded(&png))).collect();
+        let out = redact(
+            &f,
+            &Redaction {
+                pictures: &pictures,
+                ..plain(&areas)
+            },
+        )
+        .unwrap();
+        qpdf_check(&out);
+        assert_eq!(
+            crate::test_util::page_count(&out),
+            f.open(0).unwrap().pages().len(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn refuses_what_doesnt_fit() {
+    let f = files(page(LINE));
+    assert_eq!(
+        pages_to_flatten(
+            &f,
+            &[Area {
+                page: 1,
+                rect: [0.0, 0.0, 1.0, 1.0]
+            }]
+        ),
+        Err(Error::PageOutOfRange { page: 1, count: 1 })
+    );
+    assert_eq!(
+        pages_to_flatten(&f, &[area(0.0, 0.0, 0.0, 5.0)]),
+        Err(Error::BadRequest)
+    );
+    assert_eq!(
+        pages_to_flatten(&f, &[area(f32::NAN, 0.0, 5.0, 5.0)]),
+        Err(Error::BadRequest)
+    );
+    let png = fixture("rgb.png");
+    let pictures = [(0, Image::Encoded(&png))];
+    assert_eq!(
+        redact(
+            &f,
+            &Redaction {
+                pictures: &pictures,
+                ..plain(&[])
+            }
+        ),
+        Err(Error::BadRequest)
+    );
+    let areas = [area(0.0, 0.0, 5.0, 5.0)];
+    assert_eq!(
+        redact(
+            &f,
+            &Redaction {
+                color: [2.0, 0.0, 0.0],
+                ..plain(&areas)
+            }
+        ),
+        Err(Error::BadRequest)
+    );
+    assert_eq!(
+        pages_to_flatten(&Files::from_vecs(vec![]), &areas),
+        Err(Error::NoInput)
+    );
+    let locked = files(fixture("encrypted-user.pdf"));
+    assert!(matches!(
+        pages_to_flatten(&locked, &areas),
+        Err(Error::PasswordRequired { .. })
+    ));
+}
+
+#[test]
+fn asks_for_a_picture_of_forms_nested_too_deep_and_of_patterns() {
+    // Forms inside forms, ten deep: followed only so far.
+    let forms: Vec<String> = (6..16)
+        .map(|n| {
+            let draw = if n < 15 { format!("/Fm{} Do", n + 1) } else { "0 0 10 10 re f".into() };
+            format!(
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /XObject << /Fm{} {} 0 R >> >> /Length {} >>\nstream\n{draw}\nendstream",
+                n + 1,
+                n + 1,
+                draw.len()
+            )
+        })
+        .collect();
+    let forms: Vec<&str> = forms.iter().map(String::as_str).collect();
+    let over = [area(0.0, 188.0, 12.0, 12.0)];
+    let pdf = page_with("/Fm6 Do", "/XObject << /Fm6 6 0 R >>", "", &forms);
+    assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
+    let pdf = page_with("/Fm13 Do", "/XObject << /Fm13 13 0 R >>", "", &forms);
+    assert!(pages_to_flatten(&files(pdf.clone()), &over)
+        .unwrap()
+        .is_empty());
+    // Rewritten copies stand in for the originals, which aren't kept.
+    let out = run(pdf, &over);
+    assert!(!contains(&out, b"0 0 10 10 re f"));
+    assert!(!contains(&out, b"/Fm14 Do"));
+    // A pattern fill could paint anything in its cells.
+    let over = [area(0.0, 190.0, 5.0, 5.0)];
+    let pdf = page("/Pattern cs /P1 scn 0 0 10 10 re f");
+    assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
+    let pdf = page("0 0 10 10 re f");
+    assert!(pages_to_flatten(&files(pdf), &over).unwrap().is_empty());
+}
+
+#[test]
+fn draws_the_boxes_from_the_default_state_after_unbalanced_content() {
+    // A stray Q, an open q and a text object left open.
+    let content = format!("Q 0.5 0 0 0.5 0 0 cm q {LINE}").replace(" ET", "");
+    let out = run(page(&content), &[area(28.0, 146.0, 14.0, 4.0)]);
+    let doc = hayro_syntax::Pdf::new(out.clone()).unwrap();
+    let pages = doc.pages();
+    let data = pages.first().unwrap().page_stream().unwrap().to_vec();
+    let text = String::from_utf8_lossy(&data);
+    assert!(text.starts_with("q\nq\n"), "{text}");
+    assert!(text.contains("ET\nQ\nQ\n"), "{text}");
+    assert!(!contains(&out, b"Secret"));
+}

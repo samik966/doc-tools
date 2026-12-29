@@ -1,0 +1,381 @@
+//! Content stream operations (ISO 32000-1, 7.8.2): each operator with its
+//! operands and the bytes it takes, so a stream can be rewritten an
+//! operation at a time. Strings come with their escapes resolved; inline
+//! image data is skipped as the `ID` operator's part.
+
+use crate::content::{number, skip_inline_image};
+use std::ops::Range;
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Operand<'a> {
+    Number(f32),
+    /// A name as written, without its `/`.
+    Name(&'a [u8]),
+    /// A string's bytes.
+    Str(Vec<u8>),
+    Array(Vec<Operand<'a>>),
+    /// A dictionary's entries, each with the bytes it takes, its key first.
+    Dict(Vec<(&'a [u8], Operand<'a>, Range<usize>)>),
+    /// `true`, `false`, `null`, or a token that doesn't read.
+    Other,
+}
+
+impl Operand<'_> {
+    pub(super) fn number(&self) -> Option<f32> {
+        match self {
+            Operand::Number(n) => Some(*n),
+            _ => None,
+        }
+    }
+}
+
+/// One operation: an operator and the operands before it.
+#[derive(Debug)]
+pub(super) struct Op<'a> {
+    pub(super) name: &'a [u8],
+    pub(super) operands: Vec<Operand<'a>>,
+    /// From its first operand to the end of the operator (for `ID`, past
+    /// the image data and its `EI`).
+    pub(super) span: Range<usize>,
+}
+
+impl Op<'_> {
+    /// The last `N` operands as numbers, when they all are.
+    pub(super) fn numbers<const N: usize>(&self) -> Option<[f32; N]> {
+        let first = self.operands.len().checked_sub(N)?;
+        let mut out = [0.0; N];
+        for (slot, operand) in out.iter_mut().zip(self.operands.get(first..)?) {
+            *slot = operand.number()?;
+        }
+        Some(out)
+    }
+}
+
+/// What the scanner reads next.
+enum Token<'a> {
+    Operand(Operand<'a>),
+    ArrayStart,
+    ArrayEnd,
+    DictStart,
+    DictEnd,
+    Keyword(&'a [u8]),
+}
+
+pub(super) struct Ops<'a> {
+    data: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Ops<'a> {
+    pub(super) fn new(data: &'a [u8]) -> Self {
+        Self { data, pos: 0 }
+    }
+
+    /// Past white space and comments.
+    fn skip_space(&mut self) {
+        while let Some(&c) = self.data.get(self.pos) {
+            match c {
+                b'%' => {
+                    while self
+                        .data
+                        .get(self.pos)
+                        .is_some_and(|&b| b != b'\n' && b != b'\r')
+                    {
+                        self.pos += 1;
+                    }
+                }
+                c if is_space(c) => self.pos += 1,
+                _ => return,
+            }
+        }
+    }
+
+    /// The next token and where it starts.
+    fn token(&mut self) -> Option<(Token<'a>, usize)> {
+        self.skip_space();
+        let start = self.pos;
+        let c = *self.data.get(start)?;
+        self.pos += 1;
+        let token = match c {
+            b'/' => Token::Operand(Operand::Name(self.regular())),
+            b'(' => Token::Operand(Operand::Str(self.literal())),
+            b'<' if self.data.get(self.pos) == Some(&b'<') => {
+                self.pos += 1;
+                Token::DictStart
+            }
+            b'<' => Token::Operand(Operand::Str(self.hex())),
+            b'>' if self.data.get(self.pos) == Some(&b'>') => {
+                self.pos += 1;
+                Token::DictEnd
+            }
+            b'[' => Token::ArrayStart,
+            b']' => Token::ArrayEnd,
+            c if is_regular(c) => {
+                self.pos = start;
+                let word = self.regular();
+                match number(word) {
+                    Some(n) => Token::Operand(Operand::Number(n)),
+                    None if matches!(word, b"true" | b"false" | b"null") => {
+                        Token::Operand(Operand::Other)
+                    }
+                    None => Token::Keyword(word),
+                }
+            }
+            // A stray delimiter (`)`, `>`, `{`, `}`): read as nothing.
+            _ => Token::Operand(Operand::Other),
+        };
+        Some((token, start))
+    }
+
+    /// The regular characters from here (7.2.3).
+    fn regular(&mut self) -> &'a [u8] {
+        let start = self.pos;
+        while self.data.get(self.pos).is_some_and(|&c| is_regular(c)) {
+            self.pos += 1;
+        }
+        self.data.get(start..self.pos).unwrap_or_default()
+    }
+
+    /// A literal string's bytes, after its `(` (7.3.4.2).
+    fn literal(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut depth = 1usize;
+        while let Some(&c) = self.data.get(self.pos) {
+            self.pos += 1;
+            match c {
+                b'\\' => {
+                    let Some(&e) = self.data.get(self.pos) else {
+                        break;
+                    };
+                    self.pos += 1;
+                    match e {
+                        b'n' => out.push(b'\n'),
+                        b'r' => out.push(b'\r'),
+                        b't' => out.push(b'\t'),
+                        b'b' => out.push(8),
+                        b'f' => out.push(12),
+                        b'0'..=b'7' => {
+                            let mut value = u32::from(e - b'0');
+                            for _ in 0..2 {
+                                match self.data.get(self.pos) {
+                                    Some(&d @ b'0'..=b'7') => {
+                                        value = value * 8 + u32::from(d - b'0');
+                                        self.pos += 1;
+                                    }
+                                    _ => break,
+                                }
+                            }
+                            // High-order overflow is ignored.
+                            out.push((value & 0xff) as u8);
+                        }
+                        // A line continuation.
+                        b'\r' => {
+                            if self.data.get(self.pos) == Some(&b'\n') {
+                                self.pos += 1;
+                            }
+                        }
+                        b'\n' => {}
+                        other => out.push(other),
+                    }
+                }
+                b'(' => {
+                    depth += 1;
+                    out.push(c);
+                }
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                    out.push(c);
+                }
+                // An end of line in any form reads as `\n`.
+                b'\r' => {
+                    if self.data.get(self.pos) == Some(&b'\n') {
+                        self.pos += 1;
+                    }
+                    out.push(b'\n');
+                }
+                _ => out.push(c),
+            }
+        }
+        out
+    }
+
+    /// A hexadecimal string's bytes, after its `<` (7.3.4.3).
+    fn hex(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut high: Option<u8> = None;
+        while let Some(&c) = self.data.get(self.pos) {
+            self.pos += 1;
+            let digit = match c {
+                b'0'..=b'9' => c - b'0',
+                b'a'..=b'f' => c - b'a' + 10,
+                b'A'..=b'F' => c - b'A' + 10,
+                b'>' => break,
+                _ => continue,
+            };
+            match high.take() {
+                Some(h) => out.push(h << 4 | digit),
+                None => high = Some(digit),
+            }
+        }
+        // An odd last digit is followed by a 0.
+        if let Some(h) = high {
+            out.push(h << 4);
+        }
+        out
+    }
+
+    /// The rest of an array, after its `[`.
+    fn array(&mut self) -> Operand<'a> {
+        let mut items = Vec::new();
+        while let Some((token, start)) = self.token() {
+            match self.value(token) {
+                Some(value) => items.push(value),
+                None if matches!(self.data.get(start), Some(b']')) => break,
+                // A keyword ends the array where it stands.
+                None => {
+                    self.pos = start;
+                    break;
+                }
+            }
+        }
+        Operand::Array(items)
+    }
+
+    /// The rest of a dictionary, after its `<<`.
+    fn dict(&mut self) -> Operand<'a> {
+        let mut entries = Vec::new();
+        while let Some((token, start)) = self.token() {
+            let key = match token {
+                Token::Operand(Operand::Name(key)) => key,
+                Token::DictEnd => break,
+                Token::Keyword(_) => {
+                    self.pos = start;
+                    break;
+                }
+                _ => continue,
+            };
+            let Some((token, at)) = self.token() else {
+                break;
+            };
+            match self.value(token) {
+                Some(value) => entries.push((key, value, start..self.pos)),
+                None => {
+                    self.pos = at;
+                    if !matches!(self.data.get(at), Some(b'>')) {
+                        break;
+                    }
+                }
+            }
+        }
+        Operand::Dict(entries)
+    }
+
+    /// The operand a token starts, or none for a keyword or a closing one.
+    fn value(&mut self, token: Token<'a>) -> Option<Operand<'a>> {
+        match token {
+            Token::Operand(operand) => Some(operand),
+            Token::ArrayStart => Some(self.array()),
+            Token::DictStart => Some(self.dict()),
+            Token::ArrayEnd | Token::DictEnd | Token::Keyword(_) => None,
+        }
+    }
+}
+
+impl<'a> Iterator for Ops<'a> {
+    type Item = Op<'a>;
+
+    fn next(&mut self) -> Option<Op<'a>> {
+        let mut operands = Vec::new();
+        let mut first = None;
+        loop {
+            let (token, start) = self.token()?;
+            first.get_or_insert(start);
+            if let Token::Keyword(name) = token {
+                if name == b"ID" {
+                    let rest = self.data.get(self.pos..).unwrap_or_default();
+                    let after = skip_inline_image(rest);
+                    self.pos = self.data.len() - after.len();
+                }
+                return Some(Op {
+                    name,
+                    operands,
+                    span: first.unwrap_or(start)..self.pos,
+                });
+            }
+            if let Some(value) = self.value(token) {
+                operands.push(value);
+            }
+        }
+    }
+}
+
+fn is_space(c: u8) -> bool {
+    matches!(c, b'\0' | b'\t' | b'\n' | 0x0c | b'\r' | b' ')
+}
+
+fn is_regular(c: u8) -> bool {
+    !is_space(c)
+        && !matches!(
+            c,
+            b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ops(data: &[u8]) -> Vec<(String, Vec<Operand<'_>>, Range<usize>)> {
+        Ops::new(data)
+            .map(|op| {
+                (
+                    String::from_utf8_lossy(op.name).into_owned(),
+                    op.operands,
+                    op.span,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn reads_operands_and_spans() {
+        let data = b"q 1 0 0 1 72 720 cm BT /F1 12 Tf (a\\)b\\101\\\n) Tj [<00 4>-250(c)] TJ ET Q";
+        let read = ops(data);
+        let names: Vec<&str> = read.iter().map(|(n, ..)| n.as_str()).collect();
+        assert_eq!(names, ["q", "cm", "BT", "Tf", "Tj", "TJ", "ET", "Q"]);
+        assert_eq!(read[3].1, [Operand::Name(b"F1"), Operand::Number(12.0)]);
+        assert_eq!(read[4].1, [Operand::Str(b"a)bA".to_vec())]);
+        assert_eq!(
+            read[5].1,
+            [Operand::Array(vec![
+                Operand::Str(vec![0x00, 0x40]),
+                Operand::Number(-250.0),
+                Operand::Str(b"c".to_vec()),
+            ])]
+        );
+        assert_eq!(&data[read[1].2.clone()], b"1 0 0 1 72 720 cm");
+    }
+
+    #[test]
+    fn reads_dictionaries_with_the_bytes_of_each_entry() {
+        let data = b"/Span <</ActualText (secret) /MCID 3>> BDC";
+        let read = ops(data);
+        let Operand::Dict(entries) = &read[0].1[1] else {
+            panic!("{:?}", read[0].1);
+        };
+        assert_eq!(entries.len(), 2);
+        assert_eq!(&data[entries[0].2.clone()], b"/ActualText (secret)");
+        assert_eq!(&data[entries[1].2.clone()], b"/MCID 3");
+        assert_eq!(read[0].0, "BDC");
+    }
+
+    #[test]
+    fn skips_inline_image_data() {
+        let data = b"BI /W 2 /H 1 /BPC 8 /CS /G ID \x00EI\xff EI Q";
+        let names: Vec<String> = ops(data).into_iter().map(|(n, ..)| n).collect();
+        assert_eq!(names, ["BI", "ID", "Q"]);
+    }
+}
