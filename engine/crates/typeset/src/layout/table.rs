@@ -629,12 +629,43 @@ mod tests {
             Block::Paragraph(paragraph("After", ParagraphStyle::default())),
         ]);
         let image = out.pages[0].images[0];
+        // "Two", after the break, isn't drawn over the picture.
+        let over = lines(&out, 0)
+            .iter()
+            .any(|l| l.0 > image.y && l.0 < image.y + 200.0 && l.1 < image.x + 100.0);
+        assert!(!over, "{:?}", lines(&out, 0));
         let below: Vec<f32> = lines(&out, 0)
             .iter()
             .map(|l| l.0)
             .filter(|&y| y > image.y + 200.0)
             .collect();
         assert_eq!(below.len(), 2, "{:?}", lines(&out, 0));
+    }
+
+    #[test]
+    fn a_cell_paragraph_split_from_its_picture_goes_on_at_full_width() {
+        use crate::model::{Inline, Offset, ParagraphStyle, WrapSide};
+        let mut p =
+            super::super::tests::beside(1500, Offset::Start, (100.0, 640.0), WrapSide::Wider);
+        if let Some(Inline::Float(_, position, _)) = p.inlines.first_mut() {
+            if let Some(wrap) = &mut position.wrap {
+                wrap.dist.bottom = 20.0;
+            }
+        }
+        let mut c = cell("");
+        c.blocks = vec![Block::Paragraph(p)];
+        let mut blocks: Vec<Block> = (0..10)
+            .map(|_| Block::Paragraph(paragraph("filler", ParagraphStyle::default())))
+            .collect();
+        blocks.push(Block::Table(table(&[468.0], vec![row(vec![c])])));
+        let out = laid(blocks);
+        let page = out
+            .pages
+            .iter()
+            .position(|p| !p.images.is_empty())
+            .unwrap_or(0);
+        let left = lines(&out, page + 1).first().map(|l| l.1);
+        assert!(left.is_some_and(|x| x < 100.0), "{left:?}");
     }
 
     #[test]
