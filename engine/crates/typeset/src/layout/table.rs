@@ -643,56 +643,6 @@ mod tests {
     }
 
     #[test]
-    fn a_cell_paragraph_split_from_its_picture_goes_on_at_full_width() {
-        use crate::model::{Inline, Offset, ParagraphStyle, WrapSide};
-        let mut p =
-            super::super::tests::beside(1500, Offset::Start, (100.0, 640.0), WrapSide::Wider);
-        if let Some(Inline::Float(_, position, _)) = p.inlines.first_mut() {
-            if let Some(wrap) = &mut position.wrap {
-                wrap.dist.bottom = 20.0;
-            }
-        }
-        let mut c = cell("");
-        c.blocks = vec![Block::Paragraph(p)];
-        let mut blocks: Vec<Block> = (0..10)
-            .map(|_| Block::Paragraph(paragraph("filler", ParagraphStyle::default())))
-            .collect();
-        blocks.push(Block::Table(table(&[468.0], vec![row(vec![c])])));
-        let out = laid(blocks);
-        let page = out
-            .pages
-            .iter()
-            .position(|p| !p.images.is_empty())
-            .unwrap_or(0);
-        let left = lines(&out, page + 1).first().map(|l| l.1);
-        assert!(left.is_some_and(|x| x < 100.0), "{left:?}");
-    }
-
-    #[test]
-    fn a_cell_paragraph_split_from_its_picture_ends_without_clearing_it() {
-        use crate::model::{Inline, Offset, ParagraphStyle, WrapSide};
-        // Its lines run past the page, but end above the picture's bottom,
-        // 110 pt below it.
-        let mut p =
-            super::super::tests::beside(680, Offset::Start, (100.0, 640.0), WrapSide::Wider);
-        if let Some(Inline::Float(_, position, _)) = p.inlines.first_mut() {
-            if let Some(wrap) = &mut position.wrap {
-                wrap.dist.bottom = 110.0;
-            }
-        }
-        let mut c = cell("");
-        c.blocks = vec![
-            Block::Paragraph(p),
-            Block::Paragraph(paragraph("Next", ParagraphStyle::default())),
-        ];
-        let out = laid(vec![Block::Table(table(&[468.0], vec![row(vec![c])]))]);
-        // "Next" follows the paragraph's last lines on the next page.
-        let lines = lines(&out, 1);
-        let gap = lines.windows(2).last().map(|w| w[1].0 - w[0].0);
-        assert!(gap.is_some_and(|g| g < 20.0), "{gap:?} {lines:?}");
-    }
-
-    #[test]
     fn a_row_of_fixed_height_cuts_a_paragraph_with_a_picture_a_line_at_a_time() {
         use crate::model::{Offset, ParagraphStyle, WrapSide};
         let mut c = cell("Intro");

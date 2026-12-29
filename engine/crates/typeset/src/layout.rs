@@ -1179,9 +1179,6 @@ struct Measured<'a> {
     before: f32,
     /// The space after it, clearing its pictures.
     after: f32,
-    /// The space after it as asked: where it ends on a page after its
-    /// pictures'.
-    space_after: f32,
 }
 
 impl Measured<'_> {
@@ -1241,54 +1238,70 @@ fn measure<'a>(
         let mark = (line.end >= items.len()).then_some(&paragraph.mark);
         line_height(fonts, &items, line, mark, style.line).0
     };
-    let lines = break_lines(
-        &items,
-        &Frame {
-            avail: [base - style.first_line, base],
-            origin: [style.indent_left + style.first_line, style.indent_left],
-            indent_left: style.indent_left,
-            tabs: &style.tabs,
-            tab_stop: setup.tab_stop,
-        },
-        &beside,
-        paged,
-        height,
-    );
-    let heights: Vec<(f32, f32)> = lines
-        .iter()
-        .map(|line| {
-            let (h, b) = line_height(
-                fonts,
-                &items,
-                line,
-                line.last.then_some(&paragraph.mark),
-                style.line,
-            );
-            (h + line.gap, b + line.gap)
-        })
-        .collect();
-    // The pictures and the lines beside them stay on one page; what follows
-    // the paragraph starts below them.
-    // A page break ends what stays with them.
-    let page = lines
-        .iter()
-        .position(|l| l.page_break && paged)
-        .map_or(lines.len(), |n| n + 1);
-    let beside_lines = lines
-        .get(..page)
-        .unwrap_or(&[])
-        .iter()
-        .rposition(|l| l.inset != (0.0, 0.0) || l.gap > 0.0)
-        .map_or(0, |n| n + 1);
-    let bound = heights
-        .iter()
-        .take(beside_lines)
-        .map(|&(h, _)| h)
-        .sum::<f32>()
-        .max(tall);
+    let lay = |beside: &[Beside]| {
+        let lines = break_lines(
+            &items,
+            &Frame {
+                avail: [base - style.first_line, base],
+                origin: [style.indent_left + style.first_line, style.indent_left],
+                indent_left: style.indent_left,
+                tabs: &style.tabs,
+                tab_stop: setup.tab_stop,
+            },
+            beside,
+            paged,
+            height,
+        );
+        let heights: Vec<(f32, f32)> = lines
+            .iter()
+            .map(|line| {
+                let (h, b) = line_height(
+                    fonts,
+                    &items,
+                    line,
+                    line.last.then_some(&paragraph.mark),
+                    style.line,
+                );
+                (h + line.gap, b + line.gap)
+            })
+            .collect();
+        // The pictures and the lines beside them stay on one page; what
+        // follows the paragraph starts below them. A page break ends what
+        // stays with them.
+        let page = lines
+            .iter()
+            .position(|l| l.page_break && paged)
+            .map_or(lines.len(), |n| n + 1);
+        let beside_lines = lines
+            .get(..page)
+            .unwrap_or(&[])
+            .iter()
+            .rposition(|l| l.inset != (0.0, 0.0) || l.gap > 0.0)
+            .map_or(0, |n| n + 1);
+        let bound = heights
+            .iter()
+            .take(beside_lines)
+            .map(|&(h, _)| h)
+            .sum::<f32>()
+            .max(tall);
+        (lines, heights, page, beside_lines, bound)
+    };
+    let (mut lines, mut heights, mut page, mut beside_lines, mut bound) = lay(&beside);
+    // Too tall for one page with the lines beside them: the text goes below
+    // the pictures, as with a top-and-bottom wrap.
+    if bound > setup.height - setup.top - setup.bottom && !beside.is_empty() {
+        let across: Vec<Beside> = beside
+            .iter()
+            .map(|b| Beside {
+                left: f32::NEG_INFINITY,
+                right: f32::INFINITY,
+                ..*b
+            })
+            .collect();
+        (lines, heights, page, beside_lines, bound) = lay(&across);
+    }
     let text = heights.iter().map(|&(h, _)| h).sum::<f32>();
     let bottom = beside.iter().map(|b| b.bottom).fold(0.0, f32::max);
-    let space_after = after;
     // Where page breaks are kept, the pictures stay on the page before.
     if page == lines.len() {
         after = after.max(bottom - text);
@@ -1305,7 +1318,6 @@ fn measure<'a>(
         beside_lines,
         before,
         after,
-        space_after,
     }
 }
 
@@ -1581,32 +1593,23 @@ fn draw_flow(
                 if at.line == 0 {
                     y += m.before;
                 }
-                // The paragraph's top on this page; continued from the
-                // page before, it has its pictures there.
-                let (top, continued) = (y, at.line > 0);
+                // The paragraph's top on this page.
+                let top = y;
                 while let (Some(line), Some(&(height, baseline))) =
                     (m.lines.get(at.line), m.heights.get(at.line))
                 {
-                    let (line, height, baseline) = away(line, (height, baseline), continued);
                     if drawn && y + height > limit + 0.01 || Some(at) == to {
                         break 'pieces;
                     }
                     if at.line == 0 && marks {
                         mark(layout, m.paragraph, pager.pages.len().saturating_sub(1), y);
                     }
-                    emit_line(
-                        pager,
-                        fonts,
-                        &mut layout.text,
-                        m,
-                        &line,
-                        (y + baseline, top),
-                    );
+                    emit_line(pager, fonts, &mut layout.text, m, line, (y + baseline, top));
                     y += height;
                     at.line += 1;
                     drawn = true;
                 }
-                y += if continued { m.space_after } else { m.after };
+                y += m.after;
             }
             Piece::Table(grid) => {
                 let height = grid.height();
@@ -2012,9 +2015,7 @@ fn place_paragraph(
     let beside = m.lines.iter().take(m.beside_lines);
     let (notes, _) = pager.note_room(beside.flat_map(|l| m.notes_in(l)), pager.notes_fresh());
     let bound = m.bound + notes;
-    // Lines too many to keep with it on any page: the picture alone.
-    let keep = if bound <= page { bound } else { m.tall + notes };
-    if keep > 0.0 && !pager.empty && keep <= page && pager.y + keep > pager.limit() + 0.01 {
+    if m.bound > 0.0 && !pager.empty && bound <= page && pager.y + bound > pager.limit() + 0.01 {
         pager.new_page(true);
     }
     let mut index = 0;
@@ -2024,8 +2025,7 @@ fn place_paragraph(
         // A line fits with room for the start of its notes below it; once
         // drawn, its notes take room from the lines after it.
         let (mut limit, mut fresh) = (pager.limit(), pager.notes_fresh());
-        for (line, &(h, b)) in lines.iter().zip(heights).skip(index) {
-            let (_, h, _) = away(line, (h, b), index > 0);
+        for (line, &(h, _)) in lines.iter().zip(heights).skip(index) {
             let (need, take) = pager.note_room(m.notes_in(line), fresh);
             if y + h + need > limit + 0.01 {
                 break;
@@ -2108,8 +2108,7 @@ fn place_paragraph(
             pager.new_page(true);
         }
     }
-    let split = start.is_some_and(|(page, _)| page + 1 < pager.pages.len());
-    pager.y += if split { m.space_after } else { m.after };
+    pager.y += m.after;
     start
 }
 
@@ -2120,9 +2119,11 @@ fn away(line: &Line, (height, baseline): (f32, f32), away: bool) -> (Cow<'_, Lin
         return (Cow::Borrowed(line), height, baseline);
     }
     let gap = line.gap;
+    // Broken in the room beside the picture: set as there, from the left.
     let moved = Line {
         inset: (0.0, 0.0),
         gap: 0.0,
+        width: line.width + line.inset.0 + line.inset.1,
         ..line.clone()
     };
     (Cow::Owned(moved), height - gap, baseline - gap)
@@ -2979,18 +2980,53 @@ mod tests {
     }
 
     #[test]
-    fn a_paragraph_split_from_its_picture_ends_without_clearing_it() {
+    fn lines_a_note_pushes_off_their_pictures_page_start_at_the_margin() {
         let fonts = fonts();
-        // A picture taller than the page, near the page's foot.
-        let p = beside(150, Offset::Start, (100.0, 650.0), WrapSide::Wider);
-        let mut paragraphs = filler(40);
+        // A note near the picture's foot doesn't fit below it: its line and
+        // the rest go to the next page, where the picture isn't.
+        let mut p = beside(0, Offset::Start, (100.0, 630.0), WrapSide::Wider);
+        p.inlines.push(Inline::Text("word ".repeat(600), body()));
+        p.inlines.push(Inline::Note(0, "1".into(), body()));
+        p.inlines.push(Inline::Text(" word".repeat(200), body()));
+        let mut doc = document(vec![p]);
+        let note = (0..6).map(|_| Block::Paragraph(paragraph("noted", ParagraphStyle::default())));
+        doc.footnotes = vec![note.collect()];
+        let laid = layout(&doc, &fonts);
+        let x = laid.pages.get(1).and_then(|p| p.runs.first()).map(|r| r.x);
+        assert_eq!(x, Some(72.0));
+        // Justified, set as broken: not stretched across the freed room.
+        doc.sections[0].blocks.iter_mut().for_each(|b| {
+            if let Block::Paragraph(p) = b {
+                p.style.align = crate::model::Align::Justify;
+            }
+        });
+        let laid = layout(&doc, &fonts);
+        let y = laid.pages[1].runs[0].y;
+        let first = laid.pages[1].runs.iter().filter(|r| (r.y - y).abs() < 0.01);
+        let end = first.map(|r| r.x + run_text(&fonts, r)).fold(0.0, f32::max);
+        assert!(end < 72.0 + 368.0, "{end}");
+    }
+
+    #[test]
+    fn text_goes_below_a_picture_too_tall_to_keep_with_its_lines() {
+        let fonts = fonts();
+        // With 60 pt below it, the picture and a line beside it are taller
+        // than a page: the text starts below it, at full width.
+        let mut p = beside(1500, Offset::Start, (100.0, 600.0), WrapSide::Wider);
+        if let Some(Inline::Float(_, position, _)) = p.inlines.first_mut() {
+            if let Some(wrap) = &mut position.wrap {
+                wrap.dist.bottom = 60.0;
+            }
+        }
+        let laid = layout(&document(vec![p.clone()]), &fonts);
+        let first = lines(&laid, &fonts)[0];
+        assert!(first.0 > 72.0 + 660.0 && first.1 == 72.0, "{first:?}");
+        // Below some text, the picture goes to a page it fits on.
+        let mut paragraphs = filler(10);
         paragraphs.push(p);
-        paragraphs.push(paragraph("Next", ParagraphStyle::default()));
         let laid = layout(&document(paragraphs), &fonts);
-        // "Next" follows the paragraph's last lines on the next page.
-        let next = laid.pages.last().and_then(|p| p.runs.last()).map(|r| r.y);
-        assert_eq!(laid.pages.len(), 2);
-        assert!(next.is_some_and(|y| y < 300.0), "{next:?}");
+        let page = laid.pages.iter().position(|p| !p.images.is_empty());
+        assert_eq!(page, Some(1));
     }
 
     #[test]
@@ -3030,35 +3066,6 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_with_more_lines_than_a_page_goes_with_its_first_notes() {
-        let fonts = fonts();
-        // The picture and its lines are taller than a page; the picture
-        // fits below the filler, but not with the note of its first line.
-        let mut p = beside(1500, Offset::Start, (100.0, 560.0), WrapSide::Wider);
-        if let Some(Inline::Float(_, position, _)) = p.inlines.first_mut() {
-            if let Some(wrap) = &mut position.wrap {
-                wrap.dist.bottom = 100.0;
-            }
-        }
-        p.inlines.insert(1, Inline::Note(0, "1".into(), body()));
-        let mut paragraphs = filler(5);
-        paragraphs.push(p);
-        let mut doc = document(paragraphs);
-        doc.footnotes = vec![vec![Block::Paragraph(paragraph(
-            "noted",
-            ParagraphStyle::default(),
-        ))]];
-        let laid = layout(&doc, &fonts);
-        let page = laid
-            .pages
-            .iter()
-            .position(|p| !p.images.is_empty())
-            .unwrap_or(0);
-        assert_eq!(page, 1);
-        assert!(page_text(&laid, page).contains("noted"));
-    }
-
-    #[test]
     fn a_picture_in_the_margin_leaves_the_next_paragraph_where_it_is() {
         let fonts = fonts();
         let mut p = beside(3, Offset::At(-150.0), (100.0, 300.0), WrapSide::Wider);
@@ -3070,32 +3077,6 @@ mod tests {
             lines.last().is_some_and(|l| l.0 < 72.0 + 100.0),
             "{lines:?}"
         );
-    }
-
-    #[test]
-    fn lines_split_from_their_picture_go_on_at_full_width() {
-        let fonts = fonts();
-        // A picture with its lines taller than a page, below some text:
-        // the lines left over go on at full width.
-        let mut p = beside(1500, Offset::Start, (100.0, 640.0), WrapSide::Wider);
-        if let Some(Inline::Float(_, position, _)) = p.inlines.first_mut() {
-            if let Some(wrap) = &mut position.wrap {
-                wrap.dist.bottom = 20.0;
-            }
-        }
-        let mut paragraphs = filler(10);
-        paragraphs.push(p);
-        let laid = layout(&document(paragraphs), &fonts);
-        // The picture goes to a page it fits on; its lines go on from there.
-        let page = laid
-            .pages
-            .iter()
-            .position(|p| !p.images.is_empty())
-            .unwrap_or(0);
-        let image = laid.pages[page].images[0];
-        assert!(image.y + 640.0 <= 720.0 + 0.01, "{}", image.y);
-        let left = laid.pages[page + 1].runs.first().map(|r| r.x);
-        assert_eq!(left, Some(72.0));
     }
 
     #[test]
