@@ -760,3 +760,93 @@ fn searches_every_kind_of_field_value() {
     assert!(!contains(&out, b"Roe"));
     assert!(contains(&out, b"Kept value"));
 }
+
+#[test]
+fn asks_for_a_picture_where_vertical_text_runs_into_an_area() {
+    // Written down from (100, 150): the area lies below the start.
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /V1 5 0 R >> >> /Contents 4 0 R >>",
+        &stream("BT /V1 10 Tf 100 150 Td <0001000200030004> Tj ET"),
+        "<< /Type /Font /Subtype /Type0 /Encoding /Identity-V /DescendantFonts [<< /DW 1000 >>] >>",
+    ]);
+    let below = [area(95.0, 100.0, 10.0, 10.0)];
+    assert_eq!(pages_to_flatten(&files(pdf.clone()), &below).unwrap(), [0]);
+    let aside = [area(150.0, 100.0, 10.0, 10.0)];
+    assert!(pages_to_flatten(&files(pdf), &aside).unwrap().is_empty());
+}
+
+#[test]
+fn leaves_out_what_a_marked_page_drew_from_resources_pages_share() {
+    let image = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 11 >>\nstream\nScan secret\nendstream";
+    let form = "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 23 >>\nstream\n0 0 10 10 re f % Kept!!\nendstream";
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources 5 0 R /Contents 6 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources 5 0 R /Contents 7 0 R >>",
+        "<< /XObject << /Im1 8 0 R /Fm1 9 0 R >> >>",
+        &stream("q 50 0 0 50 10 10 cm /Im1 Do Q"),
+        &stream("/Fm1 Do"),
+        image,
+        form,
+    ]);
+    let png = fixture("rgb.png");
+    let pictures = [(0, Image::Encoded(&png))];
+    let over = [area(20.0, 150.0, 10.0, 10.0)];
+    let out = redact(
+        &files(pdf),
+        &Redaction {
+            pictures: &pictures,
+            ..plain(&over)
+        },
+    )
+    .unwrap();
+    qpdf_check(&out);
+    assert!(!contains(&out, b"Scan secret"));
+    assert!(contains(&out, b"Kept!!"));
+}
+
+#[test]
+fn reads_past_image_masks_and_images_in_named_colour_spaces() {
+    let over = [area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])];
+    let content = format!("BI /IM true /W 8 /H 2 /BPC 1 ID \x01\x02 EI {LINE}");
+    assert!(pages_to_flatten(&files(page(&content)), &over)
+        .unwrap()
+        .is_empty());
+    let content = format!("BI /W 2 /H 1 /BPC 8 /CS /CS0 ID \x01\x02 EI {LINE}");
+    let pdf = page_with(
+        &content,
+        "/ColorSpace << /CS0 [/Indexed /DeviceRGB 1 <000000FFFFFF>] >>",
+        "",
+        &[],
+    );
+    assert!(pages_to_flatten(&files(pdf), &over).unwrap().is_empty());
+    // A colour space by a name resources don't hold.
+    let content = format!("BI /W 2 /H 1 /BPC 8 /CS /CS9 ID \x01\x02 EI {LINE}");
+    assert_eq!(
+        pages_to_flatten(&files(page(&content)), &over).unwrap(),
+        [0]
+    );
+}
+
+#[test]
+fn keeps_what_a_form_without_resources_draws_by_the_page_names() {
+    // FmA, under the area, draws FmB from the page resources away from
+    // it; FmB is also drawn under the area.
+    let fm_a = "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Length 26 >>\nstream\n0 0 10 10 re f q /FmB Do Q\nendstream";
+    let fm_b = "<< /Type /XObject /Subtype /Form /BBox [0 0 30 30] /Length 23 >>\nstream\n0 0 30 30 re f % Kept!!\nendstream";
+    let pdf = page_with(
+        "/FmA Do q 1 0 0 1 100 100 cm /FmB Do Q",
+        "/XObject << /FmA 6 0 R /FmB 7 0 R >>",
+        "",
+        &[fm_a, fm_b],
+    );
+    let out = run(pdf, &[area(95.0, 65.0, 40.0, 40.0)]);
+    let doc = hayro_syntax::Pdf::new(out.clone()).unwrap();
+    let pages = doc.pages();
+    let x = &pages.first().unwrap().resources().x_objects;
+    assert!(x.contains_key(b"FmB"));
+    assert!(contains(&out, b"Kept!!"));
+}

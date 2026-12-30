@@ -13,6 +13,9 @@ pub(super) struct Metrics {
     /// Above and below the baseline, per unit of font size.
     pub(super) ascent: f32,
     pub(super) descent: f32,
+    /// Written down the page (9.7.4.3): never measured here, and its
+    /// glyphs run along a column, not a line.
+    pub(super) vertical: bool,
 }
 
 #[derive(Debug)]
@@ -56,11 +59,18 @@ impl Metrics {
             kind: Kind::Unknown,
             ascent: UNKNOWN.0,
             descent: UNKNOWN.1,
+            vertical: false,
         }
     }
 
     pub(super) fn read(font: &Dict<'_>) -> Self {
         let subtype = font.get::<Name<'_>>(b"Subtype");
+        if subtype.as_deref() == Some(b"Type0") && vertical(font) {
+            return Self {
+                vertical: true,
+                ..Self::unknown()
+            };
+        }
         match subtype.as_deref() {
             Some(b"Type0") => composite(font),
             Some(b"Type3") => type3(font),
@@ -180,6 +190,7 @@ fn simple(font: &Dict<'_>) -> Option<Metrics> {
         },
         ascent,
         descent,
+        vertical: false,
     })
 }
 
@@ -204,7 +215,18 @@ fn type3(font: &Dict<'_>) -> Option<Metrics> {
         },
         ascent: y1.max(0.75),
         descent: y0.min(-0.2),
+        vertical: false,
     })
+}
+
+/// Whether a composite font writes down the page: a predefined `-V` CMap,
+/// or an embedded one with `/WMode 1`.
+fn vertical(font: &Dict<'_>) -> bool {
+    match font.get::<Object<'_>>(b"Encoding") {
+        Some(Object::Name(n)) => n.ends_with(b"-V"),
+        Some(Object::Stream(s)) => s.dict().get::<i32>(b"WMode") == Some(1),
+        _ => false,
+    }
 }
 
 /// A composite font, written across: Identity-H, or an embedded CMap.
@@ -229,6 +251,7 @@ fn composite(font: &Dict<'_>) -> Option<Metrics> {
         },
         ascent,
         descent,
+        vertical: false,
     })
 }
 

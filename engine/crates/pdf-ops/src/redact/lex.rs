@@ -16,7 +16,8 @@ pub(super) enum Operand<'a> {
     Array(Vec<Operand<'a>>),
     /// A dictionary's entries, each with the bytes it takes, its key first.
     Dict(Vec<(&'a [u8], Operand<'a>, Range<usize>)>),
-    /// `true`, `false`, `null`, or a token that doesn't read.
+    Bool(bool),
+    /// `null`, or a token that doesn't read.
     Other,
 }
 
@@ -64,14 +65,33 @@ enum Token<'a> {
     Keyword(&'a [u8]),
 }
 
+/// The components of a colour space named in resources, for inline
+/// images.
+pub(super) type Spaces<'a> = &'a dyn Fn(&[u8]) -> Option<usize>;
+
 pub(super) struct Ops<'a> {
     data: &'a [u8],
     pos: usize,
+    spaces: Option<Spaces<'a>>,
 }
 
 impl<'a> Ops<'a> {
     pub(super) fn new(data: &'a [u8]) -> Self {
-        Self { data, pos: 0 }
+        Self {
+            data,
+            pos: 0,
+            spaces: None,
+        }
+    }
+
+    /// Ops of content whose inline images may name colour spaces in
+    /// resources, which `spaces` resolves.
+    pub(super) fn with_spaces(data: &'a [u8], spaces: Spaces<'a>) -> Self {
+        Self {
+            data,
+            pos: 0,
+            spaces: Some(spaces),
+        }
     }
 
     /// Past white space and comments.
@@ -118,9 +138,10 @@ impl<'a> Ops<'a> {
                 let word = self.regular();
                 match number(word) {
                     Some(n) => Token::Operand(Operand::Number(n)),
-                    None if matches!(word, b"true" | b"false" | b"null") => {
-                        Token::Operand(Operand::Other)
+                    None if matches!(word, b"true" | b"false") => {
+                        Token::Operand(Operand::Bool(word == b"true"))
                     }
+                    None if word == b"null" => Token::Operand(Operand::Other),
                     None => Token::Keyword(word),
                 }
             }
@@ -300,7 +321,7 @@ impl<'a> Iterator for Ops<'a> {
                 let mut sure = true;
                 if name == b"ID" {
                     let rest = self.data.get(self.pos..).unwrap_or_default();
-                    let (after, known) = match image_end(&operands, rest) {
+                    let (after, known) = match image_end(&operands, rest, self.spaces) {
                         Some(end) => (rest.get(end..).unwrap_or_default(), true),
                         None => (skip_inline_image(rest), false),
                     };
@@ -325,7 +346,7 @@ impl<'a> Iterator for Ops<'a> {
 /// `EI`, as viewers find it (8.9.7): from its size when unfiltered, from
 /// the filter's own end marker for ASCIIHex, ASCII85, Flate and DCT. None
 /// when that can't be worked out, or no `EI` follows.
-fn image_end(entries: &[Operand<'_>], rest: &[u8]) -> Option<usize> {
+fn image_end(entries: &[Operand<'_>], rest: &[u8], spaces: Option<Spaces<'_>>) -> Option<usize> {
     let get = |short: &[u8], long: &[u8]| {
         entries
             .chunks_exact(2)
@@ -352,8 +373,7 @@ fn image_end(entries: &[Operand<'_>], rest: &[u8]) -> Option<usize> {
                 let n = get(short, long)?.number()?;
                 (n >= 0.0 && n.fract() == 0.0 && n <= 1e6).then_some(n as usize)
             };
-            let mask = matches!(get(b"IM", b"ImageMask"), Some(Operand::Other))
-                && get(b"BPC", b"BitsPerComponent").is_none();
+            let mask = matches!(get(b"IM", b"ImageMask"), Some(Operand::Bool(true)));
             let bits = if mask {
                 1
             } else {
@@ -369,6 +389,7 @@ fn image_end(entries: &[Operand<'_>], rest: &[u8]) -> Option<usize> {
                 {
                     1
                 }
+                Some(Operand::Name(name)) => spaces?(name)?,
                 _ => return None,
             };
             let row = number(b"W", b"Width")?

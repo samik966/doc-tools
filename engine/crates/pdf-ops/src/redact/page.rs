@@ -7,7 +7,7 @@
 
 use super::font::Metrics;
 use super::lex::{Op, Operand, Ops};
-use hayro_syntax::object::{Dict, Name, ObjectIdentifier, Stream};
+use hayro_syntax::object::{Dict, Name, Object, ObjectIdentifier, Stream};
 use hayro_syntax::page::Resources;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -333,7 +333,8 @@ impl<'a> Redactor<'a> {
         // across other operators.
         let mut path = Path::default();
         let mut names = 0u32;
-        for op in Ops::new(data) {
+        let spaces = |name: &[u8]| components(resources, name);
+        for op in Ops::with_spaces(data, &spaces) {
             self.work = self.work.checked_sub(1).ok_or(Flatten)?;
             match op.name {
                 b"q" if saved.len() < MAX_SAVED => saved.push(state.clone()),
@@ -490,9 +491,14 @@ impl<'a> Redactor<'a> {
                 }
                 b"Do" => {
                     if let Some(Operand::Name(name)) = op.operands.last() {
-                        if let Some(new) =
-                            self.x_object(name, resources, &state, depth, &mut names)?
-                        {
+                        if let Some(new) = self.x_object(
+                            name,
+                            resources,
+                            &state,
+                            depth,
+                            &mut names,
+                            &mut run.drawn,
+                        )? {
                             let mut with = b"/".to_vec();
                             with.extend_from_slice(&new.0);
                             with.extend_from_slice(b" Do");
@@ -689,6 +695,19 @@ impl<'a> Redactor<'a> {
         let Some(inverse) = invert(place) else {
             return !self.areas.is_empty();
         };
+        if font.vertical {
+            // Down a column around the origin, a glyph wide each side.
+            let reach = state.size.abs();
+            return self.areas.iter().any(|&[x0, y0, x1, y1]| {
+                let xs = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|p| apply(inverse, p).0);
+                let (l, h) = xs
+                    .iter()
+                    .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), &x| {
+                        (l.min(x), h.max(x))
+                    });
+                h >= -reach && l <= reach
+            });
+        }
         let (a, b) = (
             state.rise + state.size * font.descent,
             state.rise + state.size * font.ascent,
@@ -776,11 +795,18 @@ impl<'a> Redactor<'a> {
         state: &State,
         depth: u32,
         names: &mut u32,
+        drawn: &mut Vec<Vec<u8>>,
     ) -> Result<Option<(Vec<u8>, usize)>, Flatten> {
         let Some(stream) = Name::new(name).and_then(|n| resources.get_x_object(&n)) else {
             return Ok(None);
         };
         let dict = stream.dict();
+        // A form without resources of its own draws by its caller's names,
+        // which must stay in the caller's resources.
+        if !dict.contains_key(b"Resources") {
+            let mut seen = Vec::new();
+            inherited(&stream, resources, depth, drawn, &mut seen)?;
+        }
         match dict.get::<Name<'_>>(b"Subtype").as_deref() {
             Some(b"Image") => {
                 if self.meets_any(&quad(state.ctm, [0.0, 0.0, 1.0, 1.0])) {
@@ -890,6 +916,71 @@ pub(super) fn strict<'a>(stream: &Stream<'a>) -> Result<std::borrow::Cow<'a, [u8
         return Err(Flatten);
     }
     Ok(data)
+}
+
+/// The XObject names that form `stream`, without resources of its own,
+/// draws from `resources`, and those its own such forms draw, into `out`.
+fn inherited(
+    stream: &Stream<'_>,
+    resources: &Resources<'_>,
+    depth: u32,
+    out: &mut Vec<Vec<u8>>,
+    seen: &mut Vec<ObjectIdentifier>,
+) -> Result<(), Flatten> {
+    if depth >= MAX_DEPTH || seen.contains(&stream.obj_id()) {
+        return Ok(());
+    }
+    seen.push(stream.obj_id());
+    let data = strict(stream)?;
+    for op in Ops::new(&data) {
+        let (b"Do", Some(Operand::Name(name))) = (op.name, op.operands.last()) else {
+            continue;
+        };
+        let name = decoded(name);
+        let inner = Name::new(&name).and_then(|n| resources.get_x_object(&n));
+        if !out.contains(&name) {
+            out.push(name);
+        }
+        if let Some(inner) = inner.filter(|s| !s.dict().contains_key(b"Resources")) {
+            inherited(&inner, resources, depth + 1, out, seen)?;
+        }
+    }
+    Ok(())
+}
+
+/// The components of colour space `name` in `resources` (8.6), for an
+/// inline image's data length.
+fn components(resources: &Resources<'_>, name: &[u8]) -> Option<usize> {
+    let space = resources
+        .color_spaces
+        .get::<Object<'_>>(decoded(name).as_slice())?;
+    let family = |n: &[u8]| match n {
+        b"DeviceGray" | b"CalGray" | b"Indexed" | b"Separation" => Some(1),
+        b"DeviceRGB" | b"CalRGB" | b"Lab" => Some(3),
+        b"DeviceCMYK" => Some(4),
+        _ => None,
+    };
+    match space {
+        Object::Name(n) => family(&n),
+        Object::Array(items) => {
+            let mut parts = items.flex_iter();
+            let kind = parts.next::<Name<'_>>()?;
+            match kind.as_ref() {
+                b"ICCBased" => {
+                    let n = parts.next::<Stream<'_>>()?.dict().get::<u32>(b"N")?;
+                    usize::try_from(n).ok().filter(|n| (1..=4).contains(n))
+                }
+                b"DeviceN" => Some(
+                    parts
+                        .next::<hayro_syntax::object::Array<'_>>()?
+                        .raw_iter()
+                        .count(),
+                ),
+                other => family(other),
+            }
+        }
+        _ => None,
+    }
 }
 
 /// A name as written in content, with its `#xx` escapes resolved, as

@@ -114,7 +114,9 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
         .filter(|p| matches!(p.outcome, Outcome::Blank) && !pictures.contains_key(&p.index))
         .map(|p| p.index)
         .collect();
-    let removed = annotations(&src, &plans, &blank, &terms, redaction.clean);
+    let mut removed = annotations(&src, &plans, &blank, &terms, redaction.clean);
+    let replaced: HashSet<usize> = pictures.keys().copied().collect();
+    removed.objects.extend(orphans(&src, &plans, &replaced));
     for plan in plans {
         let boxes = boxes(&plan.areas, redaction.color);
         if let Some(&(n, image)) = pictures.get(&plan.index) {
@@ -375,6 +377,174 @@ fn plan(src: &Source, areas: &[Area]) -> Vec<Plan> {
         });
     }
     plans
+}
+
+/// The XObjects that marked pages no longer draw (sources of rewritten
+/// forms, everything a flattened or blank page drew) and nothing else in
+/// the output draws: left out, they aren't carried along by resource
+/// dictionaries pages share.
+fn orphans(src: &Source, plans: &[Plan], replaced: &HashSet<usize>) -> HashSet<ObjectIdentifier> {
+    let pages = src.pages();
+    let refs =
+        |dict: &Dict<'_>, names: &mut dyn Iterator<Item = &Vec<u8>>| -> Vec<ObjectIdentifier> {
+            names
+                .filter_map(|name| dict.get_ref(name.as_slice()).map(Into::into))
+                .collect()
+        };
+    let form_resources = |id: ObjectIdentifier| {
+        src.xref()
+            .get::<hayro_syntax::object::Stream<'_>>(id)
+            .and_then(|s| s.dict().get::<Dict<'_>>(b"Resources"))
+    };
+    let mut candidates: HashSet<ObjectIdentifier> = HashSet::new();
+    for plan in plans {
+        let Some(page) = pages.get(plan.index) else {
+            continue;
+        };
+        let x_objects = &page.resources().x_objects;
+        let whole = replaced.contains(&plan.index)
+            || matches!(plan.outcome, Outcome::Blank | Outcome::Flatten);
+        match &plan.outcome {
+            _ if whole => {
+                let names: Vec<Vec<u8>> = x_objects.keys().map(|k| k.to_vec()).collect();
+                candidates.extend(refs(x_objects, &mut names.iter()));
+            }
+            Outcome::Edited(rewrite, forms) => {
+                candidates.extend(refs(x_objects, &mut rewrite.dropped.iter()));
+                for form in forms {
+                    if let Some(own) = form_resources(form.source) {
+                        let own = hayro_syntax::page::Resources::new(own);
+                        candidates.extend(refs(&own.x_objects, &mut form.dropped.iter()));
+                    }
+                }
+            }
+            Outcome::Blank | Outcome::Flatten | Outcome::Unchanged => {}
+        }
+    }
+    if candidates.is_empty() {
+        return candidates;
+    }
+    // What the output still draws: other pages, the marked pages' new
+    // content, and annotation appearances.
+    let mut used = Drawn::default();
+    for (index, page) in pages.iter().enumerate() {
+        let plan = plans.iter().find(|p| p.index == index);
+        match plan.map(|p| &p.outcome) {
+            _ if replaced.contains(&index) => {}
+            Some(Outcome::Blank | Outcome::Flatten) => {}
+            Some(Outcome::Edited(rewrite, forms)) => {
+                used.scan(src, &rewrite.data, page.resources(), 0);
+                for form in forms {
+                    let own = form_resources(form.source)
+                        .map(hayro_syntax::page::Resources::new)
+                        .unwrap_or_else(|| page.resources().clone());
+                    used.scan(src, &form.data, &own, 0);
+                }
+            }
+            _ => match contents(src, page.raw()) {
+                Ok(Some(data)) => used.scan(src, &data, page.resources(), 0),
+                Ok(None) => {}
+                Err(Flatten) => used.all(page.resources()),
+            },
+        }
+        for annot in page
+            .raw()
+            .get::<Array<'_>>(b"Annots")
+            .iter()
+            .flat_map(|a| a.iter::<Dict<'_>>())
+        {
+            let Some(ap) = annot.get::<Dict<'_>>(b"AP") else {
+                continue;
+            };
+            for key in [b"N".as_slice(), b"R", b"D"] {
+                let streams: Vec<hayro_syntax::object::Stream<'_>> = match ap.get::<Object<'_>>(key)
+                {
+                    Some(Object::Stream(s)) => vec![s],
+                    Some(Object::Dict(states)) => states
+                        .keys()
+                        .filter_map(|k| states.get::<hayro_syntax::object::Stream<'_>>(k.as_ref()))
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                for stream in streams {
+                    used.form(src, &stream, None, 0);
+                }
+            }
+        }
+    }
+    candidates.retain(|id| !used.ids.contains(id));
+    candidates
+}
+
+/// XObjects content draws, through forms.
+#[derive(Default)]
+struct Drawn {
+    ids: HashSet<ObjectIdentifier>,
+    forms: HashSet<ObjectIdentifier>,
+}
+
+impl Drawn {
+    /// Everything `resources` holds, for content that can't be read.
+    fn all(&mut self, resources: &hayro_syntax::page::Resources<'_>) {
+        let x = &resources.x_objects;
+        let names: Vec<Vec<u8>> = x.keys().map(|k| k.to_vec()).collect();
+        self.ids.extend(
+            names
+                .iter()
+                .filter_map(|n| x.get_ref(n.as_slice()).map(ObjectIdentifier::from)),
+        );
+    }
+
+    fn scan(
+        &mut self,
+        src: &Source,
+        data: &[u8],
+        resources: &hayro_syntax::page::Resources<'_>,
+        depth: u32,
+    ) {
+        for op in lex::Ops::new(data) {
+            let (b"Do", Some(lex::Operand::Name(name))) = (op.name, op.operands.last()) else {
+                continue;
+            };
+            let Some(name) = hayro_syntax::object::Name::new(name) else {
+                continue;
+            };
+            if let Some(id) = resources.x_objects.get_ref(name.as_ref()) {
+                self.ids.insert(id.into());
+            }
+            if let Some(stream) = resources.get_x_object(&name) {
+                self.form(src, &stream, Some(resources), depth + 1);
+            }
+        }
+    }
+
+    /// A form's content, with its own resources or else `inherited`.
+    fn form(
+        &mut self,
+        src: &Source,
+        stream: &hayro_syntax::object::Stream<'_>,
+        inherited: Option<&hayro_syntax::page::Resources<'_>>,
+        depth: u32,
+    ) {
+        let dict = stream.dict();
+        // Appearance streams often leave `/Subtype` out.
+        let subtype = dict.get::<hayro_syntax::object::Name<'_>>(b"Subtype");
+        if depth > 16
+            || subtype.as_deref().is_some_and(|s| s != b"Form")
+            || !self.forms.insert(stream.obj_id())
+        {
+            return;
+        }
+        let resources = match (dict.get::<Dict<'_>>(b"Resources"), inherited) {
+            (Some(own), _) => hayro_syntax::page::Resources::new(own),
+            (None, Some(r)) => r.clone(),
+            (None, None) => return,
+        };
+        match stream.decoded() {
+            Ok(data) => self.scan(src, &data, &resources, depth),
+            Err(_) => self.all(&resources),
+        }
+    }
 }
 
 /// A page's content, its streams joined; none without `/Contents`. A
