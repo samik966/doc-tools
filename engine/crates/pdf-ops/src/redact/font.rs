@@ -15,6 +15,10 @@ pub(super) struct Metrics {
     pub(super) descent: f32,
     /// How the glyphs run (9.7.4.3).
     pub(super) writing: Writing,
+    /// How far left and right of its origin a glyph may paint, per unit
+    /// of size, besides its advance: Type 3 glyphs paint anywhere in the
+    /// font's box.
+    pub(super) reach: (f32, f32),
 }
 
 /// Which way a font writes.
@@ -70,6 +74,7 @@ impl Metrics {
             ascent: UNKNOWN.0,
             descent: UNKNOWN.1,
             writing: Writing::Across,
+            reach: (0.0, 0.0),
         }
     }
 
@@ -209,6 +214,7 @@ fn simple(font: &Dict<'_>) -> Option<Metrics> {
         ascent,
         descent,
         writing: Writing::Across,
+        reach: (0.0, 0.0),
     })
 }
 
@@ -220,10 +226,13 @@ fn type3(font: &Dict<'_>) -> Option<Metrics> {
         return None;
     }
     let widths = numbers(&font.get::<Array<'_>>(b"Widths")?)?;
-    let (y0, y1) = match font.get::<[f32; 4]>(b"FontBBox") {
-        Some([_, y0, _, y1]) if y0 != y1 => ((y0 * d).min(y1 * d), (y0 * d).max(y1 * d)),
-        _ => (UNKNOWN.1, UNKNOWN.0),
-    };
+    // Glyphs paint anywhere in the box; without one, anywhere at all.
+    let [x0, y0, x1, y1] = font.get::<[f32; 4]>(b"FontBBox")?;
+    if x0 == x1 || y0 == y1 {
+        return None;
+    }
+    let (y0, y1) = ((y0 * d).min(y1 * d), (y0 * d).max(y1 * d));
+    let reach = ((x0 * a).min(x1 * a), (x0 * a).max(x1 * a));
     Some(Metrics {
         kind: Kind::Simple {
             first: font.get::<u32>(b"FirstChar").unwrap_or(0),
@@ -234,6 +243,7 @@ fn type3(font: &Dict<'_>) -> Option<Metrics> {
         ascent: y1.max(0.75),
         descent: y0.min(-0.2),
         writing: Writing::Across,
+        reach,
     })
 }
 
@@ -242,7 +252,7 @@ fn type3(font: &Dict<'_>) -> Option<Metrics> {
 /// built on another.
 fn writing(font: &Dict<'_>) -> Writing {
     let stream = match font.get::<Object<'_>>(b"Encoding") {
-        Some(Object::Name(n)) if n.ends_with(b"-V") => return Writing::Down,
+        Some(Object::Name(n)) if &*n == b"V" || n.ends_with(b"-V") => return Writing::Down,
         Some(Object::Stream(s)) => s,
         _ => return Writing::Across,
     };
@@ -296,6 +306,7 @@ fn composite(font: &Dict<'_>) -> Option<Metrics> {
         ascent,
         descent,
         writing: Writing::Across,
+        reach: (0.0, 0.0),
     })
 }
 
@@ -529,6 +540,9 @@ mod tests {
         let across =
             cmap("begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange endcmap");
         with_font(font, &[&across], |m| assert_eq!(m.writing, Writing::Across));
+        let named =
+            "<< /Type /Font /Subtype /Type0 /Encoding /V /DescendantFonts [<< /DW 500 >>] >>";
+        with_font(named, &[], |m| assert_eq!(m.writing, Writing::Down));
     }
 
     #[test]

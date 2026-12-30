@@ -1199,7 +1199,7 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 #[test]
-fn asks_for_a_picture_of_forms_without_resources_nested_too_deep() {
+fn keeps_what_forms_without_resources_nested_too_deep_may_draw() {
     // Ten resource-less forms, each drawing the next; the page also draws
     // the last under the area.
     let mut extra: Vec<String> = Vec::new();
@@ -1222,12 +1222,17 @@ fn asks_for_a_picture_of_forms_without_resources_nested_too_deep() {
         "",
         &refs,
     );
+    // F9 is still drawn through the chain, away from the area.
     let over = [area(0.0, 180.0, 20.0, 20.0)];
-    assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
+    assert!(pages_to_flatten(&files(pdf.clone()), &over)
+        .unwrap()
+        .is_empty());
+    let out = run(pdf, &over);
+    assert!(contains(&out, b"0 0 1 1 re f"));
 }
 
 #[test]
-fn asks_for_a_picture_of_a_form_without_resources_past_an_image_of_unknown_length() {
+fn keeps_what_a_form_without_resources_past_an_image_of_unknown_length_may_draw() {
     let body = "BI /W 8 /H 1 /BPC 1 /IM true /F /CCF ID ! EI (! EI /Fm1 Do";
     let form = format!(
         "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length {} >>\nstream\n{body}\nendstream",
@@ -1240,7 +1245,11 @@ fn asks_for_a_picture_of_a_form_without_resources_past_an_image_of_unknown_lengt
         &[&form],
     );
     let over = [area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])];
-    assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
+    assert!(pages_to_flatten(&files(pdf.clone()), &over)
+        .unwrap()
+        .is_empty());
+    let out = run(pdf, &over);
+    assert!(contains(&out, b"/Fm0") && !contains(&out, b"Secret"));
 }
 
 #[test]
@@ -1522,4 +1531,61 @@ fn takes_areas_on_pages_with_a_user_unit() {
         .replace("/MediaBox [0 0 200 200]", "/MediaBox [0 0 2000 2000]");
     let over = [area(15_000.0, 15_000.0, 100.0, 100.0)];
     assert!(pages_to_flatten(&files(pdf.into_bytes()), &over).is_ok());
+}
+
+#[test]
+fn cuts_type3_glyphs_that_paint_past_their_advance() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /T3 5 0 R >> >> /Contents 4 0 R >>",
+        &stream("BT /T3 10 Tf 20 150 Td (ab) Tj ET"),
+        "<< /Type /Font /Subtype /Type3 /FontMatrix [0.001 0 0 0.001 0 0] /FontBBox [0 0 1000 1000] /CharProcs << /a 6 0 R /b 6 0 R >> /Encoding << /Differences [97 /a /b] >> /FirstChar 97 /LastChar 98 /Widths [0 0] >>",
+        "<< /Length 30 >>\nstream\n0 0 d0 500 0 500 1000 re f   \nendstream",
+    ]);
+    // Over what the glyphs paint, right of where they start.
+    let out = run(pdf, &[area(24.0, 40.0, 4.0, 8.0)]);
+    let doc = hayro_syntax::Pdf::new(out).unwrap();
+    let pages = doc.pages();
+    let data = pages.first().unwrap().page_stream().unwrap().to_vec();
+    assert!(!String::from_utf8_lossy(&data).contains("ab"));
+}
+
+#[test]
+fn leaves_out_rewritten_forms_appearances_only_share_resources_with() {
+    let form = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 10 0 R >> >> /Length {} >>\nstream\n{LINE}\nendstream",
+        LINE.len()
+    );
+    let widths = vec!["500"; 95].join(" ");
+    let font = format!(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /LastChar 126 /Widths [{widths}] >>"
+    );
+    let pdf = shared(
+        "<< /XObject << /Fm1 8 0 R >> >>",
+        "/Fm1 Do",
+        &stream(""),
+        "/Annots [9 0 R]",
+        &[
+            &form,
+            "<< /Type /Annot /Subtype /Widget /Rect [0 0 10 10] /AP << /N 11 0 R >> >>",
+            &font,
+            "<< /BBox [0 0 10 10] /Resources 5 0 R /Length 12 >>\nstream\n0 0 1 1 re f\nendstream",
+        ],
+    );
+    let out = run(pdf, &[area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])]);
+    assert!(!contains(&out, b"Secret"));
+}
+
+#[test]
+fn keeps_pages_whose_forms_without_resources_dont_read_away_from_areas() {
+    let form = "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Filter /LZWDecode /Length 4 >>\nstream\n\u{80}\u{0b}\u{60}\u{50}\nendstream";
+    let pdf = page_with(
+        &format!("q 1 0 0 1 150 180 cm /Logo Do Q {LINE}"),
+        "/XObject << /Logo 6 0 R >>",
+        "",
+        &[form],
+    );
+    let over = [area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])];
+    assert!(pages_to_flatten(&files(pdf), &over).unwrap().is_empty());
 }

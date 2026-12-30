@@ -463,6 +463,12 @@ fn orphans(src: &Source, plans: &[Plan], replaced: &HashSet<usize>) -> HashSet<O
     // What the output still draws: other pages, the marked pages' new
     // content, and annotation appearances.
     let mut used = Drawn::default();
+    let defaults = src
+        .xref()
+        .get::<Dict<'_>>(src.xref().root_id())
+        .and_then(|c| c.get::<Dict<'_>>(b"AcroForm"))
+        .and_then(|f| f.get::<Dict<'_>>(b"DR"))
+        .map(hayro_syntax::page::Resources::new);
     for (index, page) in pages.iter().enumerate() {
         let plan = plans.iter().find(|p| p.index == index);
         match plan.map(|p| &p.outcome) {
@@ -499,34 +505,51 @@ fn orphans(src: &Source, plans: &[Plan], replaced: &HashSet<usize>) -> HashSet<O
                 Err(Flatten) => used.all(src, page.resources()),
             },
         }
-        // Appearances and icons, with all they could draw.
+        // Appearances and icons, for what they draw; without resources of
+        // their own, they may draw by the form's default resources.
         for annot in page
             .raw()
             .get::<Array<'_>>(b"Annots")
             .iter()
             .flat_map(|a| a.filter_iter::<Dict<'_>>())
         {
-            for key in [b"AP".as_slice(), b"MK"] {
-                if let Some(entry) = annot.get_raw::<Object<'_>>(key) {
-                    used.reach(src, entry);
-                }
+            for stream in appearances(&annot) {
+                used.form(src, &stream, defaults.as_ref(), 0);
             }
         }
-    }
-    // Appearances may draw by the form's default resources.
-    let defaults = src
-        .xref()
-        .get::<Dict<'_>>(src.xref().root_id())
-        .and_then(|c| c.get::<Dict<'_>>(b"AcroForm"))
-        .and_then(|f| f.get_raw::<Object<'_>>(b"DR"));
-    if let Some(dr) = defaults {
-        used.reach(src, dr);
     }
     if used.full {
         return HashSet::new();
     }
     candidates.retain(|id| !used.ids.contains(id));
     candidates
+}
+
+/// An annotation's appearance streams (`/AP`, in every state) and icons
+/// (`/MK /I`, `/RI`, `/IX`).
+fn appearances<'a>(annot: &Dict<'a>) -> Vec<Stream<'a>> {
+    let mut out = Vec::new();
+    if let Some(ap) = annot.get::<Dict<'a>>(b"AP") {
+        for key in [b"N".as_slice(), b"R", b"D"] {
+            match ap.get::<Object<'a>>(key) {
+                Some(Object::Stream(s)) => out.push(s),
+                Some(Object::Dict(states)) => out.extend(
+                    states
+                        .keys()
+                        .filter_map(|k| states.get::<Stream<'a>>(k.as_ref())),
+                ),
+                _ => {}
+            }
+        }
+    }
+    if let Some(mk) = annot.get::<Dict<'a>>(b"MK") {
+        out.extend(
+            [b"I".as_slice(), b"RI", b"IX"]
+                .iter()
+                .filter_map(|k| mk.get::<Stream<'a>>(k)),
+        );
+    }
+    out
 }
 
 /// Past this many objects marked used, the scan stops and nothing is
@@ -682,6 +705,7 @@ impl Drawn {
         depth: u32,
     ) {
         let dict = stream.dict();
+        self.ids.insert(stream.obj_id());
         // Appearance streams, glyphs and patterns have no `/Subtype /Form`.
         let subtype = dict.get::<hayro_syntax::object::Name<'_>>(b"Subtype");
         if subtype.as_deref().is_some_and(|s| s != b"Form") {
@@ -694,7 +718,6 @@ impl Drawn {
         let Some(resources) = own.or_else(|| inherited.cloned()) else {
             return;
         };
-        self.ids.insert(stream.obj_id());
         if depth > 16 {
             self.all(src, &resources);
             return;

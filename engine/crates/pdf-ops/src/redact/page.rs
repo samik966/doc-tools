@@ -287,6 +287,7 @@ impl<'a> Redactor<'a> {
 
     /// The names `stream`, without resources of its own, draws from
     /// `resources`, into `drawn`; read once for each form and resources.
+    /// When it can't be read, every name counts.
     fn inherited(
         &mut self,
         stream: &Stream<'_>,
@@ -298,14 +299,18 @@ impl<'a> Redactor<'a> {
         let key = (stream.obj_id(), x.as_ptr() as usize, x.len());
         if !self.inherited.contains_key(&key) {
             let (mut names, mut seen) = (Vec::new(), Vec::new());
-            inherited(
+            // What it draws isn't known: every name may be.
+            let read = inherited(
                 stream,
                 resources,
                 depth,
                 &mut names,
                 &mut seen,
                 &mut self.work,
-            )?;
+            );
+            if read.is_err() {
+                names = resources.x_objects.keys().map(|k| k.to_vec()).collect();
+            }
             self.inherited.insert(key, names);
         }
         for name in self.inherited.get(&key).into_iter().flatten() {
@@ -739,6 +744,7 @@ impl<'a> Redactor<'a> {
                         } else {
                             (code.width.min(0.0), code.width.max(0.0))
                         };
+                        let (left, right) = (left.min(font.reach.0), right.max(font.reach.1));
                         let under =
                             self.meets_any(&quad(glyph, [left, font.descent, right, font.ascent]));
                         if under {
