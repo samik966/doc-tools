@@ -1326,3 +1326,55 @@ fn removes_associated_files_when_cleaning() {
     qpdf_check(&out);
     assert!(!contains(&out, b"Attached data"));
 }
+
+#[test]
+fn leaves_out_the_structure_elements_bookmarks_lead_to() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R /StructTreeRoot 7 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+        &stream(""),
+        "<< /Type /Outlines /First 6 0 R /Last 6 0 R /Count 1 >>",
+        "<< /Title (Section) /Parent 5 0 R /SE 8 0 R >>",
+        "<< /Type /StructTreeRoot /K 8 0 R >>",
+        "<< /Type /StructElem /S /P /P 7 0 R /ActualText (Tagged words) >>",
+    ]);
+    let out = run(pdf, &[area(150.0, 0.0, 5.0, 5.0)]);
+    assert!(!contains(&out, b"Tagged words"));
+    assert!(contains(&out, b"Section"));
+}
+
+#[test]
+fn removes_named_destinations_that_mention_a_term() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /Dests << /JohnSmith [3 0 R /Fit] >> /Names << /Dests << /Names [(smith-contract) [3 0 R /Fit]] >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [5 0 R] >>",
+        &stream(""),
+        "<< /Type /Annot /Subtype /Link /Rect [10 10 20 20] /Dest /JohnSmith >>",
+    ]);
+    let terms = ["smith"];
+    let areas = [area(150.0, 0.0, 5.0, 5.0)];
+    let out = redact(
+        &files(pdf),
+        &Redaction {
+            terms: &terms,
+            ..plain(&areas)
+        },
+    )
+    .unwrap();
+    qpdf_check(&out);
+    assert!(!contains(&out, b"Smith") && !contains(&out, b"smith"));
+}
+
+#[test]
+fn removes_the_pop_up_of_a_direct_annotation_that_goes() {
+    let pdf = page_with(
+        "",
+        "",
+        "/Annots [<< /Type /Annot /Subtype /Text /Rect [50 150 60 160] /Popup 6 0 R >> 6 0 R]",
+        &["<< /Type /Annot /Subtype /Popup /Rect [100 100 150 150] /Contents (Pop-up words) >>"],
+    );
+    let out = run(pdf, &[area(45.0, 35.0, 20.0, 20.0)]);
+    assert!(!contains(&out, b"Pop-up words"));
+}

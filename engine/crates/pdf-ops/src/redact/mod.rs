@@ -177,12 +177,10 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
     } else if !terms.is_empty() {
         catalog_skip.push(b"Metadata");
     }
-    let outline = if terms.is_empty() && !redaction.clean {
-        Some(Outline::default())
-    } else {
-        outline(&src, &terms, redaction.clean)
-    };
-    // An outline that can't be read can't be searched: it goes whole.
+    // Read always: bookmarks lead to the structure tree, which goes.
+    let outline = outline(&src, &terms, redaction.clean);
+    // An outline that can't be read can't be searched or cleaned: it goes
+    // whole.
     if outline.is_none() {
         catalog_skip.push(b"Outlines");
     }
@@ -193,6 +191,10 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
     } else {
         PAGE_ALWAYS
     };
+    // Named destinations named for a term go with the links using them.
+    if dests_mention(&src, &terms) {
+        catalog_skip.push(b"Dests");
+    }
     let mut importer = out.importer(&src);
     importer.catalog();
     importer.skip_catalog_entries(&catalog_skip);
@@ -204,7 +206,7 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
     } else if !terms.is_empty() {
         importer.keep_info(&keep_unmentioned);
     }
-    catalog_entries(&src, &mut importer, redaction.clean);
+    catalog_entries(&src, &mut importer, &terms, redaction.clean);
     importer.leave_out(removed.objects);
     for (id, entries) in removed.scripts {
         importer.set_entries(id, entries);
@@ -213,6 +215,7 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
         importer.leave_out_annots(index, places);
     }
     if let Some(outline) = outline {
+        importer.leave_out(outline.elements);
         if !outline.gone.is_empty() || outline.scripts {
             importer.leave_out(outline.gone);
             for (id, links) in outline.links {
@@ -838,6 +841,11 @@ fn value_mentions(value: &Object<'_>, terms: &[String], depth: usize) -> bool {
             let text = String::from_utf8_lossy(&data).to_lowercase();
             terms.iter().any(|t| text.contains(t.as_str()))
         }),
+        // Named destinations of PDF 1.1 are names.
+        Object::Name(name) => {
+            let text = String::from_utf8_lossy(name.as_ref()).to_lowercase();
+            terms.iter().any(|t| text.contains(t.as_str()))
+        }
         Object::Array(items) if depth < 2 => items
             .iter::<Object<'_>>()
             .any(|item| value_mentions(&item, terms, depth + 1)),
@@ -933,7 +941,12 @@ fn annotations(
                     }
                     field(src, *id, dict, &mut removed.objects);
                 }
-                (true, None) => places.push(at),
+                (true, None) => {
+                    places.push(at);
+                    if let Some(popup) = dict.get_ref(b"Popup") {
+                        removed.objects.insert(popup.into());
+                    }
+                }
                 (false, Some(id)) if clean => kept.push((*id, dict.clone())),
                 // A direct annotation can't be edited: one with a script goes.
                 (false, None) if clean && has_script(dict) => places.push(at),
@@ -1220,7 +1233,12 @@ fn subtree(src: &Source, top: ObjectIdentifier, out: &mut HashSet<ObjectIdentifi
 /// Catalog dictionaries edited in place: a form's XFA, which holds its
 /// data apart from its fields, always; with `clean`, the scripts and
 /// attached files of `/Names`.
-fn catalog_entries(src: &Source, importer: &mut crate::Importer<'_>, clean: bool) {
+fn catalog_entries(
+    src: &Source,
+    importer: &mut crate::Importer<'_>,
+    terms: &[String],
+    clean: bool,
+) {
     let Some(catalog) = src.xref().get::<Dict<'_>>(src.xref().root_id()) else {
         return;
     };
@@ -1236,13 +1254,19 @@ fn catalog_entries(src: &Source, importer: &mut crate::Importer<'_>, clean: bool
     edit(b"AcroForm", vec![(b"XFA".as_slice(), None)], &mut |e| {
         form = e
     });
-    let mut names = Vec::new();
+    let mut gone: Vec<Entry> = Vec::new();
     if clean {
-        edit(
-            b"Names",
-            vec![(b"JavaScript".as_slice(), None), (b"EmbeddedFiles", None)],
-            &mut |e| names = e,
-        );
+        gone.extend([(b"JavaScript".as_slice(), None), (b"EmbeddedFiles", None)]);
+    }
+    let tree = catalog
+        .get::<Dict<'_>>(b"Names")
+        .and_then(|n| n.get::<Dict<'_>>(b"Dests"));
+    if tree.is_some_and(|t| tree_mentions(&t, terms)) {
+        gone.push((b"Dests", None));
+    }
+    let mut names = Vec::new();
+    if !gone.is_empty() {
+        edit(b"Names", gone, &mut |e| names = e);
     }
     if !form.is_empty() {
         importer.set_form_entries(form);
@@ -1250,6 +1274,44 @@ fn catalog_entries(src: &Source, importer: &mut crate::Importer<'_>, clean: bool
     if !names.is_empty() {
         importer.set_names_entries(names);
     }
+}
+
+/// Whether the catalog's `/Dests` has a destination named for a term.
+fn dests_mention(src: &Source, terms: &[String]) -> bool {
+    let dests = src
+        .xref()
+        .get::<Dict<'_>>(src.xref().root_id())
+        .and_then(|c| c.get::<Dict<'_>>(b"Dests"));
+    dests.is_some_and(|d| d.keys().any(|k| value_mentions(&Object::Name(k), terms, 0)))
+}
+
+/// Whether a name tree (7.9.6) has a key that mentions a term; one too
+/// large or deep to read counts as mentioning one.
+fn tree_mentions(root: &Dict<'_>, terms: &[String]) -> bool {
+    if terms.is_empty() {
+        return false;
+    }
+    let mut stack = vec![(root.clone(), 0usize)];
+    let mut read = 0usize;
+    while let Some((node, depth)) = stack.pop() {
+        read += 1;
+        if depth > 32 || read > 100_000 {
+            return true;
+        }
+        if let Some(names) = node.get::<Array<'_>>(b"Names") {
+            let keys = names.iter::<Object<'_>>().step_by(2);
+            if keys
+                .into_iter()
+                .any(|k| matches!(&k, Object::String(s) if says(s, terms)))
+            {
+                return true;
+            }
+        }
+        if let Some(kids) = node.get::<Array<'_>>(b"Kids") {
+            stack.extend(kids.iter::<Dict<'_>>().map(|k| (k, depth + 1)));
+        }
+    }
+    false
 }
 
 /// The bookmarks to leave out, and the new links (and actions left out)
@@ -1260,6 +1322,9 @@ struct Outline {
     links: HashMap<ObjectIdentifier, Vec<(&'static [u8], Link)>>,
     /// Some bookmark loses a script action.
     scripts: bool,
+    /// The structure elements bookmarks lead to (`/SE`), which go with
+    /// the structure tree.
+    elements: Vec<ObjectIdentifier>,
 }
 
 enum Link {
@@ -1322,6 +1387,9 @@ fn prune(
         {
             out.gone.push(child);
             continue;
+        }
+        if let Some(element) = dict.get_ref(b"SE") {
+            out.elements.push(element.into());
         }
         if walk.clean && runs_script(&dict) {
             out.links.entry(child).or_default().push((b"A", Link::None));
