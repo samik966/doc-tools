@@ -324,7 +324,7 @@ impl<'a> Redactor<'a> {
             replaced: Vec::new(),
         };
         let mut saved: Vec<State> = Vec::new();
-        let (mut underflow, mut in_text) = (0usize, false);
+        let mut in_text = false;
         let (mut tm, mut tlm) = (IDENTITY, IDENTITY);
         // The text position is unknown since the line started: a font that
         // can't be measured showed text.
@@ -341,7 +341,9 @@ impl<'a> Redactor<'a> {
                 b"q" => return Err(Flatten),
                 b"Q" => match saved.pop() {
                     Some(s) => state = s,
-                    None => underflow += 1,
+                    // Viewers ignore it; written as is, it would undo the
+                    // state the output starts from.
+                    None => run.replace(op.span.start, op.span.end, b"")?,
                 },
                 b"cm" => {
                     if let Some(m) = op.numbers::<6>() {
@@ -545,7 +547,7 @@ impl<'a> Redactor<'a> {
         }
         out.extend_from_slice(data.get(copied..).unwrap_or_default());
         if top {
-            let mut whole = b"q\n".repeat(underflow + 1);
+            let mut whole = b"q\n".to_vec();
             whole.append(&mut out);
             whole.push(b'\n');
             if in_text {
@@ -803,9 +805,10 @@ impl<'a> Redactor<'a> {
         let dict = stream.dict();
         // A form without resources of its own draws by its caller's names,
         // which must stay in the caller's resources.
-        if !dict.contains_key(b"Resources") {
+        let form = dict.get::<Name<'_>>(b"Subtype").as_deref() == Some(b"Form");
+        if form && !dict.contains_key(b"Resources") {
             let mut seen = Vec::new();
-            inherited(&stream, resources, depth, drawn, &mut seen)?;
+            inherited(&stream, resources, depth, drawn, &mut seen, &mut self.work)?;
         }
         match dict.get::<Name<'_>>(b"Subtype").as_deref() {
             Some(b"Image") => {
@@ -926,6 +929,7 @@ fn inherited(
     depth: u32,
     out: &mut Vec<Vec<u8>>,
     seen: &mut Vec<ObjectIdentifier>,
+    work: &mut usize,
 ) -> Result<(), Flatten> {
     if depth >= MAX_DEPTH || seen.contains(&stream.obj_id()) {
         return Ok(());
@@ -933,6 +937,7 @@ fn inherited(
     seen.push(stream.obj_id());
     let data = strict(stream)?;
     for op in Ops::new(&data) {
+        *work = work.checked_sub(1).ok_or(Flatten)?;
         let (b"Do", Some(Operand::Name(name))) = (op.name, op.operands.last()) else {
             continue;
         };
@@ -942,7 +947,7 @@ fn inherited(
             out.push(name);
         }
         if let Some(inner) = inner.filter(|s| !s.dict().contains_key(b"Resources")) {
-            inherited(&inner, resources, depth + 1, out, seen)?;
+            inherited(&inner, resources, depth + 1, out, seen, work)?;
         }
     }
     Ok(())

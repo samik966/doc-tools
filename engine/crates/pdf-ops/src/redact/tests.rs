@@ -474,7 +474,8 @@ fn draws_the_boxes_from_the_default_state_after_unbalanced_content() {
     let pages = doc.pages();
     let data = pages.first().unwrap().page_stream().unwrap().to_vec();
     let text = String::from_utf8_lossy(&data);
-    assert!(text.starts_with("q\nq\n"), "{text}");
+    // The stray Q goes: written, it would undo the scale after it.
+    assert!(text.starts_with("q\n 0.5 0 0 0.5 0 0 cm"), "{text}");
     assert!(text.contains("ET\nQ\nQ\n"), "{text}");
     assert!(!contains(&out, b"Secret"));
 }
@@ -849,4 +850,92 @@ fn keeps_what_a_form_without_resources_draws_by_the_page_names() {
     let x = &pages.first().unwrap().resources().x_objects;
     assert!(x.contains_key(b"FmB"));
     assert!(contains(&out, b"Kept!!"));
+}
+
+#[test]
+fn cuts_text_beside_pictures_of_any_kind() {
+    let jpeg = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode /Length 4 >>\nstream\n\u{ff}\u{d8}\u{ff}\u{d9}\nendstream";
+    let pdf = page_with(
+        &format!("q 20 0 0 20 150 10 cm /Im1 Do Q {LINE}"),
+        "/XObject << /Im1 6 0 R >>",
+        "",
+        &[jpeg],
+    );
+    let over = [area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])];
+    assert!(pages_to_flatten(&files(pdf), &over).unwrap().is_empty());
+}
+
+#[test]
+fn keeps_what_patterns_and_soft_masks_on_other_pages_draw() {
+    let image = |text: &str| {
+        format!("<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n{text}\nendstream", text.len())
+    };
+    let pattern = "<< /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << /XObject << /Im1 8 0 R >> >> /Length 7 >>\nstream\n/Im1 Do\nendstream";
+    let group = "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /Im2 9 0 R >> >> /Length 7 >>\nstream\n/Im2 Do\nendstream";
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources 5 0 R /Contents 6 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources 5 0 R /Contents 7 0 R >>",
+        "<< /XObject << /Im1 8 0 R /Im2 9 0 R >> /Pattern << /P1 10 0 R >> /ExtGState << /G1 << /SMask << /S /Luminosity /G 11 0 R >> >> >> >>",
+        &stream("q 50 0 0 50 10 10 cm /Im1 Do /Im2 Do Q"),
+        &stream("/G1 gs /Pattern cs /P1 scn 0 0 100 100 re f"),
+        &image("Pattern cell"),
+        &image("Mask image"),
+        pattern,
+        group,
+    ]);
+    let png = fixture("rgb.png");
+    let pictures = [(0, Image::Encoded(&png))];
+    let over = [area(20.0, 150.0, 10.0, 10.0)];
+    let out = redact(
+        &files(pdf),
+        &Redaction {
+            pictures: &pictures,
+            ..plain(&over)
+        },
+    )
+    .unwrap();
+    qpdf_check(&out);
+    assert!(contains(&out, b"Pattern cell") && contains(&out, b"Mask image"));
+}
+
+#[test]
+fn keeps_link_targets_when_cleaning_scripts() {
+    let pdf = page_with(
+        "",
+        "",
+        "/Annots [6 0 R]",
+        &["<< /Type /Annot /Subtype /Link /Rect [10 10 20 20] /A << /S /URI /URI (https://example.com/kept) >> /AA << /E << /S /JavaScript /JS (app.alert(1)) >> >> >>"],
+    );
+    let areas = [area(150.0, 0.0, 5.0, 5.0)];
+    let out = redact(
+        &files(pdf),
+        &Redaction {
+            clean: true,
+            ..plain(&areas)
+        },
+    )
+    .unwrap();
+    qpdf_check(&out);
+    assert!(contains(&out, b"example.com/kept"));
+    assert!(!contains(&out, b"app.alert"));
+}
+
+#[test]
+fn counts_the_work_of_reading_forms_without_resources() {
+    // 5 000 draws of a form of 4 000 operations: past the page's limit.
+    let body = "n ".repeat(4000);
+    let form = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Length {} >>\nstream\n{body}\nendstream",
+        body.len()
+    );
+    let pdf = page_with(
+        &"/M Do ".repeat(5000),
+        "/XObject << /M 6 0 R >>",
+        "",
+        &[&form],
+    );
+    let over = [area(0.0, 0.0, 5.0, 5.0)];
+    assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
 }

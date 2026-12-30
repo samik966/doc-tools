@@ -16,7 +16,9 @@ mod page;
 use crate::import::{text_string, Entry, PageContent, Value};
 use crate::stamp::view_to_user;
 use crate::{Error, Files, Geometry, Image, Output, PageSpec};
-use hayro_syntax::object::{Array, Dict, MaybeRef, Object, ObjectIdentifier, String as SrcString};
+use hayro_syntax::object::{
+    Array, Dict, MaybeRef, Object, ObjectIdentifier, Stream, String as SrcString,
+};
 use hayro_syntax::Pdf as Source;
 use page::{apply, Area as UserArea, Derived, Flatten, Redactor, Rewrite, IDENTITY};
 use pdf_writer::{Content, Name, Rect, Ref};
@@ -393,7 +395,7 @@ fn orphans(src: &Source, plans: &[Plan], replaced: &HashSet<usize>) -> HashSet<O
         };
     let form_resources = |id: ObjectIdentifier| {
         src.xref()
-            .get::<hayro_syntax::object::Stream<'_>>(id)
+            .get::<Stream<'_>>(id)
             .and_then(|s| s.dict().get::<Dict<'_>>(b"Resources"))
     };
     let mut candidates: HashSet<ObjectIdentifier> = HashSet::new();
@@ -457,12 +459,11 @@ fn orphans(src: &Source, plans: &[Plan], replaced: &HashSet<usize>) -> HashSet<O
                 continue;
             };
             for key in [b"N".as_slice(), b"R", b"D"] {
-                let streams: Vec<hayro_syntax::object::Stream<'_>> = match ap.get::<Object<'_>>(key)
-                {
+                let streams: Vec<Stream<'_>> = match ap.get::<Object<'_>>(key) {
                     Some(Object::Stream(s)) => vec![s],
                     Some(Object::Dict(states)) => states
                         .keys()
-                        .filter_map(|k| states.get::<hayro_syntax::object::Stream<'_>>(k.as_ref()))
+                        .filter_map(|k| states.get::<Stream<'_>>(k.as_ref()))
                         .collect(),
                     _ => Vec::new(),
                 };
@@ -480,8 +481,12 @@ fn orphans(src: &Source, plans: &[Plan], replaced: &HashSet<usize>) -> HashSet<O
 #[derive(Default)]
 struct Drawn {
     ids: HashSet<ObjectIdentifier>,
-    forms: HashSet<ObjectIdentifier>,
+    /// Forms read, with the XObjects of the resources they inherit.
+    forms: HashSet<(ObjectIdentifier, Names)>,
 }
+
+/// XObject names and what they refer to.
+type Names = Vec<(Vec<u8>, ObjectIdentifier)>;
 
 impl Drawn {
     /// Everything `resources` holds, for content that can't be read.
@@ -495,6 +500,9 @@ impl Drawn {
         );
     }
 
+    /// The XObjects `data` draws with `resources`, through forms, and
+    /// those drawn by the patterns, soft masks and Type 3 glyphs that
+    /// `resources` holds.
     fn scan(
         &mut self,
         src: &Source,
@@ -516,30 +524,78 @@ impl Drawn {
                 self.form(src, &stream, Some(resources), depth + 1);
             }
         }
+        for key in resources.patterns.keys() {
+            if let Some(pattern) = resources.patterns.get::<Stream<'_>>(key.as_ref()) {
+                self.form(src, &pattern, None, depth + 1);
+            }
+        }
+        for key in resources.ext_g_states.keys() {
+            let group = resources
+                .ext_g_states
+                .get::<Dict<'_>>(key.as_ref())
+                .and_then(|gs| gs.get::<Dict<'_>>(b"SMask"))
+                .and_then(|mask| mask.get::<Stream<'_>>(b"G"));
+            if let Some(group) = group {
+                self.form(src, &group, None, depth + 1);
+            }
+        }
+        for key in resources.fonts.keys() {
+            let Some(font) = resources.fonts.get::<Dict<'_>>(key.as_ref()) else {
+                continue;
+            };
+            let Some(procs) = font.get::<Dict<'_>>(b"CharProcs") else {
+                continue;
+            };
+            let own = font
+                .get::<Dict<'_>>(b"Resources")
+                .map(hayro_syntax::page::Resources::new);
+            let glyph_resources = own.as_ref().unwrap_or(resources);
+            for glyph in procs.keys() {
+                if let Some(glyph) = procs.get::<Stream<'_>>(glyph.as_ref()) {
+                    self.form(src, &glyph, Some(glyph_resources), depth + 1);
+                }
+            }
+        }
     }
 
-    /// A form's content, with its own resources or else `inherited`.
+    /// A form's content, with its own resources or else `inherited`; one
+    /// that inherits is read once for each set of XObjects it can draw.
+    /// All that a form too deep could draw counts.
     fn form(
         &mut self,
         src: &Source,
-        stream: &hayro_syntax::object::Stream<'_>,
+        stream: &Stream<'_>,
         inherited: Option<&hayro_syntax::page::Resources<'_>>,
         depth: u32,
     ) {
         let dict = stream.dict();
-        // Appearance streams often leave `/Subtype` out.
+        // Appearance streams, glyphs and patterns have no `/Subtype /Form`.
         let subtype = dict.get::<hayro_syntax::object::Name<'_>>(b"Subtype");
-        if depth > 16
-            || subtype.as_deref().is_some_and(|s| s != b"Form")
-            || !self.forms.insert(stream.obj_id())
-        {
+        if subtype.as_deref().is_some_and(|s| s != b"Form") {
             return;
         }
-        let resources = match (dict.get::<Dict<'_>>(b"Resources"), inherited) {
-            (Some(own), _) => hayro_syntax::page::Resources::new(own),
-            (None, Some(r)) => r.clone(),
-            (None, None) => return,
+        let own = dict
+            .get::<Dict<'_>>(b"Resources")
+            .map(hayro_syntax::page::Resources::new);
+        let inherits = own.is_none();
+        let Some(resources) = own.or_else(|| inherited.cloned()) else {
+            return;
         };
+        if depth > 16 {
+            self.all(&resources);
+            return;
+        }
+        let names = if inherits {
+            let x = &resources.x_objects;
+            x.keys()
+                .filter_map(|k| Some((k.to_vec(), ObjectIdentifier::from(x.get_ref(k.as_ref())?))))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if !self.forms.insert((stream.obj_id(), names)) {
+            return;
+        }
         match stream.decoded() {
             Ok(data) => self.scan(src, &data, &resources, depth),
             Err(_) => self.all(&resources),
@@ -553,7 +609,7 @@ impl Drawn {
 fn contents(src: &Source, page: &Dict<'_>) -> Result<Option<Vec<u8>>, Flatten> {
     let stream = |item: MaybeRef<Object<'_>>| -> Result<Vec<u8>, Flatten> {
         let stream = match item {
-            MaybeRef::Ref(r) => src.xref().get::<hayro_syntax::object::Stream<'_>>(r.into()),
+            MaybeRef::Ref(r) => src.xref().get::<Stream<'_>>(r.into()),
             MaybeRef::NotRef(Object::Stream(s)) => Some(s),
             MaybeRef::NotRef(_) => None,
         };
@@ -836,10 +892,17 @@ fn annotations(
             if removed.objects.contains(&id) || !seen.insert(id) {
                 break;
             }
-            if has_script(&dict) {
-                removed
-                    .scripts
-                    .push((id, vec![(b"AA".as_slice(), None), (b"A", None)]));
+            // Additional actions go; an action goes only when it runs a
+            // script, so links keep their targets.
+            let mut entries: Vec<(&[u8], Option<Value>)> = Vec::new();
+            if dict.contains_key(b"AA") {
+                entries.push((b"AA", None));
+            }
+            if runs_script(&dict) {
+                entries.push((b"A", None));
+            }
+            if !entries.is_empty() {
+                removed.scripts.push((id, entries));
             }
             let Some(parent) = dict.get_ref(b"Parent") else {
                 break;
@@ -899,9 +962,11 @@ fn form_fields(src: &Source, terms: &[String], out: &mut HashSet<ObjectIdentifie
 /// Whether an annotation or field runs scripts: additional actions, or a
 /// JavaScript action in its action chain (12.6.3).
 fn has_script(dict: &Dict<'_>) -> bool {
-    if dict.contains_key(b"AA") {
-        return true;
-    }
+    dict.contains_key(b"AA") || runs_script(dict)
+}
+
+/// Whether the action chain of `dict`'s `/A` holds a JavaScript action.
+fn runs_script(dict: &Dict<'_>) -> bool {
     let mut stack: Vec<(Dict<'_>, usize)> = dict
         .get::<Dict<'_>>(b"A")
         .map(|a| (a, 0))

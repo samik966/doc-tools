@@ -195,10 +195,10 @@ fn simple(font: &Dict<'_>) -> Option<Metrics> {
 }
 
 /// A Type 3 font: its glyph space is its `FontMatrix`, which must scale
-/// without turning or slanting.
+/// without turning, slanting or moving.
 fn type3(font: &Dict<'_>) -> Option<Metrics> {
-    let [a, b, c, d, ..] = font.get::<[f32; 6]>(b"FontMatrix")?;
-    if b != 0.0 || c != 0.0 || a == 0.0 || d == 0.0 {
+    let [a, b, c, d, e, f] = font.get::<[f32; 6]>(b"FontMatrix")?;
+    if b != 0.0 || c != 0.0 || e != 0.0 || f != 0.0 || a == 0.0 || d == 0.0 {
         return None;
     }
     let widths = numbers(&font.get::<Array<'_>>(b"Widths")?)?;
@@ -446,6 +446,15 @@ mod tests {
             "<< /Type /Font /Subtype /Type0 /Encoding 4 0 R /DescendantFonts [<< /DW 500 >>] >>",
             &[cmap],
             |m| assert_eq!(m.code(&[0, 1]), None),
+        );
+    }
+
+    #[test]
+    fn leaves_type3_fonts_whose_glyph_space_moves_unknown() {
+        with_font(
+            "<< /Type /Font /Subtype /Type3 /FontMatrix [0.001 0 0 0.001 0 0.8] /FirstChar 65 /Widths [500] >>",
+            &[],
+            |m| assert_eq!(m.code(b"A"), None),
         );
     }
 
