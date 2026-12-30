@@ -1142,3 +1142,104 @@ fn drops_a_direct_outline_when_searching() {
     qpdf_check(&out);
     assert!(!contains(&out, b"John Doe"));
 }
+
+#[test]
+fn keeps_what_a_page_draws_past_an_image_of_unknown_length() {
+    // A CCITT image whose data holds " EI (": a `Do` after it may be data.
+    let pdf = shared(
+        "<< /XObject << /Logo 8 0 R >> >>",
+        "q 50 0 0 50 10 10 cm /Logo Do Q",
+        &stream("BI /W 8 /H 1 /BPC 1 /IM true /F /CCF ID ! EI (! EI /Logo Do"),
+        "",
+        &[&gray("Logo pixels")],
+    );
+    assert!(contains(&flattened(pdf), b"Logo pixels"));
+}
+
+#[test]
+fn keeps_the_masks_of_pictures_other_pages_draw() {
+    let masked = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /SMask 9 0 R /Length 1 >>\nstream\nA\nendstream";
+    let pdf = shared(
+        "<< /XObject << /Im1 8 0 R /Im1Mask 9 0 R >> >>",
+        "q 50 0 0 50 10 10 cm /Im1 Do Q",
+        &stream("q 50 0 0 50 10 10 cm /Im1 Do Q"),
+        "",
+        &[masked, &gray("Mask pixels")],
+    );
+    let out = flattened(pdf);
+    qpdf_check(&out);
+    assert!(contains(&out, b"Mask pixels"));
+}
+
+#[test]
+fn cuts_content_whose_flate_data_has_no_checksum() {
+    let zlib = miniz_oxide::deflate::compress_to_vec_zlib(LINE.as_bytes(), 6);
+    let deflate = zlib.get(..zlib.len() - 4).unwrap();
+    let mut content = format!(
+        "<< /Filter /FlateDecode /Length {} >>\nstream\n",
+        deflate.len()
+    )
+    .into_bytes();
+    content.extend_from_slice(deflate);
+    content.extend_from_slice(b"\nendstream");
+    let pdf = page_with("", "", "", &[]);
+    // The page's content, swapped for the one without a checksum.
+    let at = find(&pdf, b"4 0 obj").unwrap();
+    let end = at + find(&pdf[at..], b"endobj").unwrap();
+    let mut patched = pdf[..at].to_vec();
+    patched.extend_from_slice(b"4 0 obj\n");
+    patched.extend_from_slice(&content);
+    patched.extend_from_slice(b"\n");
+    patched.extend_from_slice(&pdf[end..]);
+    let over = [area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])];
+    assert!(pages_to_flatten(&files(patched), &over).unwrap().is_empty());
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+#[test]
+fn asks_for_a_picture_of_forms_without_resources_nested_too_deep() {
+    // Ten resource-less forms, each drawing the next; the page also draws
+    // the last under the area.
+    let mut extra: Vec<String> = Vec::new();
+    for i in 0..10 {
+        let body = if i < 9 {
+            format!("/F{} Do", i + 1)
+        } else {
+            "0 0 1 1 re f".into()
+        };
+        extra.push(format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Length {} >>\nstream\n{body}\nendstream",
+            body.len()
+        ));
+    }
+    let names: String = (0..10).map(|i| format!("/F{i} {} 0 R ", 6 + i)).collect();
+    let refs: Vec<&str> = extra.iter().map(String::as_str).collect();
+    let pdf = page_with(
+        "q 1 0 0 1 150 150 cm /F0 Do Q q 1 0 0 1 10 10 cm /F9 Do Q",
+        &format!("/XObject << {names}>>"),
+        "",
+        &refs,
+    );
+    let over = [area(0.0, 180.0, 20.0, 20.0)];
+    assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
+}
+
+#[test]
+fn asks_for_a_picture_of_a_form_without_resources_past_an_image_of_unknown_length() {
+    let body = "BI /W 8 /H 1 /BPC 1 /IM true /F /CCF ID ! EI (! EI /Fm1 Do";
+    let form = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length {} >>\nstream\n{body}\nendstream",
+        body.len()
+    );
+    let pdf = page_with(
+        &format!("q 1 0 0 1 150 10 cm /Fm0 Do Q {LINE}"),
+        "/XObject << /Fm0 6 0 R >>",
+        "",
+        &[&form],
+    );
+    let over = [area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])];
+    assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
+}

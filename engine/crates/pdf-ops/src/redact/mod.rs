@@ -570,14 +570,20 @@ impl Drawn {
     ) {
         let spaces = |name: &[u8]| page::components(resources, name);
         for op in lex::Ops::with_spaces(data, &spaces) {
+            // Past a guessed image end, a `Do` may have been read as data.
+            if !op.sure {
+                self.all(src, resources);
+                return;
+            }
             let (b"Do", Some(lex::Operand::Name(name))) = (op.name, op.operands.last()) else {
                 continue;
             };
             let Some(name) = hayro_syntax::object::Name::new(name) else {
                 continue;
             };
+            // With what it refers to: an image's masks and alternates.
             if let Some(id) = resources.x_objects.get_ref(name.as_ref()) {
-                self.ids.insert(id.into());
+                self.reach(src, MaybeRef::Ref(id));
             }
             if let Some(stream) = resources.get_x_object(&name) {
                 self.form(src, &stream, Some(resources), depth + 1);

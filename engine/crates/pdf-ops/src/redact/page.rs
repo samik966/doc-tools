@@ -90,7 +90,8 @@ fn meets(points: &[(f32, f32)], area: &Area) -> bool {
     true
 }
 
-/// How much of box `b` the areas cover together, counting overlaps once.
+/// How much of box `b` the areas cover together, counting overlaps once:
+/// slab by slab across x, merging what covers each along y.
 fn covered(b: [f32; 4], areas: &[Area]) -> f32 {
     let parts: Vec<Area> = areas
         .iter()
@@ -105,23 +106,31 @@ fn covered(b: [f32; 4], areas: &[Area]) -> f32 {
         .filter(|a| a[0] < a[2] && a[1] < a[3])
         .collect();
     let mut xs: Vec<f32> = parts.iter().flat_map(|a| [a[0], a[2]]).collect();
-    let mut ys: Vec<f32> = parts.iter().flat_map(|a| [a[1], a[3]]).collect();
     xs.sort_unstable_by(f32::total_cmp);
-    ys.sort_unstable_by(f32::total_cmp);
+    xs.dedup();
+    let mut spans: Vec<(f32, f32)> = Vec::with_capacity(parts.len());
     let mut total = 0.0;
     for x in xs.windows(2) {
-        for y in ys.windows(2) {
-            let (&[x0, x1], &[y0, y1]) = (x, y) else {
-                continue;
-            };
-            let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-            if parts
+        let &[x0, x1] = x else {
+            continue;
+        };
+        spans.clear();
+        spans.extend(
+            parts
                 .iter()
-                .any(|a| a[0] <= cx && cx <= a[2] && a[1] <= cy && cy <= a[3])
-            {
-                total += (x1 - x0) * (y1 - y0);
+                .filter(|a| a[0] <= x0 && x1 <= a[2])
+                .map(|a| (a[1], a[3])),
+        );
+        spans.sort_unstable_by(|p, q| p.0.total_cmp(&q.0));
+        let (mut length, mut reach) = (0.0, f32::NEG_INFINITY);
+        for &(y0, y1) in &spans {
+            let from = y0.max(reach);
+            if y1 > from {
+                length += y1 - from;
             }
+            reach = reach.max(y1);
         }
+        total += (x1 - x0) * length;
     }
     total
 }
@@ -934,13 +943,22 @@ fn inherited(
     seen: &mut Vec<ObjectIdentifier>,
     work: &mut usize,
 ) -> Result<(), Flatten> {
-    if depth >= MAX_DEPTH || seen.contains(&stream.obj_id()) {
+    if seen.contains(&stream.obj_id()) {
         return Ok(());
+    }
+    // Past it, what it draws isn't known.
+    if depth >= MAX_DEPTH {
+        return Err(Flatten);
     }
     seen.push(stream.obj_id());
     let data = strict(stream)?;
-    for op in Ops::new(&data) {
+    let spaces = |name: &[u8]| components(resources, name);
+    for op in Ops::with_spaces(&data, &spaces) {
         *work = work.checked_sub(1).ok_or(Flatten)?;
+        // Text after a guessed image end could be taken for its data.
+        if !op.sure {
+            return Err(Flatten);
+        }
         let (b"Do", Some(Operand::Name(name))) = (op.name, op.operands.last()) else {
             continue;
         };
@@ -1048,7 +1066,29 @@ fn write_number(out: &mut Vec<u8>, n: f32) {
 
 #[cfg(test)]
 mod tests {
-    use super::write_number;
+    use super::{covered, write_number};
+
+    #[test]
+    fn measures_the_union_of_many_areas_quickly() {
+        let b = [0.0, 0.0, 100.0, 100.0];
+        // Two overlapping halves, and one inside them.
+        let areas = [
+            [0.0, 0.0, 60.0, 100.0],
+            [40.0, 0.0, 100.0, 50.0],
+            [10.0, 10.0, 20.0, 20.0],
+        ];
+        assert_eq!(covered(b, &areas), 6000.0 + 40.0 * 50.0);
+        // A search with a thousand hits on a page.
+        let hits: Vec<[f32; 4]> = (0..1000)
+            .map(|i| {
+                let (x, y) = ((i % 40) as f32 * 2.5, (i / 40) as f32 * 4.0);
+                [x, y, x + 2.0, y + 3.0]
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        assert!((covered(b, &hits) - 6000.0).abs() < 1.0);
+        assert!(started.elapsed().as_secs() < 5);
+    }
 
     #[test]
     fn writes_numbers_without_exponents_or_trailing_zeros() {

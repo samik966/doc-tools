@@ -400,11 +400,25 @@ fn image_end(entries: &[Operand<'_>], rest: &[u8], spaces: Option<Spaces<'_>>) -
         }
         Some(b"AHx" | b"ASCIIHexDecode") => data.iter().position(|&b| b == b'>')? + 1,
         Some(b"A85" | b"ASCII85Decode") => data.windows(2).position(|w| w == b"~>")? + 2,
-        Some(b"Fl" | b"FlateDecode") => inflated_length(data, INLINE_LIMIT)?,
+        Some(b"Fl" | b"FlateDecode") => {
+            // Its checksum may follow, or not.
+            let end = inflated_length(data, INLINE_LIMIT)?;
+            let with_sum = end + 4;
+            if ends_image(data, with_sum).is_some() {
+                with_sum
+            } else {
+                end
+            }
+        }
         Some(b"DCT" | b"DCTDecode") => data.windows(2).position(|w| w == [0xFF, 0xD9])? + 2,
         Some(_) => return None,
     };
-    // Then optional whitespace and `EI`, ending there.
+    ends_image(data, length)
+}
+
+/// Where image data of `length` bytes ends with what follows it: optional
+/// white space and `EI`; none when that doesn't follow.
+fn ends_image(data: &[u8], length: usize) -> Option<usize> {
     let after = data.get(length..)?;
     let spaces = after.iter().take_while(|&&b| is_space(b)).count();
     let tail = after.get(spaces..)?;
@@ -416,17 +430,31 @@ fn image_end(entries: &[Operand<'_>], rest: &[u8], spaces: Option<Spaces<'_>>) -
 /// most the spec allows; 4 MB is far past anything a viewer draws.
 const INLINE_LIMIT: usize = 128;
 
-/// How many bytes of `data` one whole zlib stream takes, inflating at most
-/// `rounds` times 32 KB; none when it's damaged, cut short or larger.
+/// How many bytes of `data` Flate data takes, from its zlib header if it
+/// has one to the end of its deflate data (a checksum after it is left to
+/// the caller), inflating at most `rounds` times 32 KB; none when it's
+/// damaged, cut short or larger.
 pub(super) fn inflated_length(data: &[u8], rounds: usize) -> Option<usize> {
     use miniz_oxide::inflate::core::{decompress, inflate_flags, DecompressorOxide};
     use miniz_oxide::inflate::TINFLStatus;
     // A ring buffer: the output is only counted through.
     let mut out = vec![0; 32 * 1024];
-    let flags =
-        inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER | inflate_flags::TINFL_FLAG_HAS_MORE_INPUT;
+    // Readers take raw deflate data, and don't check the checksum: the
+    // header is skipped when there is one, and the deflate data's own end
+    // is the end.
+    let header = match data {
+        [a, b, ..] if a & 0x0f == 8 && (u16::from(*a) << 8 | u16::from(*b)) % 31 == 0 => {
+            // A preset dictionary isn't something PDF data can use.
+            if b & 0x20 != 0 {
+                return None;
+            }
+            2
+        }
+        _ => 0,
+    };
+    let flags = inflate_flags::TINFL_FLAG_HAS_MORE_INPUT;
     let mut state = DecompressorOxide::new();
-    let (mut at, mut out_at) = (0usize, 0usize);
+    let (mut at, mut out_at) = (header, 0usize);
     for _ in 0..rounds {
         let input = data.get(at..)?;
         let (status, read, written) = decompress(&mut state, input, &mut out, out_at, flags);
@@ -506,10 +534,14 @@ mod tests {
         let zlib = miniz_oxide::deflate::compress_to_vec_zlib(&[b' '; 100_000], 6);
         let mut data = zlib.clone();
         data.extend_from_slice(b" EI");
-        assert_eq!(inflated_length(&data, 4), Some(zlib.len()));
+        // Up to its checksum, which readers don't check.
+        assert_eq!(inflated_length(&data, 4), Some(zlib.len() - 4));
         // 64 KB of output allowed: too little.
         assert_eq!(inflated_length(&data, 2), None);
-        assert_eq!(inflated_length(&zlib[..zlib.len() - 4], 4), None);
+        assert_eq!(inflated_length(&zlib[..zlib.len() / 2], 4), None);
+        // Raw deflate data, without a header.
+        let raw = miniz_oxide::deflate::compress_to_vec(b"q Q", 6);
+        assert_eq!(inflated_length(&raw, 4), Some(raw.len()));
     }
 
     #[test]
