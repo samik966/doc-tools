@@ -161,7 +161,7 @@ fn extent(descriptor: Option<&Dict<'_>>) -> (f32, f32) {
 /// A simple TrueType or Type 1 font: exact only with its `Widths`. The
 /// standard 14 fonts may leave them out; those are unknown here.
 fn simple(font: &Dict<'_>) -> Option<Metrics> {
-    let widths: Vec<f32> = font.get::<Array<'_>>(b"Widths")?.iter::<f32>().collect();
+    let widths = numbers(&font.get::<Array<'_>>(b"Widths")?)?;
     if widths.is_empty() {
         return None;
     }
@@ -190,7 +190,7 @@ fn type3(font: &Dict<'_>) -> Option<Metrics> {
     if b != 0.0 || c != 0.0 || a == 0.0 || d == 0.0 {
         return None;
     }
-    let widths: Vec<f32> = font.get::<Array<'_>>(b"Widths")?.iter::<f32>().collect();
+    let widths = numbers(&font.get::<Array<'_>>(b"Widths")?)?;
     let (y0, y1) = match font.get::<[f32; 4]>(b"FontBBox") {
         Some([_, y0, _, y1]) if y0 != y1 => ((y0 * d).min(y1 * d), (y0 * d).max(y1 * d)),
         _ => (UNKNOWN.1, UNKNOWN.0),
@@ -237,11 +237,27 @@ type Codespace = Vec<(Vec<u8>, Vec<u8>)>;
 /// Codes `first..=last` map to CIDs from `cid` on.
 type CidRange = (u32, u32, u32);
 
+/// Every item of `array` as a number; none when one isn't, as the widths
+/// after it would be read against the wrong codes.
+fn numbers(array: &Array<'_>) -> Option<Vec<f32>> {
+    let mut out = Vec::new();
+    let mut items = 0;
+    for item in array.iter::<Object<'_>>() {
+        let Object::Number(n) = item else {
+            return None;
+        };
+        out.push(n.as_f32());
+        items += 1;
+    }
+    (items == array.raw_iter().count()).then_some(out)
+}
+
 /// An embedded CMap's code space and CIDs (9.7.5.4): written across, and
-/// not built on another (`usecmap`), whose ranges it would need.
+/// not built on another (`usecmap`, `/UseCMap`), whose ranges it would need.
 fn embedded_cmap(stream: &Stream<'_>) -> Option<(Codespace, Option<Vec<CidRange>>)> {
     let data = stream.decoded().ok()?;
-    if stream.dict().get::<i32>(b"WMode").is_some_and(|m| m != 0) {
+    let dict = stream.dict();
+    if dict.get::<i32>(b"WMode").is_some_and(|m| m != 0) || dict.contains_key(b"UseCMap") {
         return None;
     }
     let mut codespace = Vec::new();
@@ -311,7 +327,7 @@ fn cid_widths(font: &Dict<'_>) -> Option<Vec<(u32, u32, f32)>> {
         let first = u32::try_from(first.as_i64()).ok()?;
         match items.next()? {
             Object::Array(list) => {
-                for (i, width) in list.iter::<f32>().enumerate() {
+                for (i, width) in numbers(&list)?.into_iter().enumerate() {
                     let cid = first.saturating_add(i as u32);
                     ranges.push((cid, cid, width));
                 }
@@ -383,6 +399,30 @@ mod tests {
                 let two = m.code(&[0x80, 0x01]).unwrap();
                 assert_eq!((two.len, two.width), (2, 0.3));
             },
+        );
+    }
+
+    #[test]
+    fn leaves_fonts_unknown_whose_tables_dont_read_whole() {
+        // A width that isn't a number would shift every width after it.
+        for widths in ["[250 null 500]", "[250 /x 500]"] {
+            with_font(
+                &format!("<< /Type /Font /Subtype /TrueType /FirstChar 32 /Widths {widths} >>"),
+                &[],
+                |m| assert_eq!(m.code(b" "), None),
+            );
+        }
+        with_font(
+            "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [<< /W [3 [700 null]] >>] >>",
+            &[],
+            |m| assert_eq!(m.code(&[0, 3]), None),
+        );
+        // A CMap built on another, by its dictionary.
+        let cmap = "<< /UseCMap /UniJIS-UCS2-H /Length 71 >>\nstream\nbegincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange endcmap\nendstream";
+        with_font(
+            "<< /Type /Font /Subtype /Type0 /Encoding 4 0 R /DescendantFonts [<< /DW 500 >>] >>",
+            &[cmap],
+            |m| assert_eq!(m.code(&[0, 1]), None),
         );
     }
 

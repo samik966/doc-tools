@@ -262,23 +262,23 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
 const PICTURE: &[u8] = b"DtPage";
 
 /// Catalog entries that always go: the structure tree, with its copy of
-/// the text, and the claim that the document is tagged.
-const CATALOG_ALWAYS: &[&[u8]] = &[b"StructTreeRoot", b"MarkInfo"];
+/// the text, the claim that the document is tagged, and private
+/// application data, which may hold an editable copy of the content.
+const CATALOG_ALWAYS: &[&[u8]] = &[b"StructTreeRoot", b"MarkInfo", b"PieceInfo"];
 /// With `clean`: metadata, actions on opening, private data and attached
 /// files as well.
 const CATALOG_CLEAN: &[&[u8]] = &[
     b"Metadata",
     b"OpenAction",
     b"AA",
-    b"PieceInfo",
     b"AF",
     b"Collection",
     b"SpiderInfo",
 ];
 /// Page entries that always go: thumbnails, which show the page as it
-/// was, and links into the structure tree.
-const PAGE_ALWAYS: &[&[u8]] = &[b"Thumb", b"StructParents"];
-const PAGE_TERMS: &[&[u8]] = &[b"Thumb", b"StructParents", b"Metadata"];
+/// was, links into the structure tree, and private application data.
+const PAGE_ALWAYS: &[&[u8]] = &[b"Thumb", b"StructParents", b"PieceInfo"];
+const PAGE_TERMS: &[&[u8]] = &[b"Thumb", b"StructParents", b"PieceInfo", b"Metadata"];
 const PAGE_CLEAN: &[&[u8]] = &[b"Thumb", b"StructParents", b"Metadata", b"PieceInfo", b"AA"];
 
 fn open(file: &Files, areas: &[Area]) -> Result<Source, Error> {
@@ -489,25 +489,61 @@ fn annotation_mentions(dict: &Dict<'_>, terms: &[String]) -> bool {
     if terms.is_empty() {
         return false;
     }
-    let own = |d: &Dict<'_>| {
-        [b"Contents".as_slice(), b"T", b"TU", b"Subj", b"RC", b"V"]
-            .iter()
-            .any(|key| {
-                d.get::<SrcString<'_>>(*key)
-                    .is_some_and(|s| says(&s, terms))
-            })
-    };
     let mut at = Some(dict.clone());
     for _ in 0..MAX_FIELD_DEPTH {
         let Some(d) = at else {
             return false;
         };
-        if own(&d) {
+        if field_mentions(&d, terms) {
             return true;
         }
         at = d.get::<Dict<'_>>(b"Parent");
     }
     false
+}
+
+/// Text an annotation or field dictionary carries itself: its contents,
+/// names, values, options and captions.
+const TEXT_KEYS: &[&[u8]] = &[
+    b"Contents",
+    b"T",
+    b"TU",
+    b"TM",
+    b"Subj",
+    b"RC",
+    b"V",
+    b"DV",
+    b"Opt",
+];
+
+/// Whether annotation or field `d` itself mentions a term.
+fn field_mentions(d: &Dict<'_>, terms: &[String]) -> bool {
+    let caption = d.get::<Dict<'_>>(b"MK");
+    TEXT_KEYS
+        .iter()
+        .filter_map(|key| d.get::<Object<'_>>(key))
+        .chain(
+            [b"CA".as_slice(), b"RC", b"AC"]
+                .iter()
+                .filter_map(|key| caption.as_ref()?.get::<Object<'_>>(key)),
+        )
+        .any(|value| value_mentions(&value, terms, 0))
+}
+
+/// Whether a text string, a text stream (rich text), or an array of them
+/// (choice values and options) mentions a term.
+fn value_mentions(value: &Object<'_>, terms: &[String], depth: usize) -> bool {
+    match value {
+        Object::String(s) => says(s, terms),
+        Object::Stream(stream) => stream.decoded().is_ok_and(|data| {
+            let text = String::from_utf8_lossy(&data).to_lowercase();
+            terms.iter().any(|t| text.contains(t.as_str()))
+        }),
+        Object::Array(items) if depth < 2 => items
+            .iter::<Object<'_>>()
+            .any(|item| value_mentions(&item, terms, depth + 1)),
+        _ => false,
+    }
 }
 
 /// Field trees deeper than this aren't followed.
@@ -618,6 +654,10 @@ fn annotations(
             removed.places.push((index, places));
         }
     }
+    // Fields with no widget on a page, and values held above the widgets.
+    if !terms.is_empty() {
+        form_fields(src, terms, &mut removed.objects);
+    }
     // Scripts of what stays, and of the fields above kept widgets.
     let mut seen = HashSet::new();
     for (id, dict) in kept {
@@ -641,6 +681,49 @@ fn annotations(
         }
     }
     removed
+}
+
+/// Leave out the fields of `/AcroForm /Fields` that mention a term, with
+/// everything below them.
+fn form_fields(src: &Source, terms: &[String], out: &mut HashSet<ObjectIdentifier>) {
+    let Some(form) = src
+        .xref()
+        .get::<Dict<'_>>(src.xref().root_id())
+        .and_then(|c| c.get::<Dict<'_>>(b"AcroForm"))
+    else {
+        return;
+    };
+    let mut stack: Vec<(ObjectIdentifier, usize)> = form
+        .get::<Array<'_>>(b"Fields")
+        .iter()
+        .flat_map(Array::raw_iter)
+        .filter_map(|item| match item {
+            MaybeRef::Ref(r) => Some((r.into(), 0)),
+            MaybeRef::NotRef(_) => None,
+        })
+        .collect();
+    let mut visited = HashSet::new();
+    while let Some((id, depth)) = stack.pop() {
+        if depth > MAX_FIELD_DEPTH || !visited.insert(id) || out.contains(&id) {
+            continue;
+        }
+        let Some(field) = src.xref().get::<Dict<'_>>(id) else {
+            continue;
+        };
+        if field_mentions(&field, terms) {
+            subtree(src, id, out);
+            continue;
+        }
+        for kid in field
+            .get::<Array<'_>>(b"Kids")
+            .iter()
+            .flat_map(Array::raw_iter)
+        {
+            if let MaybeRef::Ref(r) = kid {
+                stack.push((r.into(), depth + 1));
+            }
+        }
+    }
 }
 
 /// Whether an annotation or field runs scripts: additional actions, or a
@@ -693,6 +776,11 @@ fn field(src: &Source, id: ObjectIdentifier, dict: &Dict<'_>, out: &mut HashSet<
         Some(parent) if !dict.contains_key(b"T") => parent.into(),
         _ => id,
     };
+    subtree(src, top, out);
+}
+
+/// Object `top` and every object below it through `/Kids`.
+fn subtree(src: &Source, top: ObjectIdentifier, out: &mut HashSet<ObjectIdentifier>) {
     let mut visited = HashSet::new();
     let mut stack = vec![(top, 0usize)];
     while let Some((id, depth)) = stack.pop() {

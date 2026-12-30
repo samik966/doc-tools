@@ -10,6 +10,7 @@ use super::lex::{Op, Operand, Ops};
 use hayro_syntax::object::{Dict, Name, ObjectIdentifier, Stream};
 use hayro_syntax::page::Resources;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 
 pub(super) type Matrix = [f32; 6];
@@ -89,6 +90,42 @@ fn meets(points: &[(f32, f32)], area: &Area) -> bool {
     true
 }
 
+/// How much of box `b` the areas cover together, counting overlaps once.
+fn covered(b: [f32; 4], areas: &[Area]) -> f32 {
+    let parts: Vec<Area> = areas
+        .iter()
+        .map(|a| {
+            [
+                a[0].max(b[0]),
+                a[1].max(b[1]),
+                a[2].min(b[2]),
+                a[3].min(b[3]),
+            ]
+        })
+        .filter(|a| a[0] < a[2] && a[1] < a[3])
+        .collect();
+    let mut xs: Vec<f32> = parts.iter().flat_map(|a| [a[0], a[2]]).collect();
+    let mut ys: Vec<f32> = parts.iter().flat_map(|a| [a[1], a[3]]).collect();
+    xs.sort_unstable_by(f32::total_cmp);
+    ys.sort_unstable_by(f32::total_cmp);
+    let mut total = 0.0;
+    for x in xs.windows(2) {
+        for y in ys.windows(2) {
+            let (&[x0, x1], &[y0, y1]) = (x, y) else {
+                continue;
+            };
+            let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+            if parts
+                .iter()
+                .any(|a| a[0] <= cx && cx <= a[2] && a[1] <= cy && cy <= a[3])
+            {
+                total += (x1 - x0) * (y1 - y0);
+            }
+        }
+    }
+    total
+}
+
 /// A unit square, or any rectangle, as `m` draws it.
 fn quad(m: Matrix, [x0, y0, x1, y1]: [f32; 4]) -> [(f32, f32); 4] {
     [
@@ -133,6 +170,10 @@ const MAX_SAVED: usize = 1024;
 const MAX_WORK: usize = 16_000_000;
 /// The share of a drawing's box under the areas from which it goes.
 const MOSTLY: f32 = 0.5;
+/// Segments from which a drawing that meets an area, and isn't mostly
+/// under it, can't be kept: text turned to outlines, signatures and
+/// charts are such paths, and the part under the area would stay.
+const DETAILED: usize = 32;
 
 #[derive(Debug, Clone)]
 struct State {
@@ -167,6 +208,17 @@ impl State {
     }
 }
 
+/// A path under construction.
+#[derive(Default)]
+struct Path {
+    /// Its box in default user space; none before its first point.
+    bounds: Option<[f32; 4]>,
+    /// Where its construction operators are, and how many segments it has.
+    spans: Vec<Range<usize>>,
+    segments: usize,
+    clip: bool,
+}
+
 /// One element of a rewritten `TJ` array.
 enum Piece {
     Codes(Vec<u8>),
@@ -195,12 +247,14 @@ struct Run<'d> {
 }
 
 impl Run<'_> {
-    /// Copy up to `at`, then write `with` in place of `at..end`.
-    fn replace(&mut self, at: usize, end: usize, with: &[u8]) {
-        self.out
-            .extend_from_slice(self.data.get(self.copied..at).unwrap_or_default());
+    /// Copy up to `at`, then write `with` in place of `at..end`. Places
+    /// come in order; one before what's been written can't be cut.
+    fn replace(&mut self, at: usize, end: usize, with: &[u8]) -> Result<(), Flatten> {
+        let before = self.data.get(self.copied..at).ok_or(Flatten)?;
+        self.out.extend_from_slice(before);
         self.out.extend_from_slice(with);
         self.copied = end;
+        Ok(())
     }
 }
 
@@ -222,13 +276,17 @@ impl<'a> Redactor<'a> {
         let Some(dict) = Name::new(name).and_then(|n| resources.get_font(&n)) else {
             return Rc::new(Metrics::unknown());
         };
+        self.metrics(&dict)
+    }
+
+    fn metrics(&mut self, dict: &Dict<'_>) -> Rc<Metrics> {
         match dict.obj_id() {
             Some(id) => self
                 .fonts
                 .entry(id)
-                .or_insert_with(|| Rc::new(Metrics::read(&dict)))
+                .or_insert_with(|| Rc::new(Metrics::read(dict)))
                 .clone(),
-            None => Rc::new(Metrics::read(&dict)),
+            None => Rc::new(Metrics::read(dict)),
         }
     }
 
@@ -271,20 +329,12 @@ impl<'a> Redactor<'a> {
         // The text position is unknown since the line started: a font that
         // can't be measured showed text.
         let mut lost = false;
-        // The path being built: where it starts, its box, and whether it clips.
-        let mut path: Option<(usize, [f32; 4])> = None;
-        let mut clip = false;
+        // The path being built, kept until it's painted: viewers keep it
+        // across other operators.
+        let mut path = Path::default();
         let mut names = 0u32;
         for op in Ops::new(data) {
             self.work = self.work.checked_sub(1).ok_or(Flatten)?;
-            let is_path = matches!(
-                op.name,
-                b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" | b"W" | b"W*"
-            );
-            if !is_path && !is_paint(op.name) {
-                path = None;
-                clip = false;
-            }
             match op.name {
                 b"q" if saved.len() < MAX_SAVED => saved.push(state.clone()),
                 b"q" => return Err(Flatten),
@@ -388,7 +438,7 @@ impl<'a> Redactor<'a> {
                     if let Some(new) = self.show(&op, &state, &mut tm, &mut lost)? {
                         prefix.extend_from_slice(&new);
                         prefix.push(b'\n');
-                        run.replace(op.span.start, op.span.end, &prefix);
+                        run.replace(op.span.start, op.span.end, &prefix)?;
                         run.cut = true;
                     }
                 }
@@ -402,37 +452,41 @@ impl<'a> Redactor<'a> {
                     if let (b"re", [x, y, w, h]) = (op.name, numbers.as_slice()) {
                         points = quad(state.ctm, [*x, *y, x + w, y + h]).to_vec();
                     }
-                    let (start, mut b) = path.unwrap_or((
-                        op.span.start,
-                        [
-                            f32::INFINITY,
-                            f32::INFINITY,
-                            f32::NEG_INFINITY,
-                            f32::NEG_INFINITY,
-                        ],
-                    ));
+                    let b = path.bounds.get_or_insert([
+                        f32::INFINITY,
+                        f32::INFINITY,
+                        f32::NEG_INFINITY,
+                        f32::NEG_INFINITY,
+                    ]);
                     for (x, y) in points {
-                        b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+                        *b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
                     }
-                    path = Some((start, b));
+                    path.segments += if op.name == b"re" { 4 } else { 1 };
+                    path.spans.push(op.span.clone());
                 }
-                b"W" | b"W*" => clip = true,
-                b"h" => {}
+                b"W" | b"W*" => path.clip = true,
+                b"h" => path.spans.push(op.span.clone()),
                 name if is_paint(name) => {
-                    if let Some((start, b)) = path.take() {
-                        if self.drops(name, b, &state)? {
-                            let mut with = Vec::new();
-                            if clip {
-                                with.extend_from_slice(
-                                    data.get(start..op.span.start).unwrap_or_default(),
-                                );
-                                with.extend_from_slice(b"n\n");
+                    let path = std::mem::take(&mut path);
+                    if let Some(b) = path.bounds {
+                        if self.drops(name, b, path.segments, &state)? {
+                            if path.clip {
+                                // The clip stays: only the painting goes.
+                                run.replace(op.span.start, op.span.end, b"n")?;
+                            } else {
+                                for span in &path.spans {
+                                    run.replace(span.start, span.end, b"")?;
+                                }
+                                run.replace(op.span.start, op.span.end, b"")?;
                             }
-                            run.replace(start, op.span.end, &with);
                             run.cut = true;
                         }
                     }
-                    clip = false;
+                }
+                b"gs" => {
+                    if let Some(Operand::Name(name)) = op.operands.last() {
+                        self.graphics_state(resources, name, &mut state);
+                    }
                 }
                 b"Do" => {
                     if let Some(Operand::Name(name)) = op.operands.last() {
@@ -442,7 +496,7 @@ impl<'a> Redactor<'a> {
                             let mut with = b"/".to_vec();
                             with.extend_from_slice(&new.0);
                             with.extend_from_slice(b" Do");
-                            run.replace(op.span.start, op.span.end, &with);
+                            run.replace(op.span.start, op.span.end, &with)?;
                             run.x_objects.push(new);
                             run.replaced.push(decoded(name));
                             run.cut = true;
@@ -460,7 +514,7 @@ impl<'a> Redactor<'a> {
                 }
                 b"BDC" | b"DP" => {
                     if let Some(new) = without_text(&op, data) {
-                        run.replace(op.span.start, op.span.end, &new);
+                        run.replace(op.span.start, op.span.end, &new)?;
                     }
                 }
                 _ => {}
@@ -510,16 +564,24 @@ impl<'a> Redactor<'a> {
         tm: &mut Matrix,
         lost: &mut bool,
     ) -> Result<Option<Vec<u8>>, Flatten> {
-        let items: Vec<&Operand<'_>> = match op.operands.last() {
-            Some(Operand::Array(items)) if op.name == b"TJ" => items.iter().collect(),
-            Some(s @ Operand::Str(_)) if op.name != b"TJ" => vec![s],
-            _ => return Ok(None),
-        };
         let unknown = Metrics::unknown();
         let font = state.font.as_deref().unwrap_or(&unknown);
         let size = state.size;
         let h = state.scale;
         let place = concat(*tm, state.ctm);
+        let items: Vec<&Operand<'_>> = match op.operands.last() {
+            Some(Operand::Array(items)) if op.name == b"TJ" => items.iter().collect(),
+            Some(s @ Operand::Str(_)) if op.name != b"TJ" => vec![s],
+            // Operands a lenient viewer may still show: as for a font that
+            // can't be measured.
+            _ => {
+                if self.line_meets(place, font, state) {
+                    return Err(Flatten);
+                }
+                *lost = true;
+                return Ok(None);
+            }
+        };
         // Every code, or none when one can't be read.
         let codes: Option<Vec<Vec<super::font::Code>>> = items
             .iter()
@@ -645,7 +707,13 @@ impl<'a> Redactor<'a> {
 
     /// Whether a drawing with box `b` goes: it's mostly under the areas.
     /// Patterns, whose cells may hold anything, can't be cut.
-    fn drops(&self, paint: &[u8], b: [f32; 4], state: &State) -> Result<bool, Flatten> {
+    fn drops(
+        &self,
+        paint: &[u8],
+        b: [f32; 4],
+        segments: usize,
+        state: &State,
+    ) -> Result<bool, Flatten> {
         if paint == b"n" || !b.iter().all(|v| v.is_finite()) {
             return Ok(false);
         }
@@ -658,20 +726,45 @@ impl<'a> Redactor<'a> {
             0.5
         };
         let [x0, y0, x1, y1] = [b[0] - grow, b[1] - grow, b[2] + grow, b[3] + grow];
-        let under: f32 = self
-            .areas
-            .iter()
-            .map(|a| {
-                ((x1.min(a[2]) - x0.max(a[0])).max(0.0)) * ((y1.min(a[3]) - y0.max(a[1])).max(0.0))
-            })
-            .sum();
+        let under = covered([x0, y0, x1, y1], self.areas);
         if under <= 0.0 {
             return Ok(false);
         }
         if (fill && state.fill_pattern) || (stroke && state.stroke_pattern) {
             return Err(Flatten);
         }
-        Ok(under >= MOSTLY * (x1 - x0) * (y1 - y0))
+        if under >= MOSTLY * (x1 - x0) * (y1 - y0) {
+            return Ok(true);
+        }
+        if segments >= DETAILED {
+            return Err(Flatten);
+        }
+        Ok(false)
+    }
+
+    /// Applies what `gs` sets that measuring depends on (8.4.5): the font
+    /// and size, and the line width.
+    fn graphics_state(&mut self, resources: &Resources<'_>, name: &[u8], state: &mut State) {
+        let Some(gs) = resources
+            .ext_g_states
+            .get::<Dict<'_>>(decoded(name).as_slice())
+        else {
+            return;
+        };
+        if let Some(w) = gs.get::<f32>(b"LW") {
+            state.line_width = w;
+        }
+        if let Some(font) = gs.get::<hayro_syntax::object::Array<'_>>(b"Font") {
+            let mut items = font.flex_iter();
+            match (items.next::<Dict<'_>>(), items.next::<f32>()) {
+                (Some(dict), Some(size)) => {
+                    state.font = Some(self.metrics(&dict));
+                    state.size = size;
+                }
+                // A font that can't be read measures nothing.
+                _ => state.font = Some(Rc::new(Metrics::unknown())),
+            }
+        }
     }
 
     /// For `Do`: the name of a rewritten copy of a form drawn under an
@@ -763,8 +856,9 @@ impl<'a> Redactor<'a> {
 
 const HEX: &[u8; 16] = b"0123456789ABCDEF";
 
-/// Content inflates to at most this many 32 KB rounds (1 GB) per stream.
-const CONTENT_LIMIT: usize = 32 * 1024;
+/// Content inflates to at most this many 32 KB rounds (64 MB) per stream;
+/// a larger stream is flattened rather than held in memory.
+const CONTENT_LIMIT: usize = 2048;
 
 /// A content stream's data, decoded strictly: hayro recovers what it can
 /// of damaged Flate data, and content it drops would be copied as it was
@@ -780,12 +874,22 @@ pub(super) fn strict<'a>(stream: &Stream<'a>) -> Result<std::borrow::Cow<'a, [u8
     }) {
         return Err(Flatten);
     }
+    // Flate is measured whole, so it must come first; LZW has no such
+    // check.
+    let later = filters.get(1..).unwrap_or_default();
+    if filters.contains(&Filter::LzwDecode) || later.contains(&Filter::FlateDecode) {
+        return Err(Flatten);
+    }
     if filters.first() == Some(&Filter::FlateDecode)
         && super::lex::inflated_length(&stream.raw_data(), CONTENT_LIMIT).is_none()
     {
         return Err(Flatten);
     }
-    stream.decoded().map_err(|_| Flatten)
+    let data = stream.decoded().map_err(|_| Flatten)?;
+    if data.len() > CONTENT_LIMIT * 32 * 1024 {
+        return Err(Flatten);
+    }
+    Ok(data)
 }
 
 /// A name as written in content, with its `#xx` escapes resolved, as

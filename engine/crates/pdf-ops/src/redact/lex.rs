@@ -392,8 +392,8 @@ fn image_end(entries: &[Operand<'_>], rest: &[u8]) -> Option<usize> {
 }
 
 /// Output an inline image may inflate to, in 32 KB rounds: 4 KB is the
-/// most the spec allows; 64 MB is far past anything a viewer draws.
-const INLINE_LIMIT: usize = 2048;
+/// most the spec allows; 4 MB is far past anything a viewer draws.
+const INLINE_LIMIT: usize = 128;
 
 /// How many bytes of `data` one whole zlib stream takes, inflating at most
 /// `rounds` times 32 KB; none when it's damaged, cut short or larger.
@@ -478,6 +478,17 @@ mod tests {
         assert_eq!(&data[entries[0].2.clone()], b"/ActualText (secret)");
         assert_eq!(&data[entries[1].2.clone()], b"/MCID 3");
         assert_eq!(read[0].0, "BDC");
+    }
+
+    #[test]
+    fn measures_zlib_data_within_a_limit() {
+        let zlib = miniz_oxide::deflate::compress_to_vec_zlib(&[b' '; 100_000], 6);
+        let mut data = zlib.clone();
+        data.extend_from_slice(b" EI");
+        assert_eq!(inflated_length(&data, 4), Some(zlib.len()));
+        // 64 KB of output allowed: too little.
+        assert_eq!(inflated_length(&data, 2), None);
+        assert_eq!(inflated_length(&zlib[..zlib.len() - 4], 4), None);
     }
 
     #[test]

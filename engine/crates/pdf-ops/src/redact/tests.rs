@@ -642,3 +642,121 @@ fn reads_past_inline_images_as_viewers_do() {
     let content = "BI /W 1 /H 1 /BPC 1 /IM true /F /CCF ID \x01 EI";
     assert_eq!(pages_to_flatten(&files(page(content)), &over).unwrap(), [0]);
 }
+
+#[test]
+fn asks_for_a_picture_of_content_it_cant_decode_strictly() {
+    for filter in ["[/ASCII85Decode /FlateDecode]", "/LZWDecode"] {
+        let pdf = build(&[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+            &format!("<< /Filter {filter} /Length 2 >>\nstream\n~>\nendstream"),
+        ]);
+        let over = [area(0.0, 0.0, 5.0, 5.0)];
+        assert_eq!(
+            pages_to_flatten(&files(pdf), &over).unwrap(),
+            [0],
+            "{filter}"
+        );
+    }
+}
+
+#[test]
+fn drops_private_application_data() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /PieceInfo << /App << /Private (Catalog copy) >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /PieceInfo << /App << /Private (Page copy) >> >> >>",
+        &stream("0 0 10 10 re f"),
+    ]);
+    let out = run(pdf, &[area(0.0, 0.0, 5.0, 5.0)]);
+    assert!(!contains(&out, b"Catalog copy") && !contains(&out, b"Page copy"));
+}
+
+#[test]
+fn treats_text_operators_it_cant_read_as_text_of_unknown_width() {
+    let over = [area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])];
+    let pdf = page("BT /F1 10 Tf 20 100 Td (Public Secret Public) TJ ET");
+    assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
+    let pdf = page("BT /F1 10 Tf 20 150 Td (Public Secret Public) TJ ET");
+    assert!(pages_to_flatten(&files(pdf), &over).unwrap().is_empty());
+}
+
+#[test]
+fn removes_drawings_painted_after_other_operators() {
+    let out = run(
+        page("q 60 60 10 10 re 0 0 1 rg f Q"),
+        &[area(50.0, 120.0, 40.0, 40.0)],
+    );
+    assert!(!contains(&out, b"60 60 10 10 re"));
+    assert!(contains(&out, b"0 0 1 rg"));
+}
+
+#[test]
+fn asks_for_a_picture_of_a_detailed_drawing_partly_under_an_area() {
+    // A path of many segments across the page, as text in outlines is.
+    let mut content = String::from("10 100 m");
+    for i in 1..40 {
+        content.push_str(&format!(" {} {} l", 10 + i * 4, 100 + i % 2 * 10));
+    }
+    content.push_str(" f");
+    let over = [area(20.0, 85.0, 20.0, 20.0)];
+    assert_eq!(
+        pages_to_flatten(&files(page(&content)), &over).unwrap(),
+        [0]
+    );
+    // A box partly under it is kept as it is.
+    let pdf = page("10 90 160 20 re f");
+    assert!(pages_to_flatten(&files(pdf), &over).unwrap().is_empty());
+}
+
+#[test]
+fn counts_overlapping_areas_once() {
+    // Two boxes over the same 30% of a background.
+    let areas = [area(0.0, 100.0, 30.0, 100.0), area(0.0, 100.0, 30.0, 100.0)];
+    let out = run(page("0 0 100 100 re f"), &areas);
+    assert!(contains(&out, b"0 0 100 100 re f"));
+}
+
+#[test]
+fn measures_text_in_the_font_a_graphics_state_sets() {
+    // The graphics state sets the size to 20: "Secret" runs from x 40 to 100.
+    let pdf = page_with(
+        "BT /F1 10 Tf /GS1 gs 0 100 Td (Pub Secret Pub) Tj ET",
+        "/ExtGState << /GS1 << /Font [5 0 R 20] >> >>",
+        "",
+        &[],
+    );
+    let out = run(pdf, &[area(41.0, 85.0, 58.0, 12.0)]);
+    assert!(!contains(&out, b"Secret"));
+    assert!(texts(&out).is_none_or(|w| w == ["Pub", "Pub"]));
+}
+
+#[test]
+fn searches_every_kind_of_field_value() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R 7 0 R 8 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [5 0 R 6 0 R] /Contents 4 0 R >>",
+        &stream(""),
+        // A list box's chosen values, and a default value.
+        "<< /Type /Annot /Subtype /Widget /FT /Ch /T (a) /V [(Roe one)] /Opt [(Roe one) (Other)] /Rect [10 10 20 20] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (b) /DV (Roe two) /Rect [30 10 40 20] >>",
+        // No widget on any page.
+        "<< /FT /Tx /T (c) /V (Roe three) >>",
+        "<< /FT /Tx /T (d) /V (Kept value) >>",
+    ]);
+    let terms = ["roe"];
+    let areas = [area(150.0, 0.0, 5.0, 5.0)];
+    let out = redact(
+        &files(pdf),
+        &Redaction {
+            terms: &terms,
+            ..plain(&areas)
+        },
+    )
+    .unwrap();
+    qpdf_check(&out);
+    assert!(!contains(&out, b"Roe"));
+    assert!(contains(&out, b"Kept value"));
+}

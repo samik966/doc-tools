@@ -641,7 +641,8 @@ impl<'a> Importer<'a> {
         let mut out = pdf.stream(target, &data);
         for (key, value) in dict.entries() {
             match key.as_ref() {
-                b"Length" | b"Filter" | b"DecodeParms" | b"DL" => {}
+                // Private application data may hold the content as it was.
+                b"Length" | b"Filter" | b"DecodeParms" | b"DL" | b"PieceInfo" => {}
                 b"Resources" if !x_objects.is_empty() => {}
                 _ => write_value(out.insert(Name(key.as_ref())), value, &mut ctx),
             }
