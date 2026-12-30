@@ -118,7 +118,8 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
         .collect();
     let mut removed = annotations(&src, &plans, &blank, &terms, redaction.clean);
     let replaced: HashSet<usize> = pictures.keys().copied().collect();
-    removed.objects.extend(orphans(&src, &plans, &replaced));
+    let orphaned = orphans(&src, &plans, &replaced, &removed);
+    removed.objects.extend(orphaned);
     for plan in plans {
         let boxes = boxes(&plan.areas, redaction.color);
         if let Some(&(n, image)) = pictures.get(&plan.index) {
@@ -406,7 +407,12 @@ fn plan(src: &Source, areas: &[Area]) -> Vec<Plan> {
 /// forms, everything a flattened or blank page drew) and nothing else in
 /// the output draws: left out, they aren't carried along by resource
 /// dictionaries pages share.
-fn orphans(src: &Source, plans: &[Plan], replaced: &HashSet<usize>) -> HashSet<ObjectIdentifier> {
+fn orphans(
+    src: &Source,
+    plans: &[Plan],
+    replaced: &HashSet<usize>,
+    removed: &Removed,
+) -> HashSet<ObjectIdentifier> {
     let pages = src.pages();
     let refs =
         |dict: &Dict<'_>, names: &mut dyn Iterator<Item = &Vec<u8>>| -> Vec<ObjectIdentifier> {
@@ -505,14 +511,25 @@ fn orphans(src: &Source, plans: &[Plan], replaced: &HashSet<usize>) -> HashSet<O
                 Err(Flatten) => used.all(src, page.resources()),
             },
         }
-        // Appearances and icons, for what they draw; without resources of
-        // their own, they may draw by the form's default resources.
-        for annot in page
-            .raw()
-            .get::<Array<'_>>(b"Annots")
+        // Appearances and icons of the annotations that stay, for what
+        // they draw; without resources of their own, they may draw by the
+        // form's default resources.
+        let gone: &[usize] = removed
+            .places
             .iter()
-            .flat_map(|a| a.filter_iter::<Dict<'_>>())
-        {
+            .find(|(i, _)| *i == index)
+            .map_or(&[], |(_, at)| at.as_slice());
+        let annots = page.raw().get::<Array<'_>>(b"Annots");
+        for (at, item) in annots.iter().flat_map(|a| a.raw_iter()).enumerate() {
+            let annot = match item {
+                MaybeRef::Ref(r) if removed.objects.contains(&r.into()) => continue,
+                MaybeRef::Ref(r) => src.xref().get::<Dict<'_>>(r.into()),
+                MaybeRef::NotRef(Object::Dict(d)) if !gone.contains(&at) => Some(d),
+                MaybeRef::NotRef(_) => None,
+            };
+            let Some(annot) = annot else {
+                continue;
+            };
             for stream in appearances(&annot) {
                 used.form(src, &stream, defaults.as_ref(), 0);
             }
@@ -733,9 +750,11 @@ impl Drawn {
         if !self.forms.insert((stream.obj_id(), names)) {
             return;
         }
-        match stream.decoded() {
+        // As page content is read: what doesn't decode whole may draw
+        // anything.
+        match page::strict(stream) {
             Ok(data) => self.scan(src, &data, &resources, depth),
-            Err(_) => self.all(src, &resources),
+            Err(Flatten) => self.all(src, &resources),
         }
     }
 }
@@ -893,6 +912,13 @@ fn field_mentions(d: &Dict<'_>, terms: &[String]) -> bool {
         .any(|value| value_mentions(&value, terms, 0))
 }
 
+/// Whether a name mentions a term: named destinations of PDF 1.1 are
+/// names. Other names (a check box's state) aren't text shown.
+fn name_mentions(name: &[u8], terms: &[String]) -> bool {
+    let text = String::from_utf8_lossy(name).to_lowercase();
+    terms.iter().any(|t| text.contains(t.as_str()))
+}
+
 /// Whether a text string, a text stream (rich text), or an array of them
 /// (choice values and options) mentions a term.
 fn value_mentions(value: &Object<'_>, terms: &[String], depth: usize) -> bool {
@@ -902,11 +928,6 @@ fn value_mentions(value: &Object<'_>, terms: &[String], depth: usize) -> bool {
             let text = String::from_utf8_lossy(&data).to_lowercase();
             terms.iter().any(|t| text.contains(t.as_str()))
         }),
-        // Named destinations of PDF 1.1 are names.
-        Object::Name(name) => {
-            let text = String::from_utf8_lossy(name.as_ref()).to_lowercase();
-            terms.iter().any(|t| text.contains(t.as_str()))
-        }
         Object::Array(items) if depth < 2 => items
             .filter_iter::<Object<'_>>()
             .any(|item| value_mentions(&item, terms, depth + 1)),
@@ -1191,7 +1212,8 @@ fn action_mentions(dict: &Dict<'_>, terms: &[String]) -> bool {
     // A destination is named by a name or a string; an explicit one, an
     // array, names only how it fits the page.
     let destination = |d: &Dict<'_>, key: &[u8]| match d.get::<Object<'_>>(key) {
-        Some(v @ (Object::Name(_) | Object::String(_))) => value_mentions(&v, terms, 0),
+        Some(Object::Name(name)) => name_mentions(&name, terms),
+        Some(v @ Object::String(_)) => value_mentions(&v, terms, 0),
         _ => false,
     };
     destination(dict, b"Dest")
@@ -1400,7 +1422,7 @@ fn dests_mention(src: &Source, terms: &[String]) -> bool {
         .xref()
         .get::<Dict<'_>>(src.xref().root_id())
         .and_then(|c| c.get::<Dict<'_>>(b"Dests"));
-    dests.is_some_and(|d| d.keys().any(|k| value_mentions(&Object::Name(k), terms, 0)))
+    dests.is_some_and(|d| d.keys().any(|k| name_mentions(&k, terms)))
 }
 
 /// Whether a name tree (7.9.6) has a key that mentions a term; one too

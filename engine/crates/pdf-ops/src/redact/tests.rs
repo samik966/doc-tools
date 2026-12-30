@@ -1589,3 +1589,120 @@ fn keeps_pages_whose_forms_without_resources_dont_read_away_from_areas() {
     let over = [area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])];
     assert!(pages_to_flatten(&files(pdf), &over).unwrap().is_empty());
 }
+
+/// A 200 × 200 page drawing `content` with `/F1` (as `page`) and the fonts
+/// in `fonts`, objects numbered from 6.
+fn page_with_fonts(content: &str, fonts: &str, extra: &[&str]) -> Vec<u8> {
+    let widths = vec!["500"; 95].join(" ");
+    let font = format!(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /LastChar 126 /Widths [{widths}] >>"
+    );
+    let page = format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 5 0 R {fonts} >> >> /Contents 4 0 R >>"
+    );
+    let mut objects: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        page,
+        stream(content),
+        font,
+    ];
+    objects.extend(extra.iter().map(|o| o.to_string()));
+    let refs: Vec<&str> = objects.iter().map(String::as_str).collect();
+    build(&refs)
+}
+
+#[test]
+fn asks_for_a_picture_when_text_after_lost_text_runs_another_way() {
+    let pdf = page_with_fonts(
+        "BT /V1 12 Tf 100 150 Td <00010002> Tj /F1 10 Tf (Secret) Tj ET",
+        "/V1 6 0 R",
+        &["<< /Type /Font /Subtype /Type0 /Encoding /Identity-V /DescendantFonts [<< /DW 1000 >>] >>"],
+    );
+    let over = [area(150.0, 140.0, 20.0, 10.0)];
+    assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
+}
+
+#[test]
+fn reads_the_font_and_size_from_the_last_operands_as_viewers_do() {
+    let content = "BT /F1 30 Tf 20 100 Td /X /F1 10 Tf (Public Secret Public) Tj ET";
+    let out = run(
+        page(content),
+        &[area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])],
+    );
+    assert_eq!(texts(&out).unwrap(), ["Public", "Public"]);
+    let malformed = "BT /F1 10 Tf 20 100 Td 7 Tf (Public) Tj ET";
+    let over = [area(150.0, 10.0, 5.0, 5.0)];
+    assert_eq!(
+        pages_to_flatten(&files(page(malformed)), &over).unwrap(),
+        [0]
+    );
+}
+
+#[test]
+fn asks_for_a_picture_of_type3_text_that_can_t_be_measured() {
+    let pdf = page_with_fonts(
+        "BT /T3 12 Tf 20 100 Td (a) Tj ET",
+        "/T3 6 0 R",
+        &["<< /Type /Font /Subtype /Type3 /FontMatrix [0.001 0 0 0.001 0 5] /FontBBox [0 0 1000 1000] /CharProcs << >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] >>"],
+    );
+    let over = [area(20.0, 10.0, 20.0, 20.0)];
+    assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
+}
+
+#[test]
+fn leaves_out_what_only_removed_annotations_draw() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources 5 0 R /Contents 6 0 R /Annots [9 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources 5 0 R /Contents 7 0 R >>",
+        "<< /XObject << /Im1 8 0 R >> >>",
+        &stream("q 1 0 0 1 20 40 cm /Im1 Do Q"),
+        &stream(""),
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 25 >>\nstream\n0 0 10 10 re f % Sign!!\nendstream",
+        "<< /Type /Annot /Subtype /Stamp /Rect [20 40 30 50] /AP << /N 10 0 R >> >>",
+        "<< /BBox [0 0 10 10] /Resources 5 0 R /Length 7 >>\nstream\n/Im1 Do\nendstream",
+    ]);
+    let out = flattened(pdf);
+    assert!(!contains(&out, b"Sign!!"));
+}
+
+#[test]
+fn keeps_what_forms_that_dont_decode_whole_may_draw() {
+    let pdf = shared(
+        "<< /XObject << /Im1 8 0 R /Fm0 9 0 R >> >>",
+        "q 1 0 0 1 20 40 cm /Im1 Do Q",
+        &stream("/Fm0 Do"),
+        "",
+        &[
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 25 >>\nstream\n0 0 10 10 re f % Kept!!\nendstream",
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Filter [/ASCIIHexDecode /FlateDecode] /Length 37 >>\nstream\n789c335030503004c2a2548534000e7702a0>\nendstream",
+        ],
+    );
+    let out = flattened(pdf);
+    assert!(contains(&out, b"Kept!!"));
+}
+
+#[test]
+fn keeps_fields_whose_state_names_a_term() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [5 0 R] >>",
+        &stream(""),
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /T (agree) /V /Yes /AS /Yes /Rect [10 10 20 20] >>",
+    ]);
+    let terms = ["yes"];
+    let areas = [area(150.0, 0.0, 5.0, 5.0)];
+    let out = redact(
+        &files(pdf),
+        &Redaction {
+            terms: &terms,
+            ..plain(&areas)
+        },
+    )
+    .unwrap();
+    qpdf_check(&out);
+    assert!(contains(&out, b"(agree)"));
+}

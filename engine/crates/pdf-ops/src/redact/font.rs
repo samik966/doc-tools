@@ -19,6 +19,8 @@ pub(super) struct Metrics {
     /// of size, besides its advance: Type 3 glyphs paint anywhere in the
     /// font's box.
     pub(super) reach: (f32, f32),
+    /// Glyphs may paint anywhere: a Type 3 font that can't be measured.
+    pub(super) anywhere: bool,
 }
 
 /// Which way a font writes.
@@ -75,6 +77,15 @@ impl Metrics {
             descent: UNKNOWN.1,
             writing: Writing::Across,
             reach: (0.0, 0.0),
+            anywhere: false,
+        }
+    }
+
+    /// Metrics of glyphs that may paint anywhere.
+    pub(super) fn anywhere() -> Self {
+        Self {
+            anywhere: true,
+            ..Self::unknown()
         }
     }
 
@@ -91,7 +102,7 @@ impl Metrics {
         }
         match subtype.as_deref() {
             Some(b"Type0") => composite(font),
-            Some(b"Type3") => type3(font),
+            Some(b"Type3") => type3(font).or_else(|| Some(Self::anywhere())),
             _ => simple(font),
         }
         .unwrap_or_else(Metrics::unknown)
@@ -215,6 +226,7 @@ fn simple(font: &Dict<'_>) -> Option<Metrics> {
         descent,
         writing: Writing::Across,
         reach: (0.0, 0.0),
+        anywhere: false,
     })
 }
 
@@ -244,6 +256,7 @@ fn type3(font: &Dict<'_>) -> Option<Metrics> {
         descent: y0.min(-0.2),
         writing: Writing::Across,
         reach,
+        anywhere: false,
     })
 }
 
@@ -307,6 +320,7 @@ fn composite(font: &Dict<'_>) -> Option<Metrics> {
         descent,
         writing: Writing::Across,
         reach: (0.0, 0.0),
+        anywhere: false,
     })
 }
 

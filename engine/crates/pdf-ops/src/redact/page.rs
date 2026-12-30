@@ -416,8 +416,8 @@ impl<'a> Redactor<'a> {
         let (mut in_text, mut strays) = (false, false);
         let (mut tm, mut tlm) = (IDENTITY, IDENTITY);
         // The text position is unknown since the line started: a font that
-        // can't be measured showed text.
-        let mut lost = false;
+        // can't be measured showed text, with the pen running this way.
+        let mut lost: Option<Writing> = None;
         // The path being built, kept until it's painted: viewers keep it
         // across other operators.
         let mut path = Path::default();
@@ -465,16 +465,22 @@ impl<'a> Redactor<'a> {
                     in_text = true;
                     tm = IDENTITY;
                     tlm = IDENTITY;
-                    lost = false;
+                    lost = None;
                 }
                 b"ET" => in_text = false,
                 b"Tf" => {
+                    // Viewers read the last two operands.
+                    let last = op.operands.len().saturating_sub(2);
                     if let (Some(Operand::Name(name)), Some(size)) = (
-                        op.operands.first(),
-                        op.operands.get(1).and_then(Operand::number),
+                        op.operands.get(last),
+                        op.operands.get(last + 1).and_then(Operand::number),
                     ) {
                         state.font = Some(self.font(resources, name));
                         state.size = size;
+                    } else {
+                        // Which font and size viewers make of it isn't
+                        // known: its text could be anywhere.
+                        state.font = Some(Rc::new(Metrics::anywhere()));
                     }
                 }
                 b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Ts" => {
@@ -495,30 +501,31 @@ impl<'a> Redactor<'a> {
                         }
                         tlm = concat([1.0, 0.0, 0.0, 1.0, x, y], tlm);
                         tm = tlm;
-                        lost = false;
+                        lost = None;
                     }
                 }
                 b"Tm" => {
                     if let Some(m) = op.numbers::<6>() {
                         tlm = m;
                         tm = m;
-                        lost = false;
+                        lost = None;
                     }
                 }
                 b"T*" => {
                     tlm = concat([1.0, 0.0, 0.0, 1.0, 0.0, -state.leading], tlm);
                     tm = tlm;
-                    lost = false;
+                    lost = None;
                 }
                 b"Tj" | b"TJ" | b"'" | b"\"" => {
                     let mut prefix = Vec::new();
                     if op.name != b"Tj" && op.name != b"TJ" {
                         if op.name == b"\"" {
+                            let last = op.operands.len().saturating_sub(3);
                             let spacing = op
                                 .operands
-                                .first()
+                                .get(last)
                                 .and_then(Operand::number)
-                                .zip(op.operands.get(1).and_then(Operand::number));
+                                .zip(op.operands.get(last + 1).and_then(Operand::number));
                             if let Some((aw, ac)) = spacing {
                                 state.word_spacing = aw;
                                 state.char_spacing = ac;
@@ -531,7 +538,7 @@ impl<'a> Redactor<'a> {
                         prefix.extend_from_slice(b"T* ");
                         tlm = concat([1.0, 0.0, 0.0, 1.0, 0.0, -state.leading], tlm);
                         tm = tlm;
-                        lost = false;
+                        lost = None;
                     }
                     if let Some(new) = self.show(&op, &state, &mut tm, &mut lost)? {
                         prefix.extend_from_slice(&new);
@@ -674,13 +681,20 @@ impl<'a> Redactor<'a> {
         op: &Op<'_>,
         state: &State,
         tm: &mut Matrix,
-        lost: &mut bool,
+        lost: &mut Option<Writing>,
     ) -> Result<Option<Vec<u8>>, Flatten> {
         let unknown = Metrics::unknown();
         let font = state.font.as_deref().unwrap_or(&unknown);
         let size = state.size;
         let h = state.scale;
         let place = concat(*tm, state.ctm);
+        // The pen ran another way, or either way, from where it was lost:
+        // the glyphs could be anywhere.
+        if lost.is_some_and(|w| w != font.writing || w == Writing::Unknown)
+            && !self.areas.is_empty()
+        {
+            return Err(Flatten);
+        }
         let items: Vec<&Operand<'_>> = match op.operands.last() {
             Some(Operand::Array(items)) if op.name == b"TJ" => items.iter().collect(),
             Some(s @ Operand::Str(_)) if op.name != b"TJ" => vec![s],
@@ -690,7 +704,7 @@ impl<'a> Redactor<'a> {
                 if self.line_meets(place, font, state) {
                     return Err(Flatten);
                 }
-                *lost = true;
+                *lost = Some(font.writing);
                 return Ok(None);
             }
         };
@@ -711,13 +725,13 @@ impl<'a> Redactor<'a> {
                 _ => Some(Vec::new()),
             })
             .collect();
-        let Some(codes) = codes.filter(|_| !*lost) else {
+        let Some(codes) = codes.filter(|_| lost.is_none()) else {
             // Where the glyphs fall along the line isn't known: the line as
             // a whole must clear the areas.
             if self.line_meets(place, font, state) {
                 return Err(Flatten);
             }
-            *lost = true;
+            *lost = Some(font.writing);
             return Ok(None);
         };
         let mut pieces: Vec<Piece> = Vec::new();
@@ -799,6 +813,9 @@ impl<'a> Redactor<'a> {
     /// Whether the line text at `place` is on meets an area, wherever along
     /// it the glyphs are.
     fn line_meets(&self, place: Matrix, font: &Metrics, state: &State) -> bool {
+        if font.anywhere {
+            return !self.areas.is_empty();
+        }
         let Some(inverse) = invert(place) else {
             return !self.areas.is_empty();
         };
@@ -1120,8 +1137,9 @@ fn is_paint(name: &[u8]) -> bool {
 /// A marked-content operation without the text it carries for its content
 /// (`ActualText`, `Alt`, `E`, 14.9): none when it carries none.
 fn without_text(op: &Op<'_>, data: &[u8]) -> Option<Vec<u8>> {
+    let last = op.operands.len().saturating_sub(2);
     let (Some(Operand::Name(tag)), Some(Operand::Dict(entries))) =
-        (op.operands.first(), op.operands.get(1))
+        (op.operands.get(last), op.operands.get(last + 1))
     else {
         return None;
     };
