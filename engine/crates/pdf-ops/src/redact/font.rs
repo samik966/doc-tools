@@ -13,9 +13,19 @@ pub(super) struct Metrics {
     /// Above and below the baseline, per unit of font size.
     pub(super) ascent: f32,
     pub(super) descent: f32,
-    /// Written down the page (9.7.4.3): never measured here, and its
-    /// glyphs run along a column, not a line.
-    pub(super) vertical: bool,
+    /// How the glyphs run (9.7.4.3).
+    pub(super) writing: Writing,
+}
+
+/// Which way a font writes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Writing {
+    Across,
+    /// Down the page: never measured here, and its glyphs run along a
+    /// column, not a line.
+    Down,
+    /// Either: a CMap built on one not read here.
+    Unknown,
 }
 
 #[derive(Debug)]
@@ -59,17 +69,20 @@ impl Metrics {
             kind: Kind::Unknown,
             ascent: UNKNOWN.0,
             descent: UNKNOWN.1,
-            vertical: false,
+            writing: Writing::Across,
         }
     }
 
     pub(super) fn read(font: &Dict<'_>) -> Self {
         let subtype = font.get::<Name<'_>>(b"Subtype");
-        if subtype.as_deref() == Some(b"Type0") && vertical(font) {
-            return Self {
-                vertical: true,
-                ..Self::unknown()
-            };
+        if subtype.as_deref() == Some(b"Type0") {
+            let writing = writing(font);
+            if writing != Writing::Across {
+                return Self {
+                    writing,
+                    ..Self::unknown()
+                };
+            }
         }
         match subtype.as_deref() {
             Some(b"Type0") => composite(font),
@@ -190,7 +203,7 @@ fn simple(font: &Dict<'_>) -> Option<Metrics> {
         },
         ascent,
         descent,
-        vertical: false,
+        writing: Writing::Across,
     })
 }
 
@@ -215,18 +228,44 @@ fn type3(font: &Dict<'_>) -> Option<Metrics> {
         },
         ascent: y1.max(0.75),
         descent: y0.min(-0.2),
-        vertical: false,
+        writing: Writing::Across,
     })
 }
 
-/// Whether a composite font writes down the page: a predefined `-V` CMap,
-/// or an embedded one with `/WMode 1`.
-fn vertical(font: &Dict<'_>) -> bool {
-    match font.get::<Object<'_>>(b"Encoding") {
-        Some(Object::Name(n)) => n.ends_with(b"-V"),
-        Some(Object::Stream(s)) => s.dict().get::<i32>(b"WMode") == Some(1),
-        _ => false,
+/// Which way a composite font writes: down with a predefined `-V` CMap
+/// or an embedded one with `/WMode 1`, unknown with an embedded one
+/// built on another.
+fn writing(font: &Dict<'_>) -> Writing {
+    let stream = match font.get::<Object<'_>>(b"Encoding") {
+        Some(Object::Name(n)) if n.ends_with(b"-V") => return Writing::Down,
+        Some(Object::Stream(s)) => s,
+        _ => return Writing::Across,
+    };
+    let dict = stream.dict();
+    if dict.get::<i32>(b"WMode").is_some_and(|m| m != 0) {
+        return Writing::Down;
     }
+    let Ok(data) = stream.decoded() else {
+        return Writing::Unknown;
+    };
+    let mut writing = if dict.contains_key(b"UseCMap") {
+        Writing::Unknown
+    } else {
+        Writing::Across
+    };
+    for op in Ops::new(&data) {
+        match op.name {
+            b"usecmap" => writing = Writing::Unknown,
+            b"def"
+                if op.operands.first() == Some(&Operand::Name(b"WMode"))
+                    && op.numbers::<1>().is_some_and(|[m]| m != 0.0) =>
+            {
+                return Writing::Down;
+            }
+            _ => {}
+        }
+    }
+    writing
 }
 
 /// A composite font, written across: Identity-H, or an embedded CMap.
@@ -251,7 +290,7 @@ fn composite(font: &Dict<'_>) -> Option<Metrics> {
         },
         ascent,
         descent,
-        vertical: false,
+        writing: Writing::Across,
     })
 }
 
@@ -342,7 +381,12 @@ fn cid_widths(font: &Dict<'_>) -> Option<Vec<(u32, u32, f32)>> {
     let Some(w) = font.get::<Array<'_>>(b"W") else {
         return Some(ranges);
     };
-    let mut items = w.iter::<Object<'_>>();
+    // One that doesn't resolve would shift the widths after it.
+    let all: Vec<Object<'_>> = w.iter::<Object<'_>>().collect();
+    if all.len() != w.raw_iter().count() {
+        return None;
+    }
+    let mut items = all.into_iter();
     while let Some(first) = items.next() {
         let Object::Number(first) = first else {
             return None;
@@ -447,6 +491,31 @@ mod tests {
             &[cmap],
             |m| assert_eq!(m.code(&[0, 1]), None),
         );
+    }
+
+    #[test]
+    fn leaves_composite_widths_with_a_missing_object_unknown() {
+        with_font(
+            "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [<< /W [1 [500 500] 9 0 R [250 250]] >>] >>",
+            &[],
+            |m| assert_eq!(m.code(&[0, 1]), None),
+        );
+    }
+
+    #[test]
+    fn reads_the_writing_mode_a_cmap_sets() {
+        let cmap = |body: &str| format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len());
+        let font =
+            "<< /Type /Font /Subtype /Type0 /Encoding 4 0 R /DescendantFonts [<< /DW 500 >>] >>";
+        let down = cmap(
+            "/WMode 1 def begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange endcmap",
+        );
+        with_font(font, &[&down], |m| assert_eq!(m.writing, Writing::Down));
+        let based = cmap("/Base usecmap begincmap endcmap");
+        with_font(font, &[&based], |m| assert_eq!(m.writing, Writing::Unknown));
+        let across =
+            cmap("begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange endcmap");
+        with_font(font, &[&across], |m| assert_eq!(m.writing, Writing::Across));
     }
 
     #[test]

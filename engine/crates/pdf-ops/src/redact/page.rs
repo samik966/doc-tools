@@ -5,7 +5,7 @@
 //! an area, text whose glyphs can't be measured, patterns, forms nested
 //! too deep, asks for the page to become a picture instead.
 
-use super::font::Metrics;
+use super::font::{Metrics, Writing};
 use super::lex::{Op, Operand, Ops};
 use hayro_syntax::object::{Dict, Name, Object, ObjectIdentifier, Stream};
 use hayro_syntax::page::Resources;
@@ -697,10 +697,10 @@ impl<'a> Redactor<'a> {
         let Some(inverse) = invert(place) else {
             return !self.areas.is_empty();
         };
-        if font.vertical {
+        if font.writing != Writing::Across {
             // Down a column around the origin, a glyph wide each side.
             let reach = state.size.abs();
-            return self.areas.iter().any(|&[x0, y0, x1, y1]| {
+            let column = self.areas.iter().any(|&[x0, y0, x1, y1]| {
                 let xs = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|p| apply(inverse, p).0);
                 let (l, h) = xs
                     .iter()
@@ -709,6 +709,9 @@ impl<'a> Redactor<'a> {
                     });
                 h >= -reach && l <= reach
             });
+            if column || font.writing == Writing::Down {
+                return column;
+            }
         }
         let (a, b) = (
             state.rise + state.size * font.descent,
@@ -955,7 +958,7 @@ fn inherited(
 
 /// The components of colour space `name` in `resources` (8.6), for an
 /// inline image's data length.
-fn components(resources: &Resources<'_>, name: &[u8]) -> Option<usize> {
+pub(super) fn components(resources: &Resources<'_>, name: &[u8]) -> Option<usize> {
     let space = resources
         .color_spaces
         .get::<Object<'_>>(decoded(name).as_slice())?;

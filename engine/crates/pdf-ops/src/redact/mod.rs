@@ -177,10 +177,10 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
     } else if !terms.is_empty() {
         catalog_skip.push(b"Metadata");
     }
-    let outline = if terms.is_empty() {
+    let outline = if terms.is_empty() && !redaction.clean {
         Some(Outline::default())
     } else {
-        outline(&src, &terms)
+        outline(&src, &terms, redaction.clean)
     };
     // An outline that can't be read can't be searched: it goes whole.
     if outline.is_none() {
@@ -213,7 +213,7 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
         importer.leave_out_annots(index, places);
     }
     if let Some(outline) = outline {
-        if !outline.gone.is_empty() {
+        if !outline.gone.is_empty() || outline.scripts {
             importer.leave_out(outline.gone);
             for (id, links) in outline.links {
                 let entries = links
@@ -436,46 +436,68 @@ fn orphans(src: &Source, plans: &[Plan], replaced: &HashSet<usize>) -> HashSet<O
             Some(Outcome::Blank | Outcome::Flatten) => {}
             Some(Outcome::Edited(rewrite, forms)) => {
                 used.scan(src, &rewrite.data, page.resources(), 0);
+                // A copy without resources of its own draws by the names of
+                // whichever of these drew it.
+                let mut scopes = vec![page.resources().clone()];
+                scopes.extend(
+                    forms
+                        .iter()
+                        .filter_map(|f| form_resources(f.source))
+                        .map(hayro_syntax::page::Resources::new),
+                );
                 for form in forms {
-                    let own = form_resources(form.source)
-                        .map(hayro_syntax::page::Resources::new)
-                        .unwrap_or_else(|| page.resources().clone());
-                    used.scan(src, &form.data, &own, 0);
+                    match form_resources(form.source) {
+                        Some(own) => {
+                            let own = hayro_syntax::page::Resources::new(own);
+                            used.scan(src, &form.data, &own, 0);
+                        }
+                        None => {
+                            for scope in &scopes {
+                                used.scan(src, &form.data, scope, 0);
+                            }
+                        }
+                    }
                 }
             }
             _ => match contents(src, page.raw()) {
                 Ok(Some(data)) => used.scan(src, &data, page.resources(), 0),
                 Ok(None) => {}
-                Err(Flatten) => used.all(page.resources()),
+                Err(Flatten) => used.all(src, page.resources()),
             },
         }
+        // Appearances and icons, with all they could draw.
         for annot in page
             .raw()
             .get::<Array<'_>>(b"Annots")
             .iter()
             .flat_map(|a| a.iter::<Dict<'_>>())
         {
-            let Some(ap) = annot.get::<Dict<'_>>(b"AP") else {
-                continue;
-            };
-            for key in [b"N".as_slice(), b"R", b"D"] {
-                let streams: Vec<Stream<'_>> = match ap.get::<Object<'_>>(key) {
-                    Some(Object::Stream(s)) => vec![s],
-                    Some(Object::Dict(states)) => states
-                        .keys()
-                        .filter_map(|k| states.get::<Stream<'_>>(k.as_ref()))
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                for stream in streams {
-                    used.form(src, &stream, None, 0);
+            for key in [b"AP".as_slice(), b"MK"] {
+                if let Some(entry) = annot.get_raw::<Object<'_>>(key) {
+                    used.reach(src, entry);
                 }
             }
         }
     }
+    // Appearances may draw by the form's default resources.
+    let defaults = src
+        .xref()
+        .get::<Dict<'_>>(src.xref().root_id())
+        .and_then(|c| c.get::<Dict<'_>>(b"AcroForm"))
+        .and_then(|f| f.get_raw::<Object<'_>>(b"DR"));
+    if let Some(dr) = defaults {
+        used.reach(src, dr);
+    }
+    if used.full {
+        return HashSet::new();
+    }
     candidates.retain(|id| !used.ids.contains(id));
     candidates
 }
+
+/// Past this many objects marked used, the scan stops and nothing is
+/// left out.
+const MAX_REACHED: usize = 1_000_000;
 
 /// XObjects content draws, through forms.
 #[derive(Default)]
@@ -483,21 +505,57 @@ struct Drawn {
     ids: HashSet<ObjectIdentifier>,
     /// Forms read, with the XObjects of the resources they inherit.
     forms: HashSet<(ObjectIdentifier, Names)>,
+    /// The scan stopped at [`MAX_REACHED`].
+    full: bool,
 }
 
 /// XObject names and what they refer to.
 type Names = Vec<(Vec<u8>, ObjectIdentifier)>;
 
 impl Drawn {
-    /// Everything `resources` holds, for content that can't be read.
-    fn all(&mut self, resources: &hayro_syntax::page::Resources<'_>) {
-        let x = &resources.x_objects;
-        let names: Vec<Vec<u8>> = x.keys().map(|k| k.to_vec()).collect();
-        self.ids.extend(
-            names
-                .iter()
-                .filter_map(|n| x.get_ref(n.as_slice()).map(ObjectIdentifier::from)),
-        );
+    /// Everything `resources` holds, and all it reaches, for content that
+    /// can't be read.
+    fn all(&mut self, src: &Source, resources: &hayro_syntax::page::Resources<'_>) {
+        for dict in [
+            &resources.x_objects,
+            &resources.patterns,
+            &resources.ext_g_states,
+            &resources.fonts,
+            &resources.shadings,
+            &resources.color_spaces,
+            &resources.properties,
+        ] {
+            self.reach(src, MaybeRef::NotRef(Object::Dict(dict.clone())));
+        }
+    }
+
+    /// Every object `item` refers to, directly or through others.
+    fn reach(&mut self, src: &Source, item: MaybeRef<Object<'_>>) {
+        let mut stack = vec![item];
+        while let Some(item) = stack.pop() {
+            let object = match item {
+                MaybeRef::Ref(r) => {
+                    if self.ids.len() >= MAX_REACHED {
+                        self.full = true;
+                        return;
+                    }
+                    if !self.ids.insert(r.into()) {
+                        continue;
+                    }
+                    match src.xref().get::<Object<'_>>(r.into()) {
+                        Some(object) => object,
+                        None => continue,
+                    }
+                }
+                MaybeRef::NotRef(object) => object,
+            };
+            match object {
+                Object::Dict(d) => stack.extend(d.entries().map(|(_, v)| v)),
+                Object::Stream(s) => stack.extend(s.dict().entries().map(|(_, v)| v)),
+                Object::Array(a) => stack.extend(a.raw_iter()),
+                _ => {}
+            }
+        }
     }
 
     /// The XObjects `data` draws with `resources`, through forms, and
@@ -510,7 +568,8 @@ impl Drawn {
         resources: &hayro_syntax::page::Resources<'_>,
         depth: u32,
     ) {
-        for op in lex::Ops::new(data) {
+        let spaces = |name: &[u8]| page::components(resources, name);
+        for op in lex::Ops::with_spaces(data, &spaces) {
             let (b"Do", Some(lex::Operand::Name(name))) = (op.name, op.operands.last()) else {
                 continue;
             };
@@ -581,8 +640,9 @@ impl Drawn {
         let Some(resources) = own.or_else(|| inherited.cloned()) else {
             return;
         };
+        self.ids.insert(stream.obj_id());
         if depth > 16 {
-            self.all(&resources);
+            self.all(src, &resources);
             return;
         }
         let names = if inherits {
@@ -598,7 +658,7 @@ impl Drawn {
         }
         match stream.decoded() {
             Ok(data) => self.scan(src, &data, &resources, depth),
-            Err(_) => self.all(&resources),
+            Err(_) => self.all(src, &resources),
         }
     }
 }
@@ -892,15 +952,7 @@ fn annotations(
             if removed.objects.contains(&id) || !seen.insert(id) {
                 break;
             }
-            // Additional actions go; an action goes only when it runs a
-            // script, so links keep their targets.
-            let mut entries: Vec<(&[u8], Option<Value>)> = Vec::new();
-            if dict.contains_key(b"AA") {
-                entries.push((b"AA", None));
-            }
-            if runs_script(&dict) {
-                entries.push((b"A", None));
-            }
+            let entries = script_entries(&dict);
             if !entries.is_empty() {
                 removed.scripts.push((id, entries));
             }
@@ -913,12 +965,48 @@ fn annotations(
             (id, dict) = (parent.into(), next);
         }
     }
+    // Fields that stay without a kept widget.
+    if clean {
+        let objects = &removed.objects;
+        let scripts = &mut removed.scripts;
+        walk_fields(src, |id, field| {
+            if objects.contains(&id) {
+                return false;
+            }
+            if seen.insert(id) {
+                let entries = script_entries(field);
+                if !entries.is_empty() {
+                    scripts.push((id, entries));
+                }
+            }
+            true
+        });
+    }
     removed
 }
 
 /// Leave out the fields of `/AcroForm /Fields` that mention a term, with
 /// everything below them.
 fn form_fields(src: &Source, terms: &[String], out: &mut HashSet<ObjectIdentifier>) {
+    let mut gone = Vec::new();
+    walk_fields(src, |id, field| {
+        if out.contains(&id) {
+            return false;
+        }
+        if field_mentions(field, terms) {
+            gone.push(id);
+            return false;
+        }
+        true
+    });
+    for id in gone {
+        subtree(src, id, out);
+    }
+}
+
+/// Calls `visit` on each field of `/AcroForm /Fields`, top down, and on
+/// the kids of those it returns true for.
+fn walk_fields(src: &Source, mut visit: impl FnMut(ObjectIdentifier, &Dict<'_>) -> bool) {
     let Some(form) = src
         .xref()
         .get::<Dict<'_>>(src.xref().root_id())
@@ -937,14 +1025,13 @@ fn form_fields(src: &Source, terms: &[String], out: &mut HashSet<ObjectIdentifie
         .collect();
     let mut visited = HashSet::new();
     while let Some((id, depth)) = stack.pop() {
-        if depth > MAX_FIELD_DEPTH || !visited.insert(id) || out.contains(&id) {
+        if depth > MAX_FIELD_DEPTH || !visited.insert(id) {
             continue;
         }
         let Some(field) = src.xref().get::<Dict<'_>>(id) else {
             continue;
         };
-        if field_mentions(&field, terms) {
-            subtree(src, id, out);
+        if !visit(id, &field) {
             continue;
         }
         for kid in field
@@ -959,13 +1046,26 @@ fn form_fields(src: &Source, terms: &[String], out: &mut HashSet<ObjectIdentifie
     }
 }
 
+/// The entries that leave `dict`'s scripts out: its additional actions,
+/// and its action when that runs a script, so links keep their targets.
+fn script_entries(dict: &Dict<'_>) -> Vec<Entry> {
+    let mut entries: Vec<Entry> = Vec::new();
+    if dict.contains_key(b"AA") {
+        entries.push((b"AA", None));
+    }
+    if runs_script(dict) {
+        entries.push((b"A", None));
+    }
+    entries
+}
+
 /// Whether an annotation or field runs scripts: additional actions, or a
 /// JavaScript action in its action chain (12.6.3).
 fn has_script(dict: &Dict<'_>) -> bool {
     dict.contains_key(b"AA") || runs_script(dict)
 }
 
-/// Whether the action chain of `dict`'s `/A` holds a JavaScript action.
+/// Whether the action chain of `dict`'s `/A` runs a script or a program.
 fn runs_script(dict: &Dict<'_>) -> bool {
     let mut stack: Vec<(Dict<'_>, usize)> = dict
         .get::<Dict<'_>>(b"A")
@@ -973,10 +1073,9 @@ fn runs_script(dict: &Dict<'_>) -> bool {
         .into_iter()
         .collect();
     while let Some((action, depth)) = stack.pop() {
-        if action
-            .get::<hayro_syntax::object::Name<'_>>(b"S")
-            .as_deref()
-            == Some(b"JavaScript")
+        // Rendition actions carry scripts in `/JS` too; Launch runs programs.
+        let kind = action.get::<hayro_syntax::object::Name<'_>>(b"S");
+        if matches!(kind.as_deref(), Some(b"JavaScript" | b"Launch")) || action.contains_key(b"JS")
         {
             return true;
         }
@@ -1070,11 +1169,14 @@ fn catalog_entries(src: &Source, importer: &mut crate::Importer<'_>, clean: bool
     }
 }
 
-/// The bookmarks to leave out, and the new links of those that stay.
+/// The bookmarks to leave out, and the new links (and actions left out)
+/// of those that stay.
 #[derive(Default)]
 struct Outline {
     gone: Vec<ObjectIdentifier>,
     links: HashMap<ObjectIdentifier, Vec<(&'static [u8], Link)>>,
+    /// Some bookmark loses a script action.
+    scripts: bool,
 }
 
 enum Link {
@@ -1085,14 +1187,16 @@ enum Link {
 
 /// Bookmarks whose title mentions a term go, with the bookmarks below
 /// them; none when the outline doesn't read.
-fn outline(src: &Source, terms: &[String]) -> Option<Outline> {
+fn outline(src: &Source, terms: &[String], clean: bool) -> Option<Outline> {
     let catalog = src.xref().get::<Dict<'_>>(src.xref().root_id())?;
     let Some(root) = catalog.get_ref(b"Outlines") else {
-        return Some(Outline::default());
+        // A direct outline dictionary can't be relinked: it goes whole.
+        return (!catalog.contains_key(b"Outlines")).then(Outline::default);
     };
     let mut out = Outline::default();
     let mut seen = HashSet::new();
-    prune(src, root.into(), terms, &mut seen, &mut out, 0)?;
+    let walk = Walk { terms, clean };
+    prune(src, root.into(), &walk, &mut seen, &mut out, 0)?;
     Some(out)
 }
 
@@ -1103,10 +1207,17 @@ const MAX_OUTLINE_ITEMS: usize = 100_000;
 /// Prunes the children of outline item `id`, recording their new links,
 /// and returns how many items below it show when it's open; none if the
 /// outline doesn't read.
+/// What `prune` looks for: bookmarks mentioning `terms`, and with
+/// `clean`, script actions.
+struct Walk<'t> {
+    terms: &'t [String],
+    clean: bool,
+}
+
 fn prune(
     src: &Source,
     id: ObjectIdentifier,
-    terms: &[String],
+    walk: &Walk<'_>,
     seen: &mut HashSet<ObjectIdentifier>,
     out: &mut Outline,
     depth: usize,
@@ -1123,12 +1234,16 @@ fn prune(
         next = dict.get_ref(b"Next");
         if dict
             .get::<SrcString<'_>>(b"Title")
-            .is_some_and(|t| says(&t, terms))
+            .is_some_and(|t| says(&t, walk.terms))
         {
             out.gone.push(child);
             continue;
         }
-        let shown = prune(src, child, terms, seen, out, depth + 1)?;
+        if walk.clean && runs_script(&dict) {
+            out.links.entry(child).or_default().push((b"A", Link::None));
+            out.scripts = true;
+        }
+        let shown = prune(src, child, walk, seen, out, depth + 1)?;
         let open = dict.get::<i32>(b"Count").is_some_and(|c| c > 0);
         kept.push((child, shown, open));
     }

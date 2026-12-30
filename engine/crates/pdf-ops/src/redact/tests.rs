@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_util::{build, fixture, outline, qpdf_check, stream, words};
+use crate::test_util::{build, build_with_trailer, fixture, outline, qpdf_check, stream, words};
 
 /// A 200 × 200 page drawing `content`, with font `/F1` (every character
 /// 500 units wide, so 5 points at size 10) and `resources` added; extra
@@ -938,4 +938,207 @@ fn counts_the_work_of_reading_forms_without_resources() {
     );
     let over = [area(0.0, 0.0, 5.0, 5.0)];
     assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
+}
+
+/// Two pages sharing resources object 5; page 1 draws `first`, page 2
+/// draws `second`; `extra` objects are numbered from 8.
+fn shared(resources: &str, first: &str, second: &str, page2: &str, extra: &[&str]) -> Vec<u8> {
+    let page2 = format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources 5 0 R /Contents 7 0 R {page2} >>"
+    );
+    let mut objects: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources 5 0 R /Contents 6 0 R >>"
+            .into(),
+        page2,
+        resources.into(),
+        stream(first),
+        second.into(),
+    ];
+    objects.extend(extra.iter().map(|o| o.to_string()));
+    let refs: Vec<&str> = objects.iter().map(String::as_str).collect();
+    build(&refs)
+}
+
+fn gray(text: &str) -> String {
+    format!(
+        "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n{text}\nendstream",
+        text.len()
+    )
+}
+
+/// Page 1 of `pdf` flattened, unchecked: some inputs are broken on
+/// purpose, and qpdf reports what they carry over.
+fn flattened(pdf: Vec<u8>) -> Vec<u8> {
+    let png = fixture("rgb.png");
+    let pictures = [(0, Image::Encoded(&png))];
+    let over = [area(20.0, 150.0, 10.0, 10.0)];
+    let out = redact(
+        &files(pdf),
+        &Redaction {
+            pictures: &pictures,
+            ..plain(&over)
+        },
+    )
+    .unwrap();
+    out
+}
+
+#[test]
+fn keeps_what_unreadable_pages_and_appearances_could_draw() {
+    // Page 2's content can't be read: what its form draws stays.
+    let header = "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /XObject << /Logo 10 0 R >> >> /Length 8 >>\nstream\n/Logo Do\nendstream";
+    let pdf = shared(
+        "<< /XObject << /Logo 10 0 R /Header 9 0 R >> >>",
+        "q 50 0 0 50 10 10 cm /Logo Do Q",
+        "<< /Filter /LZWDecode /Length 2 >>\nstream\n\u{80}\u{0b}\nendstream",
+        "",
+        &["<< >>", header, &gray("Logo pixels")],
+    );
+    assert!(contains(&flattened(pdf), b"Logo pixels"));
+    // A stamp on page 2 shows a form page 1 draws by name.
+    let stamp = "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 15 >>\nstream\n0 0 1 rg % Stamp\nendstream";
+    let pdf = shared(
+        "<< /XObject << /Fm0 9 0 R >> >>",
+        "q 1 0 0 1 10 10 cm /Fm0 Do Q",
+        &stream(""),
+        "/Annots [8 0 R]",
+        &[
+            "<< /Type /Annot /Subtype /Stamp /Rect [0 0 10 10] /AP << /N 9 0 R >> >>",
+            stamp,
+        ],
+    );
+    let out = flattened(pdf);
+    qpdf_check(&out);
+    assert!(contains(&out, b"% Stamp"));
+}
+
+#[test]
+fn reads_past_inline_images_when_finding_what_pages_draw() {
+    // The image data holds " EI (", which a guess would stop at.
+    let content = "BI /W 6 /H 1 /BPC 8 /CS /CS0 ID  EI (! EI /Logo Do";
+    let pdf = shared(
+        "<< /XObject << /Logo 8 0 R >> /ColorSpace << /CS0 /DeviceGray >> >>",
+        "q 50 0 0 50 10 10 cm /Logo Do Q",
+        &stream(content),
+        "",
+        &[&gray("Logo pixels")],
+    );
+    assert!(contains(&flattened(pdf), b"Logo pixels"));
+}
+
+#[test]
+fn keeps_what_a_nested_copy_draws_by_its_callers_names() {
+    // Page 1 draws form A over the area; A draws resource-less B, also
+    // over it, and B draws the logo, far from it, by A's name for it.
+    let a = "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /XObject << /B 9 0 R /Im0 10 0 R >> >> /Length 7 >>\nstream\n/B Do\n\nendstream";
+    let b = "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Length 46 >>\nstream\n20 40 10 10 re f q 5 0 0 5 150 150 cm /Im0 Do Q\nendstream";
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /A 8 0 R >> >> /Contents 5 0 R >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Im0 10 0 R >> >> /Contents 6 0 R >>",
+        &stream("/A Do"),
+        &stream("q 50 0 0 50 10 10 cm /Im0 Do Q"),
+        "<< >>",
+        a,
+        b,
+        &gray("Logo pixels"),
+    ]);
+    // Page 1 is cut, page 2 flattened.
+    let png = fixture("rgb.png");
+    let pictures = [(1, Image::Encoded(&png))];
+    let areas = [
+        area(15.0, 145.0, 20.0, 20.0),
+        Area {
+            page: 1,
+            rect: [20.0, 150.0, 10.0, 10.0],
+        },
+    ];
+    let out = redact(
+        &files(pdf),
+        &Redaction {
+            pictures: &pictures,
+            ..plain(&areas)
+        },
+    )
+    .unwrap();
+    qpdf_check(&out);
+    assert!(contains(&out, b"Logo pixels"));
+}
+
+#[test]
+fn asks_for_a_picture_where_text_of_unknown_writing_meets_an_area() {
+    let cmap = "<< /Length 30 >>\nstream\n/Base usecmap begincmap endcmap\nendstream";
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /V1 5 0 R >> >> /Contents 4 0 R >>",
+        &stream("BT /V1 10 Tf 100 150 Td <0001000200030004> Tj ET"),
+        "<< /Type /Font /Subtype /Type0 /Encoding 6 0 R /DescendantFonts [<< /DW 1000 >>] >>",
+        cmap,
+    ]);
+    // Down its column, and along its line.
+    for over in [area(95.0, 100.0, 10.0, 10.0), area(150.0, 45.0, 10.0, 10.0)] {
+        assert_eq!(pages_to_flatten(&files(pdf.clone()), &[over]).unwrap(), [0]);
+    }
+}
+
+#[test]
+fn removes_every_script_when_cleaning() {
+    let pdf = build_with_trailer(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 6 0 R /AcroForm << /Fields [8 0 R] >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [5 0 R] >>",
+            &stream(""),
+            "<< /Type /Annot /Subtype /Link /Rect [10 10 20 20] /A << /S /Rendition /OP 0 /JS (script_one) >> >>",
+            "<< /Type /Outlines /First 7 0 R /Last 7 0 R /Count 1 >>",
+            "<< /Title (Kept title) /Parent 6 0 R /A << /S /JavaScript /JS (script_two) >> >>",
+            "<< /FT /Tx /T (hidden) /AA << /C << /S /JavaScript /JS (script_three) >> >> >>",
+        ],
+        "",
+    );
+    let areas = [area(150.0, 0.0, 5.0, 5.0)];
+    let out = redact(
+        &files(pdf),
+        &Redaction {
+            clean: true,
+            ..plain(&areas)
+        },
+    )
+    .unwrap();
+    qpdf_check(&out);
+    for script in [b"script_one".as_slice(), b"script_two", b"script_three"] {
+        assert!(
+            !contains(&out, script),
+            "{}",
+            String::from_utf8_lossy(script)
+        );
+    }
+    assert!(contains(&out, b"Kept title"));
+}
+
+#[test]
+fn drops_a_direct_outline_when_searching() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /Outlines << /First 5 0 R /Last 5 0 R /Count 1 >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+        &stream(""),
+        "<< /Title (John Doe notes) >>",
+    ]);
+    let terms = ["john doe"];
+    let areas = [area(150.0, 0.0, 5.0, 5.0)];
+    let out = redact(
+        &files(pdf),
+        &Redaction {
+            terms: &terms,
+            ..plain(&areas)
+        },
+    )
+    .unwrap();
+    qpdf_check(&out);
+    assert!(!contains(&out, b"John Doe"));
 }
