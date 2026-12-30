@@ -408,7 +408,7 @@ impl<'a> Redactor<'a> {
             replaced: Vec::new(),
         };
         let mut saved: Vec<State> = Vec::new();
-        let mut in_text = false;
+        let (mut in_text, mut strays) = (false, false);
         let (mut tm, mut tlm) = (IDENTITY, IDENTITY);
         // The text position is unknown since the line started: a font that
         // can't be measured showed text.
@@ -430,7 +430,10 @@ impl<'a> Redactor<'a> {
                     Some(s) => state = s,
                     // Viewers ignore it; written as is, it would undo the
                     // state the output starts from.
-                    None => run.replace(op.span.start, op.span.end, b"")?,
+                    None => {
+                        run.replace(op.span.start, op.span.end, b"")?;
+                        strays = true;
+                    }
                 },
                 b"cm" => {
                     if let Some(m) = op.numbers::<6>() {
@@ -610,10 +613,16 @@ impl<'a> Redactor<'a> {
                 b"BDC" | b"DP" => {
                     if let Some(new) = without_text(&op, data) {
                         run.replace(op.span.start, op.span.end, &new)?;
+                        run.cut = true;
                     }
                 }
                 _ => {}
             }
+        }
+        // Unbalanced page content is written balanced, so the boxes after
+        // it are drawn from the default state.
+        if top && (strays || !saved.is_empty() || in_text) {
+            run.cut = true;
         }
         if !run.cut {
             return Ok(None);

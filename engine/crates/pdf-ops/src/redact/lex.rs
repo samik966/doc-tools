@@ -40,7 +40,8 @@ pub(super) struct Op<'a> {
     pub(super) span: Range<usize>,
     /// Whether the op was read as viewers read it: false for `ID` when
     /// the data's end is guessed from the first `EI` after it, and for
-    /// every op after operands nested too deep.
+    /// every op after operands nested too deep or a number that doesn't
+    /// parse.
     pub(super) sure: bool,
 }
 
@@ -76,9 +77,10 @@ pub(super) struct Ops<'a> {
     spaces: Option<Spaces<'a>>,
     /// Arrays and dictionaries open around the current operand.
     depth: u32,
-    /// Nesting went past [`MAX_NESTING`]: operands from there on are read
-    /// flat, and every op after it is unsure.
-    deep: bool,
+    /// Something viewers may read otherwise came up (nesting past
+    /// [`MAX_NESTING`], read flat; a number that doesn't parse): every op
+    /// from there on is unsure.
+    unsure: bool,
 }
 
 /// Arrays and dictionaries nested deeper are read flat, so that content
@@ -92,7 +94,7 @@ impl<'a> Ops<'a> {
             pos: 0,
             spaces: None,
             depth: 0,
-            deep: false,
+            unsure: false,
         }
     }
 
@@ -104,7 +106,7 @@ impl<'a> Ops<'a> {
             pos: 0,
             spaces: Some(spaces),
             depth: 0,
-            deep: false,
+            unsure: false,
         }
     }
 
@@ -156,6 +158,14 @@ impl<'a> Ops<'a> {
                         Token::Operand(Operand::Bool(word == b"true"))
                     }
                     None if word == b"null" => Token::Operand(Operand::Other),
+                    // Viewers make something of `--5` or `5-3`.
+                    None if word
+                        .first()
+                        .is_some_and(|c| c.is_ascii_digit() || b"+-.".contains(c)) =>
+                    {
+                        self.unsure = true;
+                        Token::Operand(Operand::Other)
+                    }
                     None => Token::Keyword(word),
                 }
             }
@@ -316,7 +326,7 @@ impl<'a> Ops<'a> {
         match token {
             Token::Operand(operand) => Some(operand),
             Token::ArrayStart | Token::DictStart if self.depth >= MAX_NESTING => {
-                self.deep = true;
+                self.unsure = true;
                 Some(Operand::Other)
             }
             Token::ArrayStart => {
@@ -356,7 +366,7 @@ impl<'a> Iterator for Ops<'a> {
                     self.pos = self.data.len() - after.len();
                     sure = known;
                 }
-                let sure = sure && !self.deep;
+                let sure = sure && !self.unsure;
                 return Some(Op {
                     name,
                     operands,

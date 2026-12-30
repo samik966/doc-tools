@@ -1447,3 +1447,79 @@ fn leaves_out_patterns_a_flattened_page_drew_from_shared_resources() {
     qpdf_check(&out);
     assert!(!contains(&out, b"Cell!!"));
 }
+
+#[test]
+fn asks_for_a_picture_of_content_with_numbers_viewers_read_otherwise() {
+    let content = "BT /F1 10 Tf --20 100 Td (Public Secret Public) Tj ET";
+    let over = [area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])];
+    assert_eq!(pages_to_flatten(&files(page(content)), &over).unwrap(), [0]);
+}
+
+#[test]
+fn strips_alternate_text_on_marked_pages_with_nothing_else_cut() {
+    let content = format!("/Span << /ActualText (123-45-6789) >> BDC {LINE} EMC");
+    let out = run(page(&content), &[area(150.0, 10.0, 5.0, 5.0)]);
+    assert!(!contains(&out, b"123-45-6789"));
+}
+
+#[test]
+fn keeps_links_and_bookmarks_whose_explicit_destination_names_a_fit() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 6 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [5 0 R] >>",
+        &stream(""),
+        "<< /Type /Annot /Subtype /Link /Rect [10 10 20 20] /Dest [3 0 R /Fit] /Contents (Kept link) >>",
+        "<< /Type /Outlines /First 7 0 R /Last 7 0 R /Count 1 >>",
+        "<< /Title (Kept bookmark) /Parent 6 0 R /A << /S /GoTo /D [3 0 R /FitH 700] >> >>",
+    ]);
+    let terms = ["fit"];
+    let areas = [area(150.0, 0.0, 5.0, 5.0)];
+    let out = redact(
+        &files(pdf),
+        &Redaction {
+            terms: &terms,
+            ..plain(&areas)
+        },
+    )
+    .unwrap();
+    qpdf_check(&out);
+    assert!(contains(&out, b"Kept link") && contains(&out, b"Kept bookmark"));
+}
+
+#[test]
+fn leaves_out_structure_elements_destinations_lead_to() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [5 0 R] >>",
+        &stream(""),
+        "<< /Type /Annot /Subtype /Link /Rect [10 10 20 20] /A << /S /GoTo /D [3 0 R /Fit] /SD 7 0 R >> >>",
+        "<< /Type /StructTreeRoot /K [7 0 R] >>",
+        "<< /Type /StructElem /S /Sect /P 6 0 R /K [8 0 R] >>",
+        "<< /Type /StructElem /S /P /P 7 0 R /Alt (Tagged words) >>",
+    ]);
+    let out = run(pdf, &[area(150.0, 0.0, 5.0, 5.0)]);
+    assert!(!contains(&out, b"Tagged words"));
+}
+
+#[test]
+fn draws_the_boxes_from_the_default_state_on_unbalanced_pages_with_nothing_cut() {
+    let content = format!("Q 0.5 0 0 0.5 0 0 cm q {LINE}");
+    let out = run(page(&content), &[area(150.0, 10.0, 5.0, 5.0)]);
+    let doc = hayro_syntax::Pdf::new(out).unwrap();
+    let pages = doc.pages();
+    let data = pages.first().unwrap().page_stream().unwrap().to_vec();
+    let text = String::from_utf8_lossy(&data);
+    assert!(!text.contains("Q 0.5"), "{text}");
+    assert!(text.contains("ET\nQ\nQ\n"), "{text}");
+}
+
+#[test]
+fn takes_areas_on_pages_with_a_user_unit() {
+    let pdf = page_with("", "", "/UserUnit 10", &[]);
+    let pdf = String::from_utf8_lossy(&pdf)
+        .replace("/MediaBox [0 0 200 200]", "/MediaBox [0 0 2000 2000]");
+    let over = [area(15_000.0, 15_000.0, 100.0, 100.0)];
+    assert!(pages_to_flatten(&files(pdf.into_bytes()), &over).is_ok());
+}

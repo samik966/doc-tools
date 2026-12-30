@@ -420,7 +420,7 @@ struct Rewrites<'a> {
     dests: Option<&'a NamedDests<'a>>,
     /// Objects written with entries set or removed (filling a form), and
     /// the same for the catalog's `/AcroForm` when it is direct.
-    entries: Vec<(ObjectIdentifier, Vec<Entry>)>,
+    entries: HashMap<ObjectIdentifier, Vec<Entry>>,
     form_entries: Vec<Entry>,
     /// The same for the catalog's `/Names`.
     names_entries: Vec<Entry>,
@@ -542,7 +542,8 @@ impl<'a> Importer<'a> {
     /// Write object `id` with `entries` set or removed. Call before pages.
     pub(crate) fn set_entries(&mut self, id: ObjectIdentifier, entries: Vec<Entry>) {
         self.rewrites.edited.insert(id);
-        self.rewrites.entries.push((id, entries));
+        // The first list given for an object applies.
+        self.rewrites.entries.entry(id).or_insert(entries);
     }
 
     /// The same for the catalog's `/AcroForm`, when it isn't an object of
@@ -1246,7 +1247,7 @@ fn write_indirect(
                 .iter()
                 .find(|(field, _)| *field == id)
                 .map(|(_, e)| e);
-            if let Some((_, entries)) = rewrites.entries.iter().find(|(object, _)| *object == id) {
+            if let Some(entries) = rewrites.entries.get(&id) {
                 write_with(&mut out, &dict, entries, ctx);
             } else {
                 write_entries(&mut out, &dict, ctx, &|key| {

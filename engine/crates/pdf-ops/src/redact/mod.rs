@@ -214,6 +214,9 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
     for (index, places) in removed.places {
         importer.leave_out_annots(index, places);
     }
+    // The structure tree goes: its elements, which links, bookmarks and
+    // destinations may lead to (`/SE`, `/SD`), go with it.
+    importer.leave_out(structure(&src));
     if let Some(outline) = outline {
         importer.leave_out(outline.elements);
         if !outline.gone.is_empty() || outline.scripts {
@@ -309,8 +312,16 @@ fn open(file: &Files, areas: &[Area]) -> Result<Source, Error> {
             });
         }
         let [x, y, w, h] = area.rect;
-        let place = |v: f32| v.is_finite() && v.abs() <= MAX_SIDE;
-        let side = |v: f32| v.is_finite() && v > 0.0 && v <= MAX_SIDE;
+        // Pages with a user unit are shown that much larger.
+        let unit = src
+            .pages()
+            .get(area.page)
+            .and_then(|p| p.raw().get::<f32>(b"UserUnit"))
+            .filter(|u| u.is_finite())
+            .map_or(1.0, |u| u.clamp(1.0, 75_000.0));
+        let limit = MAX_SIDE * unit;
+        let place = |v: f32| v.is_finite() && v.abs() <= limit;
+        let side = |v: f32| v.is_finite() && v > 0.0 && v <= limit;
         if !(place(x) && place(y) && side(w) && side(h)) {
             return Err(Error::BadRequest);
         }
@@ -1154,10 +1165,16 @@ fn action_mentions(dict: &Dict<'_>, terms: &[String]) -> bool {
         d.get::<Object<'_>>(key)
             .is_some_and(|v| value_mentions(&v, terms, 0))
     };
-    named(dict, b"Dest")
+    // A destination is named by a name or a string; an explicit one, an
+    // array, names only how it fits the page.
+    let destination = |d: &Dict<'_>, key: &[u8]| match d.get::<Object<'_>>(key) {
+        Some(v @ (Object::Name(_) | Object::String(_))) => value_mentions(&v, terms, 0),
+        _ => false,
+    };
+    destination(dict, b"Dest")
         || actions(dict).iter().any(|action| {
             named(action, b"URI")
-                || named(action, b"D")
+                || destination(action, b"D")
                 || match action.get::<Object<'_>>(b"F") {
                     Some(Object::Dict(spec)) => named(&spec, b"F") || named(&spec, b"UF"),
                     Some(other) => value_mentions(&other, terms, 0),
@@ -1311,6 +1328,47 @@ fn catalog_entries(
     if !names.is_empty() {
         importer.set_names_entries(names);
     }
+}
+
+/// The structure tree's root and elements (14.7.2), through `/K`.
+fn structure(src: &Source) -> Vec<ObjectIdentifier> {
+    let Some(root) = src
+        .xref()
+        .get::<Dict<'_>>(src.xref().root_id())
+        .and_then(|c| c.get_ref(b"StructTreeRoot"))
+    else {
+        return Vec::new();
+    };
+    let mut out = vec![root.into()];
+    let mut seen: HashSet<ObjectIdentifier> = HashSet::new();
+    let mut stack = vec![MaybeRef::Ref(root)];
+    while let Some(item) = stack.pop() {
+        if out.len() > MAX_REACHED {
+            break;
+        }
+        let object = match item {
+            MaybeRef::Ref(r) => {
+                if !seen.insert(r.into()) {
+                    continue;
+                }
+                let Some(dict) = src.xref().get::<Dict<'_>>(r.into()) else {
+                    continue;
+                };
+                // Elements, not the content items they point at.
+                if dict.contains_key(b"S") {
+                    out.push(r.into());
+                }
+                Object::Dict(dict)
+            }
+            MaybeRef::NotRef(object) => object,
+        };
+        match object {
+            Object::Dict(d) => stack.extend(d.get_raw::<Object<'_>>(b"K")),
+            Object::Array(a) => stack.extend(a.raw_iter()),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Whether the catalog's `/Dests` has a destination named for a term.
