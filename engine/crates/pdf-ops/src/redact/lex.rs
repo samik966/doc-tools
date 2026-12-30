@@ -37,6 +37,9 @@ pub(super) struct Op<'a> {
     /// From its first operand to the end of the operator (for `ID`, past
     /// the image data and its `EI`).
     pub(super) span: Range<usize>,
+    /// For `ID`: whether the data's end is known from the image itself,
+    /// not guessed from the first `EI` after it.
+    pub(super) sure: bool,
 }
 
 impl Op<'_> {
@@ -294,15 +297,21 @@ impl<'a> Iterator for Ops<'a> {
             let (token, start) = self.token()?;
             first.get_or_insert(start);
             if let Token::Keyword(name) = token {
+                let mut sure = true;
                 if name == b"ID" {
                     let rest = self.data.get(self.pos..).unwrap_or_default();
-                    let after = skip_inline_image(rest);
+                    let (after, known) = match image_end(&operands, rest) {
+                        Some(end) => (rest.get(end..).unwrap_or_default(), true),
+                        None => (skip_inline_image(rest), false),
+                    };
                     self.pos = self.data.len() - after.len();
+                    sure = known;
                 }
                 return Some(Op {
                     name,
                     operands,
                     span: first.unwrap_or(start)..self.pos,
+                    sure,
                 });
             }
             if let Some(value) = self.value(token) {
@@ -310,6 +319,105 @@ impl<'a> Iterator for Ops<'a> {
             }
         }
     }
+}
+
+/// Where an inline image's data ends in `rest` (just past `ID`), with its
+/// `EI`, as viewers find it (8.9.7): from its size when unfiltered, from
+/// the filter's own end marker for ASCIIHex, ASCII85, Flate and DCT. None
+/// when that can't be worked out, or no `EI` follows.
+fn image_end(entries: &[Operand<'_>], rest: &[u8]) -> Option<usize> {
+    let get = |short: &[u8], long: &[u8]| {
+        entries
+            .chunks_exact(2)
+            .find(
+                |pair| matches!(pair.first(), Some(Operand::Name(k)) if *k == short || *k == long),
+            )
+            .and_then(|pair| pair.get(1))
+    };
+    // One whitespace byte separates `ID` from the data.
+    let data = rest.get(1..)?;
+    let filter = match get(b"F", b"Filter") {
+        None => None,
+        Some(Operand::Name(f)) => Some(*f),
+        Some(Operand::Array(items)) => match items.as_slice() {
+            [] => None,
+            [Operand::Name(f)] => Some(*f),
+            _ => return None,
+        },
+        Some(_) => return None,
+    };
+    let length = match filter {
+        None => {
+            let number = |short: &[u8], long: &[u8]| -> Option<usize> {
+                let n = get(short, long)?.number()?;
+                (n >= 0.0 && n.fract() == 0.0 && n <= 1e6).then_some(n as usize)
+            };
+            let mask = matches!(get(b"IM", b"ImageMask"), Some(Operand::Other))
+                && get(b"BPC", b"BitsPerComponent").is_none();
+            let bits = if mask {
+                1
+            } else {
+                number(b"BPC", b"BitsPerComponent")?
+            };
+            let components = match get(b"CS", b"ColorSpace") {
+                _ if mask => 1,
+                Some(Operand::Name(b"G" | b"DeviceGray" | b"CalGray")) => 1,
+                Some(Operand::Name(b"RGB" | b"DeviceRGB" | b"CalRGB")) => 3,
+                Some(Operand::Name(b"CMYK" | b"DeviceCMYK")) => 4,
+                Some(Operand::Array(items))
+                    if matches!(items.first(), Some(Operand::Name(b"I" | b"Indexed"))) =>
+                {
+                    1
+                }
+                _ => return None,
+            };
+            let row = number(b"W", b"Width")?
+                .checked_mul(components)?
+                .checked_mul(bits)?
+                .div_ceil(8);
+            row.checked_mul(number(b"H", b"Height")?)?
+        }
+        Some(b"AHx" | b"ASCIIHexDecode") => data.iter().position(|&b| b == b'>')? + 1,
+        Some(b"A85" | b"ASCII85Decode") => data.windows(2).position(|w| w == b"~>")? + 2,
+        Some(b"Fl" | b"FlateDecode") => inflated_length(data, INLINE_LIMIT)?,
+        Some(b"DCT" | b"DCTDecode") => data.windows(2).position(|w| w == [0xFF, 0xD9])? + 2,
+        Some(_) => return None,
+    };
+    // Then optional whitespace and `EI`, ending there.
+    let after = data.get(length..)?;
+    let spaces = after.iter().take_while(|&&b| is_space(b)).count();
+    let tail = after.get(spaces..)?;
+    let ends = tail.starts_with(b"EI") && tail.get(2).is_none_or(|&b| !is_regular(b) || b == b'/');
+    ends.then_some(1 + length + spaces + 2)
+}
+
+/// Output an inline image may inflate to, in 32 KB rounds: 4 KB is the
+/// most the spec allows; 64 MB is far past anything a viewer draws.
+const INLINE_LIMIT: usize = 2048;
+
+/// How many bytes of `data` one whole zlib stream takes, inflating at most
+/// `rounds` times 32 KB; none when it's damaged, cut short or larger.
+pub(super) fn inflated_length(data: &[u8], rounds: usize) -> Option<usize> {
+    use miniz_oxide::inflate::core::{decompress, inflate_flags, DecompressorOxide};
+    use miniz_oxide::inflate::TINFLStatus;
+    // A ring buffer: the output is only counted through.
+    let mut out = vec![0; 32 * 1024];
+    let flags =
+        inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER | inflate_flags::TINFL_FLAG_HAS_MORE_INPUT;
+    let mut state = DecompressorOxide::new();
+    let (mut at, mut out_at) = (0usize, 0usize);
+    for _ in 0..rounds {
+        let input = data.get(at..)?;
+        let (status, read, written) = decompress(&mut state, input, &mut out, out_at, flags);
+        at += read;
+        out_at = (out_at + written) % out.len();
+        match status {
+            TINFLStatus::Done => return Some(at),
+            TINFLStatus::HasMoreOutput => {}
+            _ => return None,
+        }
+    }
+    None
 }
 
 fn is_space(c: u8) -> bool {

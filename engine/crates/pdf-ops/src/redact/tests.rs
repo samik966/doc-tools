@@ -478,3 +478,167 @@ fn draws_the_boxes_from_the_default_state_after_unbalanced_content() {
     assert!(text.contains("ET\nQ\nQ\n"), "{text}");
     assert!(!contains(&out, b"Secret"));
 }
+
+#[test]
+fn asks_for_a_picture_of_a_page_whose_content_doesnt_decode() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+        "<< /Filter /FlateDecode /Length 12 >>\nstream\nnot deflated\nendstream",
+    ]);
+    let over = [area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])];
+    assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
+}
+
+#[test]
+fn measures_text_in_a_form_with_the_state_it_is_drawn_in() {
+    // The form sets no font: it shows text in the page's.
+    let form = "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Length 48 >>\nstream\nBT 20 100 Td (Public Secret Public) Tj ET      \nendstream";
+    let pdf = page_with(
+        "/F1 10 Tf /Fm1 Do",
+        "/XObject << /Fm1 6 0 R >>",
+        "",
+        &[form],
+    );
+    let out = run(pdf, &[area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])]);
+    assert!(!contains(&out, b"Secret"));
+    assert!(texts(&out).is_none_or(|w| w == ["Public", "Public"]));
+}
+
+#[test]
+fn removes_only_the_field_a_widget_shows() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [6 0 R 7 0 R 9 0 R] /Contents 4 0 R >>",
+        &stream(""),
+        // form1 > name (a widget), address > its widget; address lists itself.
+        "<< /T (form1) /Kids [6 0 R 8 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Jane Roe) /Parent 5 0 R /Rect [50 50 70 60] >>",
+        "<< /Type /Annot /Subtype /Widget /Parent 8 0 R /Rect [150 150 170 160] >>",
+        "<< /FT /Tx /T (address) /V (Kept Street) /Parent 5 0 R /Kids [7 0 R 8 0 R 8 0 R] >>",
+        // A second widget of name's: it shows the same value.
+        "<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [150 10 170 20] >>",
+    ]);
+    // Over address's widget: the field that lists itself is walked once.
+    let out = run(pdf.clone(), &[area(145.0, 35.0, 30.0, 20.0)]);
+    assert!(!contains(&out, b"Kept Street") && contains(&out, b"Jane Roe"));
+    let out = run(pdf, &[area(40.0, 130.0, 40.0, 30.0)]);
+    assert!(!contains(&out, b"Jane Roe"));
+    assert!(contains(&out, b"Kept Street"));
+    let doc = hayro_syntax::Pdf::new(out).unwrap();
+    let pages = doc.pages();
+    let annots = pages
+        .first()
+        .unwrap()
+        .raw()
+        .get::<Array<'_>>(b"Annots")
+        .unwrap();
+    assert_eq!(annots.raw_iter().count(), 1);
+}
+
+#[test]
+fn drops_an_outline_it_cant_read_when_searching() {
+    for second in ["/Next 6 0 R", "/Next 99 0 R"] {
+        let looped = format!("<< /Title (Other) /Parent 5 0 R {second} >>");
+        let pdf = build(&[
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+            &stream(""),
+            "<< /Type /Outlines /First 6 0 R /Last 7 0 R /Count 2 >>",
+            "<< /Title (Case of Roe) /Parent 5 0 R /Next 7 0 R >>",
+            &looped,
+        ]);
+        let terms = ["roe"];
+        let areas = [area(0.0, 0.0, 5.0, 5.0)];
+        let out = redact(
+            &files(pdf),
+            &Redaction {
+                terms: &terms,
+                ..plain(&areas)
+            },
+        )
+        .unwrap();
+        qpdf_check(&out);
+        assert!(!contains(&out, b"Roe"), "{second}");
+    }
+}
+
+#[test]
+fn drops_metadata_when_searching_and_attachments_and_scripts_when_cleaning() {
+    let xmp = "<< /Type /Metadata /Subtype /XML /Length 31 >>\nstream\n<dc:title>Roe file</dc:title>\nendstream";
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /Metadata 5 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [6 0 R 7 0 R] /Contents 4 0 R >>",
+        &stream(""),
+        xmp,
+        "<< /Type /Annot /Subtype /FileAttachment /Rect [150 150 160 160] /FS << /Type /Filespec /F (data.csv) >> >>",
+        "<< /Type /Annot /Subtype /Link /Rect [150 10 160 20] /A << /S /JavaScript /JS (app.alert(1)) >> >>",
+    ]);
+    let terms = ["roe"];
+    let areas = [area(0.0, 0.0, 5.0, 5.0)];
+    let out = redact(
+        &files(pdf.clone()),
+        &Redaction {
+            terms: &terms,
+            ..plain(&areas)
+        },
+    )
+    .unwrap();
+    assert!(!contains(&out, b"Roe file"));
+    assert!(contains(&out, b"data.csv") && contains(&out, b"app.alert"));
+    let out = redact(
+        &files(pdf),
+        &Redaction {
+            clean: true,
+            ..plain(&areas)
+        },
+    )
+    .unwrap();
+    qpdf_check(&out);
+    assert!(!contains(&out, b"data.csv") && !contains(&out, b"app.alert"));
+    // The link stays, without its script.
+    let doc = hayro_syntax::Pdf::new(out).unwrap();
+    let pages = doc.pages();
+    let annots = pages
+        .first()
+        .unwrap()
+        .raw()
+        .get::<Array<'_>>(b"Annots")
+        .unwrap();
+    assert_eq!(annots.raw_iter().count(), 1);
+}
+
+#[test]
+fn leaves_out_a_form_named_with_escapes() {
+    let form = stream(LINE);
+    let form = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 5 0 R >> >> /Length {}",
+        &form[12..]
+    );
+    let out = run(
+        page_with("/Fm#31 Do", "/XObject << /Fm1 6 0 R >>", "", &[&form]),
+        &[area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])],
+    );
+    assert!(!contains(&out, b"Secret"));
+}
+
+#[test]
+fn reads_past_inline_images_as_viewers_do() {
+    // Raw data, its end from its size: no space before EI, and "EI" in it.
+    let content =
+        "BI /W 4 /H 1 /BPC 8 /CS /G ID  EI EI BT /F1 10 Tf 20 100 Td (Public Secret Public) Tj ET";
+    let over = [area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])];
+    let out = run(page(content), &over);
+    assert!(!contains(&out, b"Secret"));
+    // ASCIIHex, its end at ">".
+    let content = "BI /W 1 /H 1 /BPC 8 /CS /G /F /AHx ID 8 0 >EI BT /F1 10 Tf 20 100 Td (Public Secret Public) Tj ET";
+    let out = run(page(content), &over);
+    assert!(!contains(&out, b"Secret"));
+    // A filter whose end isn't known: the page is pictured.
+    let content = "BI /W 1 /H 1 /BPC 1 /IM true /F /CCF ID \x01 EI";
+    assert_eq!(pages_to_flatten(&files(page(content)), &over).unwrap(), [0]);
+}

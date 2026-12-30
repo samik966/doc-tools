@@ -114,7 +114,7 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
         .filter(|p| matches!(p.outcome, Outcome::Blank) && !pictures.contains_key(&p.index))
         .map(|p| p.index)
         .collect();
-    let removed = annotations(&src, &plans, &blank, &terms);
+    let removed = annotations(&src, &plans, &blank, &terms, redaction.clean);
     for plan in plans {
         let boxes = boxes(&plan.areas, redaction.color);
         if let Some(&(n, image)) = pictures.get(&plan.index) {
@@ -165,18 +165,34 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
         }
     }
 
-    let mut importer = out.importer(&src);
-    importer.catalog();
-    importer.skip_catalog_entries(if redaction.clean {
-        CATALOG_CLEAN
+    // XMP metadata repeats the document details: with search terms, it goes
+    // with them.
+    let mut catalog_skip: Vec<&[u8]> = CATALOG_ALWAYS.to_vec();
+    if redaction.clean {
+        catalog_skip.extend_from_slice(CATALOG_CLEAN);
+    } else if !terms.is_empty() {
+        catalog_skip.push(b"Metadata");
+    }
+    let outline = if terms.is_empty() {
+        Some(Outline::default())
     } else {
-        CATALOG_ALWAYS
-    });
-    importer.skip_page_entries(if redaction.clean {
+        outline(&src, &terms)
+    };
+    // An outline that can't be read can't be searched: it goes whole.
+    if outline.is_none() {
+        catalog_skip.push(b"Outlines");
+    }
+    let page_skip = if redaction.clean {
         PAGE_CLEAN
+    } else if !terms.is_empty() {
+        PAGE_TERMS
     } else {
         PAGE_ALWAYS
-    });
+    };
+    let mut importer = out.importer(&src);
+    importer.catalog();
+    importer.skip_catalog_entries(&catalog_skip);
+    importer.skip_page_entries(page_skip);
     let keep_none = |_: &Object<'_>| false;
     let keep_unmentioned = |value: &Object<'_>| !mentions(value, &terms);
     if redaction.clean {
@@ -186,11 +202,30 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
     }
     catalog_entries(&src, &mut importer, redaction.clean);
     importer.leave_out(removed.objects);
+    for (id, entries) in removed.scripts {
+        importer.set_entries(id, entries);
+    }
     for (index, places) in removed.places {
         importer.leave_out_annots(index, places);
     }
-    if !terms.is_empty() {
-        outline(&src, &mut importer, &terms);
+    if let Some(outline) = outline {
+        if !outline.gone.is_empty() {
+            importer.leave_out(outline.gone);
+            for (id, links) in outline.links {
+                let entries = links
+                    .into_iter()
+                    .map(|(key, link)| {
+                        let value = match link {
+                            Link::Item(id) => Some(Value::Ref(importer.target(id))),
+                            Link::Count(n) => Some(Value::Int(n)),
+                            Link::None => None,
+                        };
+                        (key, value)
+                    })
+                    .collect();
+                importer.set_entries(id, entries);
+            }
+        }
     }
     for (index, rewrite, forms, boxes) in edits {
         let mut written: Vec<Ref> = Vec::with_capacity(forms.len());
@@ -232,8 +267,6 @@ const CATALOG_ALWAYS: &[&[u8]] = &[b"StructTreeRoot", b"MarkInfo"];
 /// With `clean`: metadata, actions on opening, private data and attached
 /// files as well.
 const CATALOG_CLEAN: &[&[u8]] = &[
-    b"StructTreeRoot",
-    b"MarkInfo",
     b"Metadata",
     b"OpenAction",
     b"AA",
@@ -245,6 +278,7 @@ const CATALOG_CLEAN: &[&[u8]] = &[
 /// Page entries that always go: thumbnails, which show the page as it
 /// was, and links into the structure tree.
 const PAGE_ALWAYS: &[&[u8]] = &[b"Thumb", b"StructParents"];
+const PAGE_TERMS: &[&[u8]] = &[b"Thumb", b"StructParents", b"Metadata"];
 const PAGE_CLEAN: &[&[u8]] = &[b"Thumb", b"StructParents", b"Metadata", b"PieceInfo", b"AA"];
 
 fn open(file: &Files, areas: &[Area]) -> Result<Source, Error> {
@@ -320,11 +354,12 @@ fn plan(src: &Source, areas: &[Area]) -> Vec<Plan> {
         let outcome = if user.iter().any(covers) {
             Outcome::Blank
         } else {
-            match page.page_stream() {
-                None => Outcome::Unchanged,
-                Some(data) => {
+            match contents(src, page.raw()) {
+                Err(Flatten) => Outcome::Flatten,
+                Ok(None) => Outcome::Unchanged,
+                Ok(Some(data)) => {
                     let mut redactor = Redactor::new(&user);
-                    match redactor.run(data, page.resources(), IDENTITY, 0, true) {
+                    match redactor.run(&data, page.resources(), IDENTITY, 0, true) {
                         Ok(None) => Outcome::Unchanged,
                         Ok(Some(rewrite)) => Outcome::Edited(rewrite, redactor.forms),
                         Err(Flatten) => Outcome::Flatten,
@@ -340,6 +375,42 @@ fn plan(src: &Source, areas: &[Area]) -> Vec<Plan> {
         });
     }
     plans
+}
+
+/// A page's content, its streams joined; none without `/Contents`. A
+/// stream that can't be decoded can't be cut, and the page is flattened:
+/// copied as it is, it would keep what lies under the areas.
+fn contents(src: &Source, page: &Dict<'_>) -> Result<Option<Vec<u8>>, Flatten> {
+    let stream = |item: MaybeRef<Object<'_>>| -> Result<Vec<u8>, Flatten> {
+        let stream = match item {
+            MaybeRef::Ref(r) => src.xref().get::<hayro_syntax::object::Stream<'_>>(r.into()),
+            MaybeRef::NotRef(Object::Stream(s)) => Some(s),
+            MaybeRef::NotRef(_) => None,
+        };
+        Ok(page::strict(&stream.ok_or(Flatten)?)?.into_owned())
+    };
+    let Some(item) = page.get_raw::<Object<'_>>(b"Contents") else {
+        return Ok(None);
+    };
+    let item = match item {
+        MaybeRef::Ref(r) => match src.xref().get::<Object<'_>>(r.into()) {
+            Some(Object::Array(a)) => MaybeRef::NotRef(Object::Array(a)),
+            _ => MaybeRef::Ref(r),
+        },
+        other => other,
+    };
+    match item {
+        MaybeRef::NotRef(Object::Null(_)) => Ok(None),
+        MaybeRef::NotRef(Object::Array(items)) => {
+            let mut data = Vec::new();
+            for item in items.raw_iter() {
+                data.extend_from_slice(&stream(item)?);
+                data.push(b'\n');
+            }
+            Ok(Some(data))
+        }
+        item => stream(item).map(Some),
+    }
 }
 
 /// `[x, y, width, height]` in displayed space from the top-left, as
@@ -446,22 +517,43 @@ struct Removed {
     objects: HashSet<ObjectIdentifier>,
     /// Annotations that aren't objects of their own, by page and place.
     places: Vec<(usize, Vec<usize>)>,
+    /// With `clean`: entries to remove from annotations and fields that
+    /// stay (scripts).
+    scripts: Vec<(ObjectIdentifier, Vec<Entry>)>,
 }
 
+/// Annotations that carry files or media, which `clean` removes.
+const ATTACHMENTS: &[&[u8]] = &[
+    b"FileAttachment",
+    b"Sound",
+    b"Movie",
+    b"Screen",
+    b"RichMedia",
+];
+
 /// The annotations to leave out: over an area, on a page left blank, or
-/// mentioning a term; a widget with its whole field, and the pop-ups of
-/// what goes.
-fn annotations(src: &Source, plans: &[Plan], blank: &HashSet<usize>, terms: &[String]) -> Removed {
+/// mentioning a term, and with `clean`, those carrying files; a widget
+/// with its field, and the pop-ups of what goes. With `clean`, the
+/// scripts of those that stay.
+fn annotations(
+    src: &Source,
+    plans: &[Plan],
+    blank: &HashSet<usize>,
+    terms: &[String],
+    clean: bool,
+) -> Removed {
     let mut removed = Removed {
         objects: HashSet::new(),
         places: Vec::new(),
+        scripts: Vec::new(),
     };
+    let mut kept: Vec<(ObjectIdentifier, Dict<'_>)> = Vec::new();
     for (index, page) in src.pages().iter().enumerate() {
         let areas = plans
             .iter()
             .find(|p| p.index == index)
             .map_or(&[][..], |p| p.areas.as_slice());
-        if areas.is_empty() && terms.is_empty() {
+        if areas.is_empty() && terms.is_empty() && !clean {
             continue;
         }
         let Some(list) = page.raw().get::<Array<'_>>(b"Annots") else {
@@ -491,18 +583,23 @@ fn annotations(src: &Source, plans: &[Plan], blank: &HashSet<usize>, terms: &[St
                     .iter()
                     .any(|a| r[0] <= a[2] && r[2] >= a[0] && r[1] <= a[3] && r[3] >= a[1])
             });
-            if !(blank.contains(&index) || over || annotation_mentions(dict, terms)) {
-                continue;
-            }
-            match id {
-                Some(id) => {
+            let subtype = dict.get::<hayro_syntax::object::Name<'_>>(b"Subtype");
+            let attached = clean && subtype.as_deref().is_some_and(|s| ATTACHMENTS.contains(&s));
+            let goes =
+                blank.contains(&index) || over || attached || annotation_mentions(dict, terms);
+            match (goes, id) {
+                (true, Some(id)) => {
                     removed.objects.insert(*id);
                     if let Some(popup) = dict.get_ref(b"Popup") {
                         removed.objects.insert(popup.into());
                     }
-                    field_tree(src, *id, dict, &mut removed.objects);
+                    field(src, *id, dict, &mut removed.objects);
                 }
-                None => places.push(at),
+                (true, None) => places.push(at),
+                (false, Some(id)) if clean => kept.push((*id, dict.clone())),
+                // A direct annotation can't be edited: one with a script goes.
+                (false, None) if clean && has_script(dict) => places.push(at),
+                (false, _) => {}
             }
         }
         // Pop-ups of what goes.
@@ -521,17 +618,70 @@ fn annotations(src: &Source, plans: &[Plan], blank: &HashSet<usize>, terms: &[St
             removed.places.push((index, places));
         }
     }
+    // Scripts of what stays, and of the fields above kept widgets.
+    let mut seen = HashSet::new();
+    for (id, dict) in kept {
+        let (mut id, mut dict) = (id, dict);
+        for _ in 0..MAX_FIELD_DEPTH {
+            if removed.objects.contains(&id) || !seen.insert(id) {
+                break;
+            }
+            if has_script(&dict) {
+                removed
+                    .scripts
+                    .push((id, vec![(b"AA".as_slice(), None), (b"A", None)]));
+            }
+            let Some(parent) = dict.get_ref(b"Parent") else {
+                break;
+            };
+            let Some(next) = src.xref().get::<Dict<'_>>(parent.into()) else {
+                break;
+            };
+            (id, dict) = (parent.into(), next);
+        }
+    }
     removed
 }
 
-/// A widget's whole field: its topmost ancestor and everything below it,
-/// whose value the widget shows.
-fn field_tree(
-    src: &Source,
-    id: ObjectIdentifier,
-    dict: &Dict<'_>,
-    out: &mut HashSet<ObjectIdentifier>,
-) {
+/// Whether an annotation or field runs scripts: additional actions, or a
+/// JavaScript action in its action chain (12.6.3).
+fn has_script(dict: &Dict<'_>) -> bool {
+    if dict.contains_key(b"AA") {
+        return true;
+    }
+    let mut stack: Vec<(Dict<'_>, usize)> = dict
+        .get::<Dict<'_>>(b"A")
+        .map(|a| (a, 0))
+        .into_iter()
+        .collect();
+    while let Some((action, depth)) = stack.pop() {
+        if action
+            .get::<hayro_syntax::object::Name<'_>>(b"S")
+            .as_deref()
+            == Some(b"JavaScript")
+        {
+            return true;
+        }
+        if depth >= 16 {
+            continue;
+        }
+        if let Some(next) = action.get::<Dict<'_>>(b"Next") {
+            stack.push((next, depth + 1));
+        }
+        for next in action
+            .get::<Array<'_>>(b"Next")
+            .iter()
+            .flat_map(|a| a.iter::<Dict<'_>>())
+        {
+            stack.push((next, depth + 1));
+        }
+    }
+    false
+}
+
+/// A widget's field (12.7.3.1): the widget itself when it is one, else its
+/// parent, with all the widgets below it, which show the same value.
+fn field(src: &Source, id: ObjectIdentifier, dict: &Dict<'_>, out: &mut HashSet<ObjectIdentifier>) {
     if dict
         .get::<hayro_syntax::object::Name<'_>>(b"Subtype")
         .as_deref()
@@ -539,23 +689,17 @@ fn field_tree(
     {
         return;
     }
-    let mut top = id;
-    let mut at = dict.clone();
-    for _ in 0..MAX_FIELD_DEPTH {
-        let Some(parent) = at.get_ref(b"Parent") else {
-            break;
-        };
-        let Some(d) = src.xref().get::<Dict<'_>>(parent.into()) else {
-            break;
-        };
-        top = parent.into();
-        at = d;
-    }
+    let top = match dict.get_ref(b"Parent") {
+        Some(parent) if !dict.contains_key(b"T") => parent.into(),
+        _ => id,
+    };
+    let mut visited = HashSet::new();
     let mut stack = vec![(top, 0usize)];
     while let Some((id, depth)) = stack.pop() {
-        if !out.insert(id) && id != top || depth > MAX_FIELD_DEPTH {
+        if depth > MAX_FIELD_DEPTH || !visited.insert(id) {
             continue;
         }
+        out.insert(id);
         let kids = src
             .xref()
             .get::<Dict<'_>>(id)
@@ -603,39 +747,30 @@ fn catalog_entries(src: &Source, importer: &mut crate::Importer<'_>, clean: bool
     }
 }
 
-/// Leave out bookmarks whose title mentions a term, with the bookmarks
-/// below them, and link up those that stay.
-fn outline(src: &Source, importer: &mut crate::Importer<'_>, terms: &[String]) {
-    let Some(catalog) = src.xref().get::<Dict<'_>>(src.xref().root_id()) else {
-        return;
-    };
+/// The bookmarks to leave out, and the new links of those that stay.
+#[derive(Default)]
+struct Outline {
+    gone: Vec<ObjectIdentifier>,
+    links: HashMap<ObjectIdentifier, Vec<(&'static [u8], Link)>>,
+}
+
+enum Link {
+    Item(ObjectIdentifier),
+    Count(i32),
+    None,
+}
+
+/// Bookmarks whose title mentions a term go, with the bookmarks below
+/// them; none when the outline doesn't read.
+fn outline(src: &Source, terms: &[String]) -> Option<Outline> {
+    let catalog = src.xref().get::<Dict<'_>>(src.xref().root_id())?;
     let Some(root) = catalog.get_ref(b"Outlines") else {
-        return;
+        return Some(Outline::default());
     };
+    let mut out = Outline::default();
     let mut seen = HashSet::new();
-    let mut edits: Vec<(ObjectIdentifier, Vec<Entry>)> = Vec::new();
-    let mut gone = Vec::new();
-    if prune(
-        src,
-        root.into(),
-        importer,
-        terms,
-        &mut seen,
-        &mut edits,
-        &mut gone,
-        0,
-    )
-    .is_none()
-    {
-        return;
-    }
-    if gone.is_empty() {
-        return;
-    }
-    importer.leave_out(gone);
-    for (id, entries) in edits {
-        importer.set_entries(id, entries);
-    }
+    prune(src, root.into(), terms, &mut seen, &mut out, 0)?;
+    Some(out)
 }
 
 /// Bookmarks reached this deep, or this many, aren't followed.
@@ -645,74 +780,68 @@ const MAX_OUTLINE_ITEMS: usize = 100_000;
 /// Prunes the children of outline item `id`, recording their new links,
 /// and returns how many items below it show when it's open; none if the
 /// outline doesn't read.
-#[allow(clippy::too_many_arguments)]
 fn prune(
     src: &Source,
     id: ObjectIdentifier,
-    importer: &mut crate::Importer<'_>,
     terms: &[String],
     seen: &mut HashSet<ObjectIdentifier>,
-    edits: &mut Vec<(ObjectIdentifier, Vec<Entry>)>,
-    gone: &mut Vec<ObjectIdentifier>,
+    out: &mut Outline,
     depth: usize,
 ) -> Option<u32> {
-    if depth > MAX_OUTLINE_DEPTH || !seen.insert(id) || seen.len() > MAX_OUTLINE_ITEMS {
-        return None;
-    }
     let item = src.xref().get::<Dict<'_>>(id)?;
     let mut kept: Vec<(ObjectIdentifier, u32, bool)> = Vec::new();
     let mut next = item.get_ref(b"First");
     while let Some(child) = next {
         let child: ObjectIdentifier = child.into();
+        if depth >= MAX_OUTLINE_DEPTH || !seen.insert(child) || seen.len() > MAX_OUTLINE_ITEMS {
+            return None;
+        }
         let dict = src.xref().get::<Dict<'_>>(child)?;
         next = dict.get_ref(b"Next");
         if dict
             .get::<SrcString<'_>>(b"Title")
             .is_some_and(|t| says(&t, terms))
         {
-            gone.push(child);
+            out.gone.push(child);
             continue;
         }
-        let shown = prune(src, child, importer, terms, seen, edits, gone, depth + 1)?;
+        let shown = prune(src, child, terms, seen, out, depth + 1)?;
         let open = dict.get::<i32>(b"Count").is_some_and(|c| c > 0);
         kept.push((child, shown, open));
     }
-    let refs: Vec<Ref> = kept.iter().map(|k| importer.target(k.0)).collect();
+    let link =
+        |k: Option<&(ObjectIdentifier, u32, bool)>| k.map_or(Link::None, |k| Link::Item(k.0));
     for (i, (child, ..)) in kept.iter().enumerate() {
-        let link = |r: Option<&Ref>| r.map(|r| Value::Ref(*r));
-        let before = i.checked_sub(1).and_then(|p| refs.get(p));
+        let before = i.checked_sub(1).and_then(|p| kept.get(p));
         let entries = vec![
             (b"Prev".as_slice(), link(before)),
-            (b"Next".as_slice(), link(refs.get(i + 1))),
+            (b"Next".as_slice(), link(kept.get(i + 1))),
         ];
-        match edits.iter_mut().find(|(id, _)| id == child) {
-            Some((_, e)) => e.extend(entries),
-            None => edits.push((*child, entries)),
-        }
+        out.links.entry(*child).or_default().extend(entries);
     }
     let shown: u32 = kept
         .iter()
         .map(|&(_, s, open)| 1 + if open { s } else { 0 })
         .sum();
-    let root = depth == 0;
-    let sign = if root || item.get::<i32>(b"Count").is_some_and(|c| c > 0) {
+    let sign = if depth == 0 || item.get::<i32>(b"Count").is_some_and(|c| c > 0) {
         1
     } else {
         -1
     };
     let count = i32::try_from(shown).unwrap_or(i32::MAX) * sign;
     let own = vec![
-        (b"First".as_slice(), refs.first().map(|r| Value::Ref(*r))),
-        (b"Last".as_slice(), refs.last().map(|r| Value::Ref(*r))),
+        (b"First".as_slice(), link(kept.first())),
+        (b"Last".as_slice(), link(kept.last())),
         (
             b"Count".as_slice(),
-            (shown > 0).then_some(Value::Int(count)),
+            if shown > 0 {
+                Link::Count(count)
+            } else {
+                Link::None
+            },
         ),
     ];
-    match edits.iter_mut().find(|(e, _)| *e == id) {
-        Some((_, e)) => e.extend(own),
-        None => edits.push((id, own)),
-    }
+    out.links.entry(id).or_default().extend(own);
     Some(shown)
 }
 

@@ -243,6 +243,19 @@ impl<'a> Redactor<'a> {
         depth: u32,
         top: bool,
     ) -> Result<Option<Rewrite>, Flatten> {
+        self.run_from(data, resources, State::new(ctm), depth, top)
+    }
+
+    /// As [`Redactor::run`], from `state`: a form starts from the graphics
+    /// state, text state included, where it's drawn (8.10.1).
+    fn run_from(
+        &mut self,
+        data: &[u8],
+        resources: &Resources<'_>,
+        mut state: State,
+        depth: u32,
+        top: bool,
+    ) -> Result<Option<Rewrite>, Flatten> {
         let mut run = Run {
             data,
             out: Vec::new(),
@@ -252,7 +265,6 @@ impl<'a> Redactor<'a> {
             drawn: Vec::new(),
             replaced: Vec::new(),
         };
-        let mut state = State::new(ctm);
         let mut saved: Vec<State> = Vec::new();
         let (mut underflow, mut in_text) = (0usize, false);
         let (mut tm, mut tlm) = (IDENTITY, IDENTITY);
@@ -432,15 +444,17 @@ impl<'a> Redactor<'a> {
                             with.extend_from_slice(b" Do");
                             run.replace(op.span.start, op.span.end, &with);
                             run.x_objects.push(new);
-                            run.replaced.push(name.to_vec());
+                            run.replaced.push(decoded(name));
                             run.cut = true;
                         } else {
-                            run.drawn.push(name.to_vec());
+                            run.drawn.push(decoded(name));
                         }
                     }
                 }
                 b"ID" => {
-                    if self.meets_any(&quad(state.ctm, [0.0, 0.0, 1.0, 1.0])) {
+                    // Where its data ends was guessed: what follows may
+                    // have been read as part of it.
+                    if !op.sure || self.meets_any(&quad(state.ctm, [0.0, 0.0, 1.0, 1.0])) {
                         return Err(Flatten);
                     }
                 }
@@ -694,7 +708,11 @@ impl<'a> Redactor<'a> {
                 if depth >= MAX_DEPTH {
                     return Err(Flatten);
                 }
-                self.form(&stream, dict, resources, ctm, depth, names)
+                let inner = State {
+                    ctm,
+                    ..state.clone()
+                };
+                self.form(&stream, dict, resources, inner, depth, names)
             }
             _ => Ok(None),
         }
@@ -706,16 +724,16 @@ impl<'a> Redactor<'a> {
         stream: &Stream<'_>,
         dict: &Dict<'_>,
         resources: &Resources<'_>,
-        ctm: Matrix,
+        state: State,
         depth: u32,
         names: &mut u32,
     ) -> Result<Option<(Vec<u8>, usize)>, Flatten> {
-        let data = stream.decoded().map_err(|_| Flatten)?;
+        let data = strict(stream)?;
         let own = dict.get::<Dict<'_>>(b"Resources").map(Resources::new);
-        let Some(rewrite) = self.run(
+        let Some(rewrite) = self.run_from(
             &data,
             own.as_ref().unwrap_or(resources),
-            ctm,
+            state,
             depth + 1,
             false,
         )?
@@ -744,6 +762,37 @@ impl<'a> Redactor<'a> {
 }
 
 const HEX: &[u8; 16] = b"0123456789ABCDEF";
+
+/// Content inflates to at most this many 32 KB rounds (1 GB) per stream.
+const CONTENT_LIMIT: usize = 32 * 1024;
+
+/// A content stream's data, decoded strictly: hayro recovers what it can
+/// of damaged Flate data, and content it drops would be copied as it was
+/// stored, under the areas. Image filters don't belong in content.
+pub(super) fn strict<'a>(stream: &Stream<'a>) -> Result<std::borrow::Cow<'a, [u8]>, Flatten> {
+    use hayro_syntax::Filter;
+    let filters = stream.filters();
+    if filters.iter().any(|f| {
+        matches!(
+            f,
+            Filter::DctDecode | Filter::JpxDecode | Filter::Jbig2Decode | Filter::CcittFaxDecode
+        )
+    }) {
+        return Err(Flatten);
+    }
+    if filters.first() == Some(&Filter::FlateDecode)
+        && super::lex::inflated_length(&stream.raw_data(), CONTENT_LIMIT).is_none()
+    {
+        return Err(Flatten);
+    }
+    stream.decoded().map_err(|_| Flatten)
+}
+
+/// A name as written in content, with its `#xx` escapes resolved, as
+/// resource dictionaries key it.
+fn decoded(name: &[u8]) -> Vec<u8> {
+    Name::new(name).map_or_else(|| name.to_vec(), |n| n.as_ref().to_vec())
+}
 
 fn is_paint(name: &[u8]) -> bool {
     matches!(
