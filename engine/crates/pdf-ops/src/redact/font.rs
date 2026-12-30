@@ -273,7 +273,7 @@ fn writing(font: &Dict<'_>) -> Writing {
     if dict.get::<i32>(b"WMode").is_some_and(|m| m != 0) {
         return Writing::Down;
     }
-    let Ok(data) = stream.decoded() else {
+    let Ok(data) = super::page::strict(&stream) else {
         return Writing::Unknown;
     };
     let mut writing = if dict.contains_key(b"UseCMap") {
@@ -353,7 +353,7 @@ fn numbers(array: &Array<'_>) -> Option<Vec<f32>> {
 /// An embedded CMap's code space and CIDs (9.7.5.4): written across, and
 /// not built on another (`usecmap`, `/UseCMap`), whose ranges it would need.
 fn embedded_cmap(stream: &Stream<'_>) -> Option<(Codespace, Option<Vec<CidRange>>)> {
-    let data = stream.decoded().ok()?;
+    let data = super::page::strict(stream).ok()?;
     let dict = stream.dict();
     if dict.get::<i32>(b"WMode").is_some_and(|m| m != 0) || dict.contains_key(b"UseCMap") {
         return None;

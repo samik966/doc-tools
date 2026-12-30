@@ -9,7 +9,7 @@ use super::font::{Metrics, Writing};
 use super::lex::{Op, Operand, Ops};
 use hayro_syntax::object::{Dict, Name, Object, ObjectIdentifier, Stream};
 use hayro_syntax::page::Resources;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -242,6 +242,9 @@ pub(super) struct Redactor<'a> {
     /// What forms without resources draw, by form and resources.
     inherited: HashMap<(ObjectIdentifier, usize, usize), Vec<Vec<u8>>>,
     work: usize,
+    /// Bytes of the copies of forms written so far, within
+    /// [`CONTENT_BYTES`].
+    copied: usize,
 }
 
 /// One content stream being read, and its rewrite so far.
@@ -254,8 +257,8 @@ struct Run<'d> {
     cut: bool,
     x_objects: Vec<(Vec<u8>, usize)>,
     /// XObject names drawn as they are, and those drawn as copies.
-    drawn: Vec<Vec<u8>>,
-    replaced: Vec<Vec<u8>>,
+    drawn: HashSet<Vec<u8>>,
+    replaced: HashSet<Vec<u8>>,
 }
 
 impl Run<'_> {
@@ -283,6 +286,7 @@ impl<'a> Redactor<'a> {
             forms: Vec::new(),
             work: MAX_WORK,
             inherited: HashMap::new(),
+            copied: 0,
         }
     }
 
@@ -294,7 +298,7 @@ impl<'a> Redactor<'a> {
         stream: &Stream<'_>,
         resources: &Resources<'_>,
         depth: u32,
-        drawn: &mut Vec<Vec<u8>>,
+        drawn: &mut HashSet<Vec<u8>>,
     ) -> Result<(), Flatten> {
         let x = resources.x_objects.data();
         let key = (stream.obj_id(), x.as_ptr() as usize, x.len());
@@ -316,7 +320,7 @@ impl<'a> Redactor<'a> {
         }
         for name in self.inherited.get(&key).into_iter().flatten() {
             if !drawn.contains(name) {
-                drawn.push(name.clone());
+                drawn.insert(name.clone());
             }
         }
         Ok(())
@@ -328,7 +332,7 @@ impl<'a> Redactor<'a> {
         &mut self,
         resources: &Resources<'_>,
         depth: u32,
-        drawn: &mut Vec<Vec<u8>>,
+        drawn: &mut HashSet<Vec<u8>>,
     ) -> Result<(), Flatten> {
         let mut streams: Vec<Stream<'_>> = Vec::new();
         for font in fonts(resources) {
@@ -414,8 +418,8 @@ impl<'a> Redactor<'a> {
             copied: 0,
             cut: false,
             x_objects: Vec::new(),
-            drawn: Vec::new(),
-            replaced: Vec::new(),
+            drawn: HashSet::new(),
+            replaced: HashSet::new(),
         };
         let mut saved: Vec<State> = Vec::new();
         let (mut in_text, mut strays) = (false, false);
@@ -624,10 +628,10 @@ impl<'a> Redactor<'a> {
                             with.extend_from_slice(b" Do");
                             run.replace(op.span.start, op.span.end, &with)?;
                             run.x_objects.push(new);
-                            run.replaced.push(decoded(name));
+                            run.replaced.insert(decoded(name));
                             run.cut = true;
                         } else {
-                            run.drawn.push(decoded(name));
+                            run.drawn.insert(decoded(name));
                         }
                     }
                 }
@@ -671,12 +675,9 @@ impl<'a> Redactor<'a> {
         if !replaced.is_empty() {
             self.glyphs_and_masks(resources, depth, &mut drawn)?;
         }
-        let mut dropped: Vec<Vec<u8>> = Vec::new();
-        for name in replaced {
-            if !drawn.contains(&name) && !dropped.contains(&name) {
-                dropped.push(name);
-            }
-        }
+        // In a set: pages may draw millions of times.
+        let mut dropped: Vec<Vec<u8>> = replaced.difference(&drawn).cloned().collect();
+        dropped.sort_unstable();
         out.extend_from_slice(data.get(copied..).unwrap_or_default());
         if top {
             let mut whole = b"q\n".to_vec();
@@ -934,7 +935,7 @@ impl<'a> Redactor<'a> {
         state: &State,
         depth: u32,
         names: &mut u32,
-        drawn: &mut Vec<Vec<u8>>,
+        drawn: &mut HashSet<Vec<u8>>,
     ) -> Result<Option<(Vec<u8>, usize)>, Flatten> {
         let Some(stream) = Name::new(name).and_then(|n| resources.get_x_object(&n)) else {
             return Ok(None);
@@ -1002,6 +1003,10 @@ impl<'a> Redactor<'a> {
         if own.is_none() && !rewrite.x_objects.is_empty() {
             return Err(Flatten);
         }
+        self.copied = self.copied.saturating_add(rewrite.data.len());
+        if self.copied > CONTENT_BYTES {
+            return Err(Flatten);
+        }
         self.forms.push(Derived {
             source: stream.obj_id(),
             data: rewrite.data,
@@ -1024,6 +1029,8 @@ const HEX: &[u8; 16] = b"0123456789ABCDEF";
 /// Content inflates to at most this many 32 KB rounds (64 MB) per stream;
 /// a larger stream is flattened rather than held in memory.
 const CONTENT_LIMIT: usize = 2048;
+/// The most content a page or its copies of forms may hold, decoded.
+pub(super) const CONTENT_BYTES: usize = CONTENT_LIMIT * 32 * 1024;
 
 /// A content stream's data, decoded strictly: hayro recovers what it can
 /// of damaged Flate data, and content it drops would be copied as it was
@@ -1052,7 +1059,7 @@ pub(super) fn strict<'a>(stream: &Stream<'a>) -> Result<std::borrow::Cow<'a, [u8
     }
     // Run-length data must read whole too: a short last run is dropped
     // here and shown by others.
-    let limit = CONTENT_LIMIT * 32 * 1024;
+    let limit = CONTENT_BYTES;
     if later.contains(&Filter::RunLengthDecode)
         || (filters.first() == Some(&Filter::RunLengthDecode)
             && run_length(&stream.raw_data()).is_none_or(|n| n > limit))

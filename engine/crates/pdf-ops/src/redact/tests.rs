@@ -2012,3 +2012,69 @@ fn asks_for_a_picture_of_a_page_without_area() {
     let over = [area(10.0, 10.0, 5.0, 5.0)];
     assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
 }
+
+#[test]
+fn compares_names_drawn_and_replaced_quickly() {
+    // Distinct forms under the area, and one drawn many times beside it.
+    let n = 2000;
+    let form = "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Length 12 >>\nstream\n0 0 1 1 re f\nendstream";
+    let forms: Vec<&str> = vec![form; n + 1];
+    let names: String = (0..=n).map(|i| format!("/F{i} {} 0 R ", 6 + i)).collect();
+    let mut draws: String = (0..n)
+        .map(|i| format!("q 1 0 0 1 60 100 cm /F{i} Do Q "))
+        .collect();
+    draws.push_str(&format!(
+        "q 1 0 0 1 150 10 cm {}Q",
+        format!("/F{n} Do ").repeat(100_000)
+    ));
+    let pdf = page_with(&draws, &format!("/XObject << {names}>>"), "", &forms);
+    let start = std::time::Instant::now();
+    redact(
+        &files(pdf),
+        &plain(&[area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])]),
+    )
+    .unwrap();
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+}
+
+#[test]
+fn leaves_out_values_fields_that_go_inherit() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [6 0 R] >>",
+        &stream(""),
+        "<< /FT /Tx /T (ssn) /V (123-45-6789) /Kids [6 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /T (a) /Parent 5 0 R /Rect [50 150 60 160] >>",
+    ]);
+    let out = run(pdf, &[area(45.0, 35.0, 20.0, 20.0)]);
+    assert!(!contains(&out, b"123-45-6789"));
+}
+
+#[test]
+fn removes_pop_ups_of_replies_that_go() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [5 0 R 6 0 R 7 0 R] >>",
+        &stream(""),
+        "<< /Type /Annot /Subtype /Text /Rect [10 10 20 20] >>",
+        "<< /Type /Annot /Subtype /Text /IRT 5 0 R /Rect [150 150 160 160] >>",
+        "<< /Type /Annot /Subtype /Popup /Parent 6 0 R /Rect [150 100 190 140] /Contents (Reply quote!!) >>",
+    ]);
+    let out = run(pdf, &[area(5.0, 175.0, 20.0, 20.0)]);
+    assert!(!contains(&out, b"Reply quote!!"));
+}
+
+#[test]
+fn asks_for_a_picture_of_content_that_repeats_past_the_limit() {
+    let refs = "4 0 R ".repeat(65);
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        &format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents [{refs}] >>"),
+        &stream(&" ".repeat(1 << 20)),
+    ]);
+    let over = [area(10.0, 10.0, 5.0, 5.0)];
+    assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
+}

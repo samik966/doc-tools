@@ -209,7 +209,17 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
     }
     catalog_entries(&src, &mut importer, &terms, redaction.clean);
     importer.leave_out(removed.objects);
+    // One list for each object: only the first given applies.
+    let mut edited: HashMap<ObjectIdentifier, Vec<Entry>> = HashMap::new();
     for (id, entries) in removed.scripts {
+        let list = edited.entry(id).or_default();
+        for entry in entries {
+            if !list.iter().any(|(k, _)| *k == entry.0) {
+                list.push(entry);
+            }
+        }
+    }
+    for (id, entries) in edited {
         importer.set_entries(id, entries);
     }
     for (index, places) in removed.places {
@@ -818,6 +828,10 @@ fn contents(src: &Source, page: &Dict<'_>) -> Result<Option<Vec<u8>>, Flatten> {
             for item in items.raw_iter() {
                 data.extend_from_slice(&stream(item)?);
                 data.push(b'\n');
+                // Streams may repeat: the whole is held to one's limit.
+                if data.len() > page::CONTENT_BYTES {
+                    return Err(Flatten);
+                }
             }
             Ok(Some(data))
         }
@@ -954,7 +968,8 @@ fn name_mentions(name: &[u8], terms: &[String]) -> bool {
 fn value_mentions(value: &Object<'_>, terms: &[String], depth: usize) -> bool {
     match value {
         Object::String(s) => says(s, terms),
-        Object::Stream(stream) => stream.decoded().is_ok_and(|data| {
+        // Rich text that doesn't decode within the limit counts.
+        Object::Stream(stream) => page::strict(stream).map_or(true, |data| {
             let text = String::from_utf8_lossy(&data).to_lowercase();
             terms.iter().any(|t| text.contains(t.as_str()))
         }),
@@ -1102,8 +1117,23 @@ fn annotations(
     if !terms.is_empty() {
         form_fields(src, terms, &mut removed.objects);
     }
-    children(src, &mut removed);
-    replies(src, &mut removed);
+    // Pop-ups and widgets of what goes, and replies to it, in turn.
+    for _ in 0..MAX_FIELD_DEPTH {
+        let before = (
+            removed.objects.len(),
+            removed.places.iter().map(|(_, p)| p.len()).sum::<usize>(),
+        );
+        children(src, &mut removed);
+        replies(src, &mut removed);
+        let after = (
+            removed.objects.len(),
+            removed.places.iter().map(|(_, p)| p.len()).sum::<usize>(),
+        );
+        if after == before {
+            break;
+        }
+    }
+    inherited_values(src, &mut removed);
     // Scripts of what stays, and of the fields above kept widgets.
     let mut seen = HashSet::new();
     for (id, dict) in kept {
@@ -1291,6 +1321,49 @@ fn actions<'a>(dict: &Dict<'a>) -> Vec<Dict<'a>> {
         }
     }
     out
+}
+
+/// Values (`/V`, `/DV`) fields that go inherit from fields that stay
+/// (12.7.4): left out of the nearest field holding them.
+fn inherited_values(src: &Source, removed: &mut Removed) {
+    let mut edits: Vec<(ObjectIdentifier, &'static [u8])> = Vec::new();
+    for &id in &removed.objects {
+        let Some(dict) = src.xref().get::<Dict<'_>>(id) else {
+            continue;
+        };
+        if !dict.contains_key(b"Parent") {
+            continue;
+        }
+        for key in [b"V".as_slice(), b"DV"] {
+            if dict.contains_key(key) {
+                continue;
+            }
+            let mut at = dict.clone();
+            for _ in 0..MAX_FIELD_DEPTH {
+                let Some(parent) = at.get_ref(b"Parent") else {
+                    break;
+                };
+                let Some(next) = src.xref().get::<Dict<'_>>(parent.into()) else {
+                    break;
+                };
+                if next.contains_key(key) {
+                    edits.push((parent.into(), key));
+                    break;
+                }
+                at = next;
+            }
+        }
+    }
+    for (id, key) in edits {
+        if removed.objects.contains(&id) {
+            continue;
+        }
+        match removed.scripts.iter_mut().find(|(i, _)| *i == id) {
+            Some((_, entries)) if entries.iter().any(|(k, _)| *k == key) => {}
+            Some((_, entries)) => entries.push((key, None)),
+            None => removed.scripts.push((id, vec![(key, None)])),
+        }
+    }
 }
 
 /// Leave out the annotation at place `at` of page `index`'s `/Annots`.
