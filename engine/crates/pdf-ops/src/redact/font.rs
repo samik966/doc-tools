@@ -165,7 +165,7 @@ impl Metrics {
     }
 }
 
-/// The range of sorted, non-overlapping-first `ranges` holding `value`.
+/// The range of sorted, non-overlapping `ranges` holding `value`.
 fn find<K: Copy + Ord, T>(ranges: &[(K, K, T)], value: K) -> Option<&(K, K, T)> {
     let end = ranges.partition_point(|r| r.0 <= value);
     ranges.get(..end)?.iter().rev().find(|r| value <= r.1)
@@ -410,6 +410,9 @@ fn embedded_cmap(stream: &Stream<'_>) -> Option<(Codespace, Option<Vec<CidRange>
         return None;
     }
     cids.sort_by_key(|r| r.0);
+    if !apart(&cids) {
+        return None;
+    }
     Some((codespace, Some(cids)))
 }
 
@@ -449,7 +452,16 @@ fn cid_widths(font: &Dict<'_>) -> Option<Vec<(u32, u32, f32)>> {
         }
     }
     ranges.sort_by_key(|r| r.0);
-    Some(ranges)
+    apart(&ranges).then_some(ranges)
+}
+
+/// Whether sorted `ranges` don't overlap: where they do, viewers differ
+/// on which applies.
+fn apart<K: Copy + Ord, T>(ranges: &[(K, K, T)]) -> bool {
+    ranges.windows(2).all(|w| match w {
+        [a, b] => a.1 < b.0,
+        _ => true,
+    })
 }
 
 #[cfg(test)]
@@ -535,6 +547,15 @@ mod tests {
             "<< /Type /Font /Subtype /Type0 /Encoding 4 0 R /DescendantFonts [<< /DW 500 >>] >>",
             &[cmap],
             |m| assert_eq!(m.code(&[0, 1]), None),
+        );
+    }
+
+    #[test]
+    fn leaves_overlapping_widths_unknown() {
+        with_font(
+            "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [<< /DW 1000 /W [5 [700] 0 10 500] >>] >>",
+            &[],
+            |m| assert_eq!(m.code(&[0, 5]), None),
         );
     }
 

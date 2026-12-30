@@ -377,13 +377,17 @@ fn plan(src: &Source, areas: &[Area]) -> Vec<Plan> {
             .map(|a| to_user(&geometry, a.rect))
             .collect();
         let g = &geometry;
+        // A page without area is shown at another size: as a picture.
+        let empty = g.x1 - g.x0 < 1.0 || g.y1 - g.y0 < 1.0;
         let covers = |a: &UserArea| {
             a[0] <= g.x0 + COVERS
                 && a[1] <= g.y0 + COVERS
                 && a[2] >= g.x1 - COVERS
                 && a[3] >= g.y1 - COVERS
         };
-        let outcome = if user.iter().any(covers) {
+        let outcome = if empty {
+            Outcome::Flatten
+        } else if user.iter().any(covers) {
             Outcome::Blank
         } else {
             match contents(src, page.raw()) {
@@ -586,7 +590,7 @@ struct Drawn {
     /// Objects followed whole, resources included.
     whole: HashSet<ObjectIdentifier>,
     /// Forms read, with the XObjects of the resources they inherit.
-    forms: HashSet<(ObjectIdentifier, usize, usize)>,
+    forms: HashSet<(ObjectIdentifier, Vec<usize>)>,
     /// The scan stopped at [`MAX_REACHED`].
     full: bool,
 }
@@ -715,10 +719,7 @@ impl Drawn {
                 self.form(src, &stream, Some(resources), depth + 1);
             }
         }
-        for key in resources.fonts.keys() {
-            let Some(font) = resources.fonts.get::<Dict<'_>>(key.as_ref()) else {
-                continue;
-            };
+        for font in page::fonts(resources) {
             let Some(procs) = font.get::<Dict<'_>>(b"CharProcs") else {
                 continue;
             };
@@ -762,14 +763,21 @@ impl Drawn {
             self.all(src, &resources);
             return;
         }
-        // Inheriting, by the XObjects dictionary it draws from.
-        let x = resources.x_objects.data();
-        let scope = if inherits {
-            (x.as_ptr() as usize, x.len())
+        // Inheriting, by the dictionaries it draws from.
+        let scope: Vec<usize> = if inherits {
+            [
+                &resources.x_objects,
+                &resources.patterns,
+                &resources.ext_g_states,
+                &resources.fonts,
+            ]
+            .iter()
+            .flat_map(|d| [d.data().as_ptr() as usize, d.data().len()])
+            .collect()
         } else {
-            (0, 0)
+            Vec::new()
         };
-        if !self.forms.insert((stream.obj_id(), scope.0, scope.1)) {
+        if !self.forms.insert((stream.obj_id(), scope)) {
             return;
         }
         // As page content is read: what doesn't decode whole may draw

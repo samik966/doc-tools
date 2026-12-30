@@ -1940,3 +1940,75 @@ fn leaves_out_the_request_to_draw_pages_from_xfa() {
     let out = run(pdf, &[area(150.0, 0.0, 5.0, 5.0)]);
     assert!(!contains(&out, b"NeedsRendering"));
 }
+
+#[test]
+fn reads_a_pattern_without_resources_once_for_each_scope_it_draws_in() {
+    let cell = |body: &str| {
+        format!(
+            "<< /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Length {} >>\nstream\n{body}\nendstream",
+            body.len()
+        )
+    };
+    let page = |resources: &str, contents: usize| {
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Pattern << {resources} >> >> /Contents {contents} 0 R >>"
+        )
+    };
+    let fill = stream("/Pattern cs /P scn 0 0 10 10 re f");
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
+        &page("/Q 11 0 R", 6),
+        &page("/P 9 0 R /P2 10 0 R", 7),
+        &page("/P 9 0 R /P2 11 0 R", 7),
+        &stream("/Pattern cs /Q scn 0 0 10 10 re f"),
+        &fill,
+        "<< >>",
+        &cell("/Pattern cs /P2 scn 0 0 1 1 re f"),
+        &cell("0 0 1 1 re f % R!!"),
+        &cell("0 0 1 1 re f % Q!!"),
+    ]);
+    let out = flattened(pdf);
+    assert!(contains(&out, b"Q!!"));
+}
+
+#[test]
+fn widens_the_column_of_vertical_text_scaled_wide() {
+    let pdf = page_with_fonts(
+        "BT /V1 10 Tf 250 Tz 100 150 Td <0001> Tj ET",
+        "/V1 6 0 R",
+        &["<< /Type /Font /Subtype /Type0 /Encoding /Identity-V /DescendantFonts [<< /DW 1000 >>] >>"],
+    );
+    let over = [area(111.0, 50.0, 2.0, 10.0)];
+    assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
+}
+
+#[test]
+fn keeps_what_type3_glyphs_a_graphics_state_sets_draw() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Fm0 6 0 R >> /ExtGState << /GS1 << /Font [7 0 R 10] >> >> >> /Contents 4 0 R >>",
+        &stream("q 1 0 0 1 60 100 cm /Fm0 Do Q BT /GS1 gs 20 150 Td (a) Tj ET"),
+        "<< >>",
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Length 12 >>\nstream\n0 0 1 1 re f\nendstream",
+        "<< /Type /Font /Subtype /Type3 /FontMatrix [0.001 0 0 0.001 0 0] /FontBBox [0 0 1000 1000] /CharProcs << /a 8 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] >>",
+        "<< /Length 13 >>\nstream\n1000 0 d0 /Fm0 Do\nendstream",
+    ]);
+    let out = run(pdf, &[area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])]);
+    let doc = hayro_syntax::Pdf::new(out).unwrap();
+    let pages = doc.pages();
+    assert!(pages
+        .first()
+        .unwrap()
+        .resources()
+        .x_objects
+        .contains_key(b"Fm0"));
+}
+
+#[test]
+fn asks_for_a_picture_of_a_page_without_area() {
+    let pdf = page_with(LINE, "", "/CropBox [0 0 0 0]", &[]);
+    let over = [area(10.0, 10.0, 5.0, 5.0)];
+    assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
+}

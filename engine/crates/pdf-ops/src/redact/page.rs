@@ -331,11 +331,10 @@ impl<'a> Redactor<'a> {
         drawn: &mut Vec<Vec<u8>>,
     ) -> Result<(), Flatten> {
         let mut streams: Vec<Stream<'_>> = Vec::new();
-        for key in resources.fonts.keys() {
-            let font = resources.fonts.get::<Dict<'_>>(key.as_ref());
-            let Some(font) = font.filter(|f| !f.contains_key(b"Resources")) else {
+        for font in fonts(resources) {
+            if font.contains_key(b"Resources") {
                 continue;
-            };
+            }
             if let Some(procs) = font.get::<Dict<'_>>(b"CharProcs") {
                 streams.extend(
                     procs
@@ -843,8 +842,9 @@ impl<'a> Redactor<'a> {
             return !self.areas.is_empty();
         };
         if font.writing != Writing::Across {
-            // Down a column around the origin, a glyph wide each side.
-            let reach = state.size.abs();
+            // Down a column around the origin, wider than a glyph each
+            // side, scaled as glyphs are.
+            let reach = 1.5 * state.size.abs() * state.scale.abs().max(1.0);
             let column = self.areas.iter().any(|&[x0, y0, x1, y1]| {
                 let xs = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|p| apply(inverse, p).0);
                 let (l, h) = xs
@@ -1082,6 +1082,24 @@ fn run_length(data: &[u8]) -> Option<usize> {
         (at, out) = (next, out + length);
     }
     Some(out)
+}
+
+/// The fonts `resources` names, and those its graphics states set.
+pub(super) fn fonts<'a>(resources: &Resources<'a>) -> Vec<Dict<'a>> {
+    let mut out: Vec<Dict<'a>> = resources
+        .fonts
+        .keys()
+        .filter_map(|k| resources.fonts.get::<Dict<'a>>(k.as_ref()))
+        .collect();
+    for key in resources.ext_g_states.keys() {
+        let font = resources
+            .ext_g_states
+            .get::<Dict<'a>>(key.as_ref())
+            .and_then(|gs| gs.get::<hayro_syntax::object::Array<'a>>(b"Font"))
+            .and_then(|f| f.flex_iter().next::<Dict<'a>>());
+        out.extend(font);
+    }
+    out
 }
 
 /// The XObject names that form `stream`, without resources of its own,
