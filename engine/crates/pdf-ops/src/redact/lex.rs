@@ -38,8 +38,9 @@ pub(super) struct Op<'a> {
     /// From its first operand to the end of the operator (for `ID`, past
     /// the image data and its `EI`).
     pub(super) span: Range<usize>,
-    /// For `ID`: whether the data's end is known from the image itself,
-    /// not guessed from the first `EI` after it.
+    /// Whether the op was read as viewers read it: false for `ID` when
+    /// the data's end is guessed from the first `EI` after it, and for
+    /// every op after operands nested too deep.
     pub(super) sure: bool,
 }
 
@@ -73,7 +74,16 @@ pub(super) struct Ops<'a> {
     data: &'a [u8],
     pos: usize,
     spaces: Option<Spaces<'a>>,
+    /// Arrays and dictionaries open around the current operand.
+    depth: u32,
+    /// Nesting went past [`MAX_NESTING`]: operands from there on are read
+    /// flat, and every op after it is unsure.
+    deep: bool,
 }
+
+/// Arrays and dictionaries nested deeper are read flat, so that content
+/// can't exhaust the stack.
+const MAX_NESTING: u32 = 64;
 
 impl<'a> Ops<'a> {
     pub(super) fn new(data: &'a [u8]) -> Self {
@@ -81,6 +91,8 @@ impl<'a> Ops<'a> {
             data,
             pos: 0,
             spaces: None,
+            depth: 0,
+            deep: false,
         }
     }
 
@@ -91,6 +103,8 @@ impl<'a> Ops<'a> {
             data,
             pos: 0,
             spaces: Some(spaces),
+            depth: 0,
+            deep: false,
         }
     }
 
@@ -301,8 +315,22 @@ impl<'a> Ops<'a> {
     fn value(&mut self, token: Token<'a>) -> Option<Operand<'a>> {
         match token {
             Token::Operand(operand) => Some(operand),
-            Token::ArrayStart => Some(self.array()),
-            Token::DictStart => Some(self.dict()),
+            Token::ArrayStart | Token::DictStart if self.depth >= MAX_NESTING => {
+                self.deep = true;
+                Some(Operand::Other)
+            }
+            Token::ArrayStart => {
+                self.depth += 1;
+                let array = self.array();
+                self.depth -= 1;
+                Some(array)
+            }
+            Token::DictStart => {
+                self.depth += 1;
+                let dict = self.dict();
+                self.depth -= 1;
+                Some(dict)
+            }
             Token::ArrayEnd | Token::DictEnd | Token::Keyword(_) => None,
         }
     }
@@ -328,6 +356,7 @@ impl<'a> Iterator for Ops<'a> {
                     self.pos = self.data.len() - after.len();
                     sure = known;
                 }
+                let sure = sure && !self.deep;
                 return Some(Op {
                     name,
                     operands,
@@ -542,6 +571,15 @@ mod tests {
         // Raw deflate data, without a header.
         let raw = miniz_oxide::deflate::compress_to_vec(b"q Q", 6);
         assert_eq!(inflated_length(&raw, 4), Some(raw.len()));
+    }
+
+    #[test]
+    fn reads_deep_nesting_flat_and_unsure() {
+        let mut data = "[".repeat(100_000);
+        data.push_str(" Tj 1 0 0 1 0 0 cm");
+        let all: Vec<_> = Ops::new(data.as_bytes()).collect();
+        assert!(!all.is_empty() && all.iter().all(|op| !op.sure));
+        assert!(Ops::new(b"[[1]] Tj").all(|op| op.sure));
     }
 
     #[test]

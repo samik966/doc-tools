@@ -923,21 +923,20 @@ fn keeps_link_targets_when_cleaning_scripts() {
 }
 
 #[test]
-fn counts_the_work_of_reading_forms_without_resources() {
-    // 5 000 draws of a form of 4 000 operations: past the page's limit.
+fn reads_a_form_without_resources_once_however_often_it_is_drawn() {
+    // 5 000 draws of a form of 4 000 operations, read once: the page is
+    // cut, not flattened for its work.
     let body = "n ".repeat(4000);
     let form = format!(
         "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Length {} >>\nstream\n{body}\nendstream",
         body.len()
     );
-    let pdf = page_with(
-        &"/M Do ".repeat(5000),
-        "/XObject << /M 6 0 R >>",
-        "",
-        &[&form],
-    );
-    let over = [area(0.0, 0.0, 5.0, 5.0)];
-    assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
+    let content = format!("{} {LINE}", "/M Do ".repeat(5000));
+    let pdf = page_with(&content, "/XObject << /M 6 0 R >>", "", &[&form]);
+    let over = [area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])];
+    let started = std::time::Instant::now();
+    assert!(pages_to_flatten(&files(pdf), &over).unwrap().is_empty());
+    assert!(started.elapsed().as_secs() < 5);
 }
 
 /// Two pages sharing resources object 5; page 1 draws `first`, page 2
@@ -1242,4 +1241,88 @@ fn asks_for_a_picture_of_a_form_without_resources_past_an_image_of_unknown_lengt
     );
     let over = [area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])];
     assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
+}
+
+#[test]
+fn keeps_what_type3_glyphs_draw_by_the_page_names() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Fm0 6 0 R >> /Font << /T3 7 0 R >> >> /Contents 4 0 R >>",
+        &stream("q 1 0 0 1 40 30 cm /Fm0 Do Q BT /T3 10 Tf 20 150 Td (a) Tj ET"),
+        "<< >>",
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Length 28 >>\nstream\n0 0 20 20 re f % Kept!! form\nendstream",
+        "<< /Type /Font /Subtype /Type3 /FontMatrix [0.001 0 0 0.001 0 0] /FontBBox [0 0 1000 1000] /CharProcs << /a 8 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] >>",
+        "<< /Length 13 >>\nstream\n1000 0 d0 /Fm0 Do\nendstream",
+    ]);
+    let out = run(pdf, &[area(30.0, 140.0, 40.0, 40.0)]);
+    let doc = hayro_syntax::Pdf::new(out).unwrap();
+    let pages = doc.pages();
+    let x = &pages.first().unwrap().resources().x_objects;
+    assert!(x.contains_key(b"Fm0"));
+}
+
+#[test]
+fn asks_for_a_picture_of_content_nested_too_deep() {
+    let content = format!("{} {LINE}", "[".repeat(1000));
+    let over = [area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])];
+    assert_eq!(
+        pages_to_flatten(&files(page(&content)), &over).unwrap(),
+        [0]
+    );
+}
+
+#[test]
+fn removes_links_bookmarks_and_replies_that_mention_a_term() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 9 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [5 0 R 6 0 R 7 0 R 8 0 R] >>",
+        &stream(""),
+        "<< /Type /Annot /Subtype /Link /Rect [10 10 20 20] /A << /S /URI /URI (mailto:jane.doe@example.com) >> >>",
+        // A highlight over the area, a reply to it, and a reply to that.
+        "<< /Type /Annot /Subtype /Highlight /Rect [50 150 60 160] /Contents (Note) >>",
+        "<< /Type /Annot /Subtype /Text /IRT 6 0 R /Rect [150 10 160 20] /Contents (First reply) >>",
+        "<< /Type /Annot /Subtype /Text /IRT 7 0 R /Rect [170 10 180 20] /Contents (Second reply) >>",
+        "<< /Type /Outlines /First 10 0 R /Last 10 0 R /Count 1 >>",
+        "<< /Title (Contact) /Parent 9 0 R /A << /S /URI /URI (mailto:jane.doe@example.com) >> >>",
+    ]);
+    let terms = ["jane.doe@example.com"];
+    let areas = [area(45.0, 35.0, 20.0, 20.0)];
+    let out = redact(
+        &files(pdf),
+        &Redaction {
+            terms: &terms,
+            ..plain(&areas)
+        },
+    )
+    .unwrap();
+    qpdf_check(&out);
+    assert!(!contains(&out, b"jane.doe"));
+    assert!(!contains(&out, b"First reply") && !contains(&out, b"Second reply"));
+}
+
+#[test]
+fn removes_associated_files_when_cleaning() {
+    let pdf = page_with(
+        "",
+        "",
+        "/AF [6 0 R] /Annots [7 0 R]",
+        &[
+            "<< /Type /Filespec /F (page.txt) /EF << /F 8 0 R >> >>",
+            "<< /Type /Annot /Subtype /Square /Rect [10 10 20 20] /AF [6 0 R] >>",
+            "<< /Type /EmbeddedFile /Length 13 >>\nstream\nAttached data\nendstream",
+        ],
+    );
+    let areas = [area(150.0, 0.0, 5.0, 5.0)];
+    let out = redact(
+        &files(pdf),
+        &Redaction {
+            clean: true,
+            ..plain(&areas)
+        },
+    )
+    .unwrap();
+    qpdf_check(&out);
+    assert!(!contains(&out, b"Attached data"));
 }

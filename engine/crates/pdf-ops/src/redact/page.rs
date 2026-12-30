@@ -238,6 +238,8 @@ pub(super) struct Redactor<'a> {
     areas: &'a [Area],
     fonts: HashMap<ObjectIdentifier, Rc<Metrics>>,
     pub(super) forms: Vec<Derived>,
+    /// What forms without resources draw, by form and resources.
+    inherited: HashMap<(ObjectIdentifier, usize, usize), Vec<Vec<u8>>>,
     work: usize,
 }
 
@@ -274,7 +276,75 @@ impl<'a> Redactor<'a> {
             fonts: HashMap::new(),
             forms: Vec::new(),
             work: MAX_WORK,
+            inherited: HashMap::new(),
         }
+    }
+
+    /// The names `stream`, without resources of its own, draws from
+    /// `resources`, into `drawn`; read once for each form and resources.
+    fn inherited(
+        &mut self,
+        stream: &Stream<'_>,
+        resources: &Resources<'_>,
+        depth: u32,
+        drawn: &mut Vec<Vec<u8>>,
+    ) -> Result<(), Flatten> {
+        let x = resources.x_objects.data();
+        let key = (stream.obj_id(), x.as_ptr() as usize, x.len());
+        if !self.inherited.contains_key(&key) {
+            let (mut names, mut seen) = (Vec::new(), Vec::new());
+            inherited(
+                stream,
+                resources,
+                depth,
+                &mut names,
+                &mut seen,
+                &mut self.work,
+            )?;
+            self.inherited.insert(key, names);
+        }
+        for name in self.inherited.get(&key).into_iter().flatten() {
+            if !drawn.contains(name) {
+                drawn.push(name.clone());
+            }
+        }
+        Ok(())
+    }
+
+    /// The names drawn by Type 3 glyphs and soft-mask groups in
+    /// `resources` that use its names, into `drawn`.
+    fn glyphs_and_masks(
+        &mut self,
+        resources: &Resources<'_>,
+        depth: u32,
+        drawn: &mut Vec<Vec<u8>>,
+    ) -> Result<(), Flatten> {
+        let mut streams: Vec<Stream<'_>> = Vec::new();
+        for key in resources.fonts.keys() {
+            let font = resources.fonts.get::<Dict<'_>>(key.as_ref());
+            let Some(font) = font.filter(|f| !f.contains_key(b"Resources")) else {
+                continue;
+            };
+            if let Some(procs) = font.get::<Dict<'_>>(b"CharProcs") {
+                streams.extend(
+                    procs
+                        .keys()
+                        .filter_map(|g| procs.get::<Stream<'_>>(g.as_ref())),
+                );
+            }
+        }
+        for key in resources.ext_g_states.keys() {
+            let group = resources
+                .ext_g_states
+                .get::<Dict<'_>>(key.as_ref())
+                .and_then(|gs| gs.get::<Dict<'_>>(b"SMask"))
+                .and_then(|mask| mask.get::<Stream<'_>>(b"G"));
+            streams.extend(group.filter(|g| !g.dict().contains_key(b"Resources")));
+        }
+        for stream in streams {
+            self.inherited(&stream, resources, depth, drawn)?;
+        }
+        Ok(())
     }
 
     fn meets_any(&self, points: &[(f32, f32)]) -> bool {
@@ -345,6 +415,9 @@ impl<'a> Redactor<'a> {
         let spaces = |name: &[u8]| components(resources, name);
         for op in Ops::with_spaces(data, &spaces) {
             self.work = self.work.checked_sub(1).ok_or(Flatten)?;
+            if !op.sure {
+                return Err(Flatten);
+            }
             match op.name {
                 b"q" if saved.len() < MAX_SAVED => saved.push(state.clone()),
                 b"q" => return Err(Flatten),
@@ -544,10 +617,13 @@ impl<'a> Redactor<'a> {
             mut out,
             copied,
             x_objects,
-            drawn,
+            mut drawn,
             replaced,
             ..
         } = run;
+        if !replaced.is_empty() {
+            self.glyphs_and_masks(resources, depth, &mut drawn)?;
+        }
         let mut dropped: Vec<Vec<u8>> = Vec::new();
         for name in replaced {
             if !drawn.contains(&name) && !dropped.contains(&name) {
@@ -819,8 +895,7 @@ impl<'a> Redactor<'a> {
         // which must stay in the caller's resources.
         let form = dict.get::<Name<'_>>(b"Subtype").as_deref() == Some(b"Form");
         if form && !dict.contains_key(b"Resources") {
-            let mut seen = Vec::new();
-            inherited(&stream, resources, depth, drawn, &mut seen, &mut self.work)?;
+            self.inherited(&stream, resources, depth, drawn)?;
         }
         match dict.get::<Name<'_>>(b"Subtype").as_deref() {
             Some(b"Image") => {

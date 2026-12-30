@@ -283,7 +283,14 @@ const CATALOG_CLEAN: &[&[u8]] = &[
 /// was, links into the structure tree, and private application data.
 const PAGE_ALWAYS: &[&[u8]] = &[b"Thumb", b"StructParents", b"PieceInfo"];
 const PAGE_TERMS: &[&[u8]] = &[b"Thumb", b"StructParents", b"PieceInfo", b"Metadata"];
-const PAGE_CLEAN: &[&[u8]] = &[b"Thumb", b"StructParents", b"Metadata", b"PieceInfo", b"AA"];
+const PAGE_CLEAN: &[&[u8]] = &[
+    b"Thumb",
+    b"StructParents",
+    b"Metadata",
+    b"PieceInfo",
+    b"AA",
+    b"AF",
+];
 
 fn open(file: &Files, areas: &[Area]) -> Result<Source, Error> {
     if file.is_empty() {
@@ -913,8 +920,11 @@ fn annotations(
             });
             let subtype = dict.get::<hayro_syntax::object::Name<'_>>(b"Subtype");
             let attached = clean && subtype.as_deref().is_some_and(|s| ATTACHMENTS.contains(&s));
-            let goes =
-                blank.contains(&index) || over || attached || annotation_mentions(dict, terms);
+            let goes = blank.contains(&index)
+                || over
+                || attached
+                || annotation_mentions(dict, terms)
+                || action_mentions(dict, terms);
             match (goes, id) {
                 (true, Some(id)) => {
                     removed.objects.insert(*id);
@@ -946,6 +956,7 @@ fn annotations(
             removed.places.push((index, places));
         }
     }
+    replies(src, &mut removed.objects);
     // Fields with no widget on a page, and values held above the widgets.
     if !terms.is_empty() {
         form_fields(src, terms, &mut removed.objects);
@@ -1052,12 +1063,15 @@ fn walk_fields(src: &Source, mut visit: impl FnMut(ObjectIdentifier, &Dict<'_>) 
     }
 }
 
-/// The entries that leave `dict`'s scripts out: its additional actions,
-/// and its action when that runs a script, so links keep their targets.
+/// The entries that leave `dict`'s scripts and associated files out: its
+/// additional actions and `/AF`, and its action when that runs a script,
+/// so links keep their targets.
 fn script_entries(dict: &Dict<'_>) -> Vec<Entry> {
     let mut entries: Vec<Entry> = Vec::new();
-    if dict.contains_key(b"AA") {
-        entries.push((b"AA", None));
+    for key in [b"AA".as_slice(), b"AF"] {
+        if dict.contains_key(key) {
+            entries.push((key, None));
+        }
     }
     if runs_script(dict) {
         entries.push((b"A", None));
@@ -1065,27 +1079,54 @@ fn script_entries(dict: &Dict<'_>) -> Vec<Entry> {
     entries
 }
 
-/// Whether an annotation or field runs scripts: additional actions, or a
-/// JavaScript action in its action chain (12.6.3).
+/// Whether an annotation or field runs scripts or carries files:
+/// additional actions, `/AF`, or a script in its action chain (12.6.3).
 fn has_script(dict: &Dict<'_>) -> bool {
-    dict.contains_key(b"AA") || runs_script(dict)
+    !script_entries(dict).is_empty()
 }
 
 /// Whether the action chain of `dict`'s `/A` runs a script or a program.
 fn runs_script(dict: &Dict<'_>) -> bool {
-    let mut stack: Vec<(Dict<'_>, usize)> = dict
-        .get::<Dict<'_>>(b"A")
+    actions(dict).iter().any(|action| {
+        // Rendition actions carry scripts in `/JS` too; Launch runs programs.
+        let kind = action.get::<hayro_syntax::object::Name<'_>>(b"S");
+        matches!(kind.as_deref(), Some(b"JavaScript" | b"Launch")) || action.contains_key(b"JS")
+    })
+}
+
+/// Whether `dict`'s destination or actions name a term: a URI, a file, a
+/// named destination.
+fn action_mentions(dict: &Dict<'_>, terms: &[String]) -> bool {
+    if terms.is_empty() {
+        return false;
+    }
+    let named = |d: &Dict<'_>, key: &[u8]| {
+        d.get::<Object<'_>>(key)
+            .is_some_and(|v| value_mentions(&v, terms, 0))
+    };
+    named(dict, b"Dest")
+        || actions(dict).iter().any(|action| {
+            named(action, b"URI")
+                || named(action, b"D")
+                || match action.get::<Object<'_>>(b"F") {
+                    Some(Object::Dict(spec)) => named(&spec, b"F") || named(&spec, b"UF"),
+                    Some(other) => value_mentions(&other, terms, 0),
+                    None => false,
+                }
+        })
+}
+
+/// The actions of `dict`'s `/A` and those chained after it (12.6.2).
+fn actions<'a>(dict: &Dict<'a>) -> Vec<Dict<'a>> {
+    let mut out = Vec::new();
+    let mut stack: Vec<(Dict<'a>, usize)> = dict
+        .get::<Dict<'a>>(b"A")
         .map(|a| (a, 0))
         .into_iter()
         .collect();
     while let Some((action, depth)) = stack.pop() {
-        // Rendition actions carry scripts in `/JS` too; Launch runs programs.
-        let kind = action.get::<hayro_syntax::object::Name<'_>>(b"S");
-        if matches!(kind.as_deref(), Some(b"JavaScript" | b"Launch")) || action.contains_key(b"JS")
-        {
-            return true;
-        }
-        if depth >= 16 {
+        out.push(action.clone());
+        if depth >= 16 || out.len() > 256 {
             continue;
         }
         if let Some(next) = action.get::<Dict<'_>>(b"Next") {
@@ -1099,7 +1140,43 @@ fn runs_script(dict: &Dict<'_>) -> bool {
             stack.push((next, depth + 1));
         }
     }
-    false
+    out
+}
+
+/// Leave out the replies (`/IRT`) to annotations that go, and theirs,
+/// with their pop-ups: they often quote what was redacted.
+fn replies(src: &Source, out: &mut HashSet<ObjectIdentifier>) {
+    if out.is_empty() {
+        return;
+    }
+    let mut threads: Vec<(ObjectIdentifier, ObjectIdentifier, Option<ObjectIdentifier>)> =
+        Vec::new();
+    for page in src.pages().iter() {
+        let Some(list) = page.raw().get::<Array<'_>>(b"Annots") else {
+            continue;
+        };
+        for item in list.raw_iter() {
+            let MaybeRef::Ref(r) = item else {
+                continue;
+            };
+            let Some(dict) = src.xref().get::<Dict<'_>>(r.into()) else {
+                continue;
+            };
+            if let Some(to) = dict.get_ref(b"IRT") {
+                threads.push((r.into(), to.into(), dict.get_ref(b"Popup").map(Into::into)));
+            }
+        }
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &(id, to, popup) in &threads {
+            if out.contains(&to) && out.insert(id) {
+                out.extend(popup);
+                changed = true;
+            }
+        }
+    }
 }
 
 /// A widget's field (12.7.3.1): the widget itself when it is one, else its
@@ -1241,6 +1318,7 @@ fn prune(
         if dict
             .get::<SrcString<'_>>(b"Title")
             .is_some_and(|t| says(&t, walk.terms))
+            || action_mentions(&dict, walk.terms)
         {
             out.gone.push(child);
             continue;

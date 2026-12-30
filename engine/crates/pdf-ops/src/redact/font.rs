@@ -42,7 +42,7 @@ enum Kind {
     /// widths by CID ranges, sorted.
     Cid {
         codespace: Vec<(Vec<u8>, Vec<u8>)>,
-        cids: Option<Vec<(u32, u32, u32)>>,
+        cids: Option<Vec<CidRange>>,
         widths: Vec<(u32, u32, f32)>,
         default: f32,
     },
@@ -127,9 +127,14 @@ impl Metrics {
                     .fold(0u32, |v, &b| v << 8 | u32::from(b));
                 let cid = match cids {
                     None => code,
-                    Some(ranges) => find(ranges, code)
-                        .map(|&(lo, _, start)| start.saturating_add(code - lo))
-                        .unwrap_or(0),
+                    Some(ranges) => {
+                        let key = keyed(len, code);
+                        find(ranges, key)
+                            .map(|&(lo, _, start)| {
+                                start.saturating_add(u32::try_from(key - lo).unwrap_or(u32::MAX))
+                            })
+                            .unwrap_or(0)
+                    }
                 };
                 let width = find(widths, cid).map_or(*default, |r| r.2);
                 Some(Code {
@@ -144,7 +149,7 @@ impl Metrics {
 }
 
 /// The range of sorted, non-overlapping-first `ranges` holding `value`.
-fn find<T>(ranges: &[(u32, u32, T)], value: u32) -> Option<&(u32, u32, T)> {
+fn find<K: Copy + Ord, T>(ranges: &[(K, K, T)], value: K) -> Option<&(K, K, T)> {
     let end = ranges.partition_point(|r| r.0 <= value);
     ranges.get(..end)?.iter().rev().find(|r| value <= r.1)
 }
@@ -296,8 +301,14 @@ fn composite(font: &Dict<'_>) -> Option<Metrics> {
 
 type Codespace = Vec<(Vec<u8>, Vec<u8>)>;
 
-/// Codes `first..=last` map to CIDs from `cid` on.
-type CidRange = (u32, u32, u32);
+/// Codes `first..=last` map to CIDs from `cid` on; codes are keyed by
+/// their length too ([`keyed`]), as <41> and <0041> are different codes.
+type CidRange = (u64, u64, u32);
+
+/// A code of `len` bytes and `value`, as CID ranges are sorted by.
+fn keyed(len: usize, value: u32) -> u64 {
+    (len as u64) << 32 | u64::from(value)
+}
 
 /// Every item of `array` as a number; none when one isn't, as the widths
 /// after it would be read against the wrong codes.
@@ -331,7 +342,7 @@ fn embedded_cmap(stream: &Stream<'_>) -> Option<(Codespace, Option<Vec<CidRange>
                 _ => None,
             })
         };
-        let value = |s: &[u8]| s.iter().fold(0u32, |v, &b| v << 8 | u32::from(b));
+        let value = |s: &[u8]| keyed(s.len(), s.iter().fold(0u32, |v, &b| v << 8 | u32::from(b)));
         match op.name {
             b"usecmap" => return None,
             b"def" if op.operands.first() == Some(&Operand::Name(b"WMode")) => {
@@ -352,7 +363,9 @@ fn embedded_cmap(stream: &Stream<'_>) -> Option<(Codespace, Option<Vec<CidRange>
             b"endcidrange" => {
                 for triple in op.operands.chunks_exact(3) {
                     if let [Operand::Str(lo), Operand::Str(hi), Operand::Number(cid)] = triple {
-                        cids.push((value(lo), value(hi), cid.max(0.0) as u32));
+                        if lo.len() == hi.len() {
+                            cids.push((value(lo), value(hi), cid.max(0.0) as u32));
+                        }
                     }
                 }
             }
@@ -516,6 +529,23 @@ mod tests {
         let across =
             cmap("begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange endcmap");
         with_font(font, &[&across], |m| assert_eq!(m.writing, Writing::Across));
+    }
+
+    #[test]
+    fn tells_codes_of_different_lengths_apart() {
+        let cmap = crate::test_util::stream(
+            "begincmap 2 begincodespacerange <01> <7F> <0000> <00FF> endcodespacerange \
+             1 begincidrange <0041> <0050> 500 endcidrange endcmap",
+        );
+        with_font(
+            "<< /Type /Font /Subtype /Type0 /Encoding 4 0 R /DescendantFonts [<< /DW 1000 /W [0 [100] 500 [700]] >>] >>",
+            &[&cmap],
+            |m| {
+                // One byte, CID 0; two bytes, CID 500.
+                assert_eq!(m.code(&[0x41]).unwrap().width, 0.1);
+                assert_eq!(m.code(&[0x00, 0x41]).unwrap().width, 0.7);
+            },
+        );
     }
 
     #[test]
