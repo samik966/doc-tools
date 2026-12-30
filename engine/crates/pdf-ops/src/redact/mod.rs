@@ -420,6 +420,19 @@ fn orphans(src: &Source, plans: &[Plan], replaced: &HashSet<usize>) -> HashSet<O
             _ if whole => {
                 let names: Vec<Vec<u8>> = x_objects.keys().map(|k| k.to_vec()).collect();
                 candidates.extend(refs(x_objects, &mut names.iter()));
+                // Pattern cells and soft-mask groups draw content too.
+                let patterns = &page.resources().patterns;
+                let names: Vec<Vec<u8>> = patterns.keys().map(|k| k.to_vec()).collect();
+                candidates.extend(refs(patterns, &mut names.iter()));
+                let states = &page.resources().ext_g_states;
+                for key in states.keys() {
+                    let mask = states
+                        .get::<Dict<'_>>(key.as_ref())
+                        .and_then(|gs| gs.get::<Dict<'_>>(b"SMask"));
+                    if let Some(group) = mask.and_then(|m| m.get_ref(b"G")) {
+                        candidates.insert(group.into());
+                    }
+                }
             }
             Outcome::Edited(rewrite, forms) => {
                 candidates.extend(refs(x_objects, &mut rewrite.dropped.iter()));
@@ -480,7 +493,7 @@ fn orphans(src: &Source, plans: &[Plan], replaced: &HashSet<usize>) -> HashSet<O
             .raw()
             .get::<Array<'_>>(b"Annots")
             .iter()
-            .flat_map(|a| a.iter::<Dict<'_>>())
+            .flat_map(|a| a.filter_iter::<Dict<'_>>())
         {
             for key in [b"AP".as_slice(), b"MK"] {
                 if let Some(entry) = annot.get_raw::<Object<'_>>(key) {
@@ -585,33 +598,47 @@ impl Drawn {
                 self.all(src, resources);
                 return;
             }
-            let (b"Do", Some(lex::Operand::Name(name))) = (op.name, op.operands.last()) else {
+            let Some(lex::Operand::Name(name)) = op.operands.last() else {
                 continue;
             };
             let Some(name) = hayro_syntax::object::Name::new(name) else {
                 continue;
             };
+            match op.name {
+                // Patterns and soft masks count where they're used.
+                b"scn" | b"SCN" => {
+                    if let Some(raw) = resources.patterns.get_raw::<Object<'_>>(name.as_ref()) {
+                        self.reach(src, raw);
+                    }
+                    if let Some(pattern) = resources.patterns.get::<Stream<'_>>(name.as_ref()) {
+                        self.form(src, &pattern, None, depth + 1);
+                    }
+                    continue;
+                }
+                b"gs" => {
+                    let gs = resources.ext_g_states.get_raw::<Object<'_>>(name.as_ref());
+                    if let Some(raw) = gs {
+                        self.reach(src, raw);
+                    }
+                    let group = resources
+                        .ext_g_states
+                        .get::<Dict<'_>>(name.as_ref())
+                        .and_then(|gs| gs.get::<Dict<'_>>(b"SMask"))
+                        .and_then(|mask| mask.get::<Stream<'_>>(b"G"));
+                    if let Some(group) = group {
+                        self.form(src, &group, Some(resources), depth + 1);
+                    }
+                    continue;
+                }
+                b"Do" => {}
+                _ => continue,
+            }
             // With what it refers to: an image's masks and alternates.
             if let Some(id) = resources.x_objects.get_ref(name.as_ref()) {
                 self.reach(src, MaybeRef::Ref(id));
             }
             if let Some(stream) = resources.get_x_object(&name) {
                 self.form(src, &stream, Some(resources), depth + 1);
-            }
-        }
-        for key in resources.patterns.keys() {
-            if let Some(pattern) = resources.patterns.get::<Stream<'_>>(key.as_ref()) {
-                self.form(src, &pattern, None, depth + 1);
-            }
-        }
-        for key in resources.ext_g_states.keys() {
-            let group = resources
-                .ext_g_states
-                .get::<Dict<'_>>(key.as_ref())
-                .and_then(|gs| gs.get::<Dict<'_>>(b"SMask"))
-                .and_then(|mask| mask.get::<Stream<'_>>(b"G"));
-            if let Some(group) = group {
-                self.form(src, &group, None, depth + 1);
             }
         }
         for key in resources.fonts.keys() {
@@ -847,7 +874,7 @@ fn value_mentions(value: &Object<'_>, terms: &[String], depth: usize) -> bool {
             terms.iter().any(|t| text.contains(t.as_str()))
         }
         Object::Array(items) if depth < 2 => items
-            .iter::<Object<'_>>()
+            .filter_iter::<Object<'_>>()
             .any(|item| value_mentions(&item, terms, depth + 1)),
         _ => false,
     }
@@ -945,6 +972,16 @@ fn annotations(
                     places.push(at);
                     if let Some(popup) = dict.get_ref(b"Popup") {
                         removed.objects.insert(popup.into());
+                    }
+                    // A direct widget's field is its parent, unless it's
+                    // named itself.
+                    if let Some(parent) = dict.get_ref(b"Parent") {
+                        let widget = dict
+                            .get::<hayro_syntax::object::Name<'_>>(b"Subtype")
+                            .is_some_and(|s| &*s == b"Widget");
+                        if widget && !dict.contains_key(b"T") {
+                            subtree(src, parent.into(), &mut removed.objects);
+                        }
                     }
                 }
                 (false, Some(id)) if clean => kept.push((*id, dict.clone())),
@@ -1148,7 +1185,7 @@ fn actions<'a>(dict: &Dict<'a>) -> Vec<Dict<'a>> {
         for next in action
             .get::<Array<'_>>(b"Next")
             .iter()
-            .flat_map(|a| a.iter::<Dict<'_>>())
+            .flat_map(|a| a.filter_iter::<Dict<'_>>())
         {
             stack.push((next, depth + 1));
         }
@@ -1261,7 +1298,7 @@ fn catalog_entries(
     let tree = catalog
         .get::<Dict<'_>>(b"Names")
         .and_then(|n| n.get::<Dict<'_>>(b"Dests"));
-    if tree.is_some_and(|t| tree_mentions(&t, terms)) {
+    if tree.is_some_and(|t| tree_mentions(src, &t, terms)) {
         gone.push((b"Dests", None));
     }
     let mut names = Vec::new();
@@ -1287,7 +1324,7 @@ fn dests_mention(src: &Source, terms: &[String]) -> bool {
 
 /// Whether a name tree (7.9.6) has a key that mentions a term; one too
 /// large or deep to read counts as mentioning one.
-fn tree_mentions(root: &Dict<'_>, terms: &[String]) -> bool {
+fn tree_mentions(src: &Source, root: &Dict<'_>, terms: &[String]) -> bool {
     if terms.is_empty() {
         return false;
     }
@@ -1299,16 +1336,20 @@ fn tree_mentions(root: &Dict<'_>, terms: &[String]) -> bool {
             return true;
         }
         if let Some(names) = node.get::<Array<'_>>(b"Names") {
-            let keys = names.iter::<Object<'_>>().step_by(2);
-            if keys
-                .into_iter()
-                .any(|k| matches!(&k, Object::String(s) if says(s, terms)))
-            {
-                return true;
+            // Keys and values alternate; a key that doesn't read counts.
+            for key in names.raw_iter().step_by(2) {
+                let key = match key {
+                    MaybeRef::Ref(r) => src.xref().get::<Object<'_>>(r.into()),
+                    MaybeRef::NotRef(o) => Some(o),
+                };
+                match key {
+                    Some(Object::String(s)) if !says(&s, terms) => {}
+                    _ => return true,
+                }
             }
         }
         if let Some(kids) = node.get::<Array<'_>>(b"Kids") {
-            stack.extend(kids.iter::<Dict<'_>>().map(|k| (k, depth + 1)));
+            stack.extend(kids.filter_iter::<Dict<'_>>().map(|k| (k, depth + 1)));
         }
     }
     false

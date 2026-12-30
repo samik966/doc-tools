@@ -263,6 +263,11 @@ impl Run<'_> {
     fn replace(&mut self, at: usize, end: usize, with: &[u8]) -> Result<(), Flatten> {
         let before = self.data.get(self.copied..at).ok_or(Flatten)?;
         self.out.extend_from_slice(before);
+        // What's written can't run into the token before it.
+        let joins = |c: Option<&u8>| c.is_some_and(|&c| super::lex::is_regular(c));
+        if joins(self.out.last()) && joins(with.first()) {
+            self.out.push(b' ');
+        }
         self.out.extend_from_slice(with);
         self.copied = end;
         Ok(())

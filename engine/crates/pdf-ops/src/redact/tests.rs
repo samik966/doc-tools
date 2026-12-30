@@ -1378,3 +1378,72 @@ fn removes_the_pop_up_of_a_direct_annotation_that_goes() {
     let out = run(pdf, &[area(45.0, 35.0, 20.0, 20.0)]);
     assert!(!contains(&out, b"Pop-up words"));
 }
+
+#[test]
+fn keeps_operators_apart_when_cutting_a_quoted_line() {
+    let content = "BT /F1 10 Tf 12 TL 20 112 Td(Public Secret Public)' ET";
+    let out = run(
+        page(content),
+        &[area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])],
+    );
+    let doc = hayro_syntax::Pdf::new(out.clone()).unwrap();
+    let pages = doc.pages();
+    let data = pages.first().unwrap().page_stream().unwrap().to_vec();
+    let text = String::from_utf8_lossy(&data);
+    assert!(text.contains("12 TL 20 112 Td T*"), "{text}");
+    assert!(texts(&out).is_none_or(|w| w == ["Public", "Public"]));
+}
+
+#[test]
+fn removes_the_field_of_a_direct_widget_over_an_area() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [<< /Type /Annot /Subtype /Widget /Parent 5 0 R /Rect [50 150 60 160] >>] >>",
+        &stream(""),
+        "<< /FT /Tx /T (ssn) /V (123-45-6789) >>",
+    ]);
+    let out = run(pdf, &[area(45.0, 35.0, 20.0, 20.0)]);
+    assert!(!contains(&out, b"123-45-6789"));
+}
+
+#[test]
+fn reads_past_items_that_dont_resolve() {
+    // A missing object before the key that mentions the term.
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /Names << /Dests << /Names [(a) 99 0 R (secret-target) [3 0 R /Fit]] >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [5 0 R] >>",
+        &stream(""),
+        "<< /Type /Annot /Subtype /Link /Rect [10 10 20 20] /A << /S /GoTo /D [3 0 R /Fit] /Next [98 0 R << /S /JavaScript /JS (script_four) >>] >> >>",
+    ]);
+    let terms = ["secret"];
+    let areas = [area(150.0, 0.0, 5.0, 5.0)];
+    let out = redact(
+        &files(pdf),
+        &Redaction {
+            terms: &terms,
+            clean: true,
+            ..plain(&areas)
+        },
+    )
+    .unwrap();
+    qpdf_check(&out);
+    assert!(!contains(&out, b"secret-target"));
+    assert!(!contains(&out, b"script_four"));
+}
+
+#[test]
+fn leaves_out_patterns_a_flattened_page_drew_from_shared_resources() {
+    let cell = "<< /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >> /Length 22 >>\nstream\n0 0 5 5 re f % Cell!!\nendstream";
+    let pdf = shared(
+        "<< /Pattern << /P1 8 0 R >> >>",
+        "/Pattern cs /P1 scn 0 0 200 200 re f",
+        &stream("0 0 10 10 re f"),
+        "",
+        &[cell],
+    );
+    let out = flattened(pdf);
+    qpdf_check(&out);
+    assert!(!contains(&out, b"Cell!!"));
+}

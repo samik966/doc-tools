@@ -502,7 +502,9 @@ fn is_space(c: u8) -> bool {
     matches!(c, b'\0' | b'\t' | b'\n' | 0x0c | b'\r' | b' ')
 }
 
-fn is_regular(c: u8) -> bool {
+/// Whether `c` is a regular character (7.2.3): one that runs on into a
+/// token beside it.
+pub(super) fn is_regular(c: u8) -> bool {
     !is_space(c)
         && !matches!(
             c,
