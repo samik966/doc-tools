@@ -577,6 +577,8 @@ const MAX_REACHED: usize = 1_000_000;
 #[derive(Default)]
 struct Drawn {
     ids: HashSet<ObjectIdentifier>,
+    /// Objects followed whole, resources included.
+    whole: HashSet<ObjectIdentifier>,
     /// Forms read, with the XObjects of the resources they inherit.
     forms: HashSet<(ObjectIdentifier, Names)>,
     /// The scan stopped at [`MAX_REACHED`].
@@ -599,12 +601,14 @@ impl Drawn {
             &resources.color_spaces,
             &resources.properties,
         ] {
-            self.reach(src, MaybeRef::NotRef(Object::Dict(dict.clone())));
+            self.reach(src, MaybeRef::NotRef(Object::Dict(dict.clone())), true);
         }
     }
 
-    /// Every object `item` refers to, directly or through others.
-    fn reach(&mut self, src: &Source, item: MaybeRef<Object<'_>>) {
+    /// Every object `item` refers to, directly or through others; through
+    /// `/Resources` only when `whole`: what forms, patterns and soft-mask
+    /// groups draw is read from their content instead.
+    fn reach(&mut self, src: &Source, item: MaybeRef<Object<'_>>, whole: bool) {
         let mut stack = vec![item];
         while let Some(item) = stack.pop() {
             let object = match item {
@@ -613,7 +617,14 @@ impl Drawn {
                         self.full = true;
                         return;
                     }
-                    if !self.ids.insert(r.into()) {
+                    let id = r.into();
+                    let fresh = if whole {
+                        self.whole.insert(id)
+                    } else {
+                        !self.ids.contains(&id)
+                    };
+                    self.ids.insert(id);
+                    if !fresh {
                         continue;
                     }
                     match src.xref().get::<Object<'_>>(r.into()) {
@@ -624,8 +635,17 @@ impl Drawn {
                 MaybeRef::NotRef(object) => object,
             };
             match object {
-                Object::Dict(d) => stack.extend(d.entries().map(|(_, v)| v)),
-                Object::Stream(s) => stack.extend(s.dict().entries().map(|(_, v)| v)),
+                Object::Dict(d) => stack.extend(
+                    d.entries()
+                        .filter(|(k, _)| whole || k.as_ref() != b"Resources")
+                        .map(|(_, v)| v),
+                ),
+                Object::Stream(s) => stack.extend(
+                    s.dict()
+                        .entries()
+                        .filter(|(k, _)| whole || k.as_ref() != b"Resources")
+                        .map(|(_, v)| v),
+                ),
                 Object::Array(a) => stack.extend(a.raw_iter()),
                 _ => {}
             }
@@ -659,7 +679,7 @@ impl Drawn {
                 // Patterns and soft masks count where they're used.
                 b"scn" | b"SCN" => {
                     if let Some(raw) = resources.patterns.get_raw::<Object<'_>>(name.as_ref()) {
-                        self.reach(src, raw);
+                        self.reach(src, raw, false);
                     }
                     if let Some(pattern) = resources.patterns.get::<Stream<'_>>(name.as_ref()) {
                         self.form(src, &pattern, None, depth + 1);
@@ -669,7 +689,7 @@ impl Drawn {
                 b"gs" => {
                     let gs = resources.ext_g_states.get_raw::<Object<'_>>(name.as_ref());
                     if let Some(raw) = gs {
-                        self.reach(src, raw);
+                        self.reach(src, raw, false);
                     }
                     let group = resources
                         .ext_g_states
@@ -686,7 +706,7 @@ impl Drawn {
             }
             // With what it refers to: an image's masks and alternates.
             if let Some(id) = resources.x_objects.get_ref(name.as_ref()) {
-                self.reach(src, MaybeRef::Ref(id));
+                self.reach(src, MaybeRef::Ref(id), false);
             }
             if let Some(stream) = resources.get_x_object(&name) {
                 self.form(src, &stream, Some(resources), depth + 1);
@@ -1061,11 +1081,11 @@ fn annotations(
             removed.places.push((index, places));
         }
     }
-    replies(src, &mut removed.objects);
     // Fields with no widget on a page, and values held above the widgets.
     if !terms.is_empty() {
         form_fields(src, terms, &mut removed.objects);
     }
+    replies(src, &mut removed);
     // Scripts of what stays, and of the fields above kept widgets.
     let mut seen = HashSet::new();
     for (id, dict) in kept {
@@ -1257,28 +1277,39 @@ fn actions<'a>(dict: &Dict<'a>) -> Vec<Dict<'a>> {
 
 /// Leave out the replies (`/IRT`) to annotations that go, and theirs,
 /// with their pop-ups: they often quote what was redacted.
-fn replies(src: &Source, out: &mut HashSet<ObjectIdentifier>) {
-    if out.is_empty() {
+fn replies(src: &Source, removed: &mut Removed) {
+    if removed.objects.is_empty() {
         return;
     }
+    // Replies of their own, and direct ones by page and place, which no
+    // annotation can reply to in turn.
     let mut threads: Vec<(ObjectIdentifier, ObjectIdentifier, Option<ObjectIdentifier>)> =
         Vec::new();
-    for page in src.pages().iter() {
+    let mut direct: Vec<(usize, usize, ObjectIdentifier, Option<ObjectIdentifier>)> = Vec::new();
+    for (index, page) in src.pages().iter().enumerate() {
         let Some(list) = page.raw().get::<Array<'_>>(b"Annots") else {
             continue;
         };
-        for item in list.raw_iter() {
-            let MaybeRef::Ref(r) = item else {
+        for (at, item) in list.raw_iter().enumerate() {
+            let (id, dict) = match item {
+                MaybeRef::Ref(r) => (Some(r.into()), src.xref().get::<Dict<'_>>(r.into())),
+                MaybeRef::NotRef(Object::Dict(d)) => (None, Some(d)),
+                MaybeRef::NotRef(_) => continue,
+            };
+            let Some(dict) = dict else {
                 continue;
             };
-            let Some(dict) = src.xref().get::<Dict<'_>>(r.into()) else {
+            let Some(to) = dict.get_ref(b"IRT") else {
                 continue;
             };
-            if let Some(to) = dict.get_ref(b"IRT") {
-                threads.push((r.into(), to.into(), dict.get_ref(b"Popup").map(Into::into)));
+            let popup = dict.get_ref(b"Popup").map(Into::into);
+            match id {
+                Some(id) => threads.push((id, to.into(), popup)),
+                None => direct.push((index, at, to.into(), popup)),
             }
         }
     }
+    let out = &mut removed.objects;
     let mut changed = true;
     while changed {
         changed = false;
@@ -1287,6 +1318,17 @@ fn replies(src: &Source, out: &mut HashSet<ObjectIdentifier>) {
                 out.extend(popup);
                 changed = true;
             }
+        }
+    }
+    for (index, at, to, popup) in direct {
+        if !removed.objects.contains(&to) {
+            continue;
+        }
+        removed.objects.extend(popup);
+        match removed.places.iter_mut().find(|(i, _)| *i == index) {
+            Some((_, places)) if places.contains(&at) => {}
+            Some((_, places)) => places.push(at),
+            None => removed.places.push((index, vec![at])),
         }
     }
 }
@@ -1355,7 +1397,13 @@ fn catalog_entries(
     });
     let mut gone: Vec<Entry> = Vec::new();
     if clean {
-        gone.extend([(b"JavaScript".as_slice(), None), (b"EmbeddedFiles", None)]);
+        // Media clips embed their files too.
+        gone.extend([
+            (b"JavaScript".as_slice(), None),
+            (b"EmbeddedFiles", None),
+            (b"Renditions", None),
+            (b"AlternatePresentations", None),
+        ]);
     }
     let tree = catalog
         .get::<Dict<'_>>(b"Names")

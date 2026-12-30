@@ -417,6 +417,8 @@ impl<'a> Redactor<'a> {
         let (mut in_text, mut strays) = (false, false);
         // Segments of drawings that meet an area and stay.
         let mut partly = 0usize;
+        // Marked-content sequences open (optional content among them).
+        let mut marked = 0usize;
         let (mut tm, mut tlm) = (IDENTITY, IDENTITY);
         // The text position is unknown since the line started: a font that
         // can't be measured showed text, with the pen running this way.
@@ -632,7 +634,12 @@ impl<'a> Redactor<'a> {
                         return Err(Flatten);
                     }
                 }
+                b"BMC" => marked += 1,
+                b"EMC" => marked = marked.saturating_sub(1),
                 b"BDC" | b"DP" => {
+                    if op.name == b"BDC" {
+                        marked += 1;
+                    }
                     if let Some(new) = without_text(&op, data) {
                         run.replace(op.span.start, op.span.end, &new)?;
                         run.cut = true;
@@ -643,7 +650,7 @@ impl<'a> Redactor<'a> {
         }
         // Unbalanced page content is written balanced, so the boxes after
         // it are drawn from the default state.
-        if top && (strays || !saved.is_empty() || in_text) {
+        if top && (strays || !saved.is_empty() || in_text || marked > 0) {
             run.cut = true;
         }
         if !run.cut {
@@ -674,6 +681,7 @@ impl<'a> Redactor<'a> {
             if in_text {
                 whole.extend_from_slice(b"ET\n");
             }
+            whole.extend_from_slice(&b"EMC\n".repeat(marked));
             whole.extend_from_slice(&b"Q\n".repeat(saved.len() + 1));
             out = whole;
         }
@@ -1039,34 +1047,36 @@ pub(super) fn strict<'a>(stream: &Stream<'a>) -> Result<std::borrow::Cow<'a, [u8
     }
     // Run-length data must read whole too: a short last run is dropped
     // here and shown by others.
+    let limit = CONTENT_LIMIT * 32 * 1024;
     if later.contains(&Filter::RunLengthDecode)
-        || (filters.first() == Some(&Filter::RunLengthDecode) && !runs_whole(&stream.raw_data()))
+        || (filters.first() == Some(&Filter::RunLengthDecode)
+            && run_length(&stream.raw_data()).is_none_or(|n| n > limit))
     {
         return Err(Flatten);
     }
     let data = stream.decoded().map_err(|_| Flatten)?;
-    if data.len() > CONTENT_LIMIT * 32 * 1024 {
+    if data.len() > limit {
         return Err(Flatten);
     }
     Ok(data)
 }
 
-/// Whether run-length data (7.4.5) reads to its end or its end marker
-/// with no run cut short.
-fn runs_whole(data: &[u8]) -> bool {
-    let mut at = 0usize;
+/// How many bytes run-length data (7.4.5) decodes to, read to its end or
+/// its end marker; none when a run is cut short.
+fn run_length(data: &[u8]) -> Option<usize> {
+    let (mut at, mut out) = (0usize, 0usize);
     while let Some(&n) = data.get(at) {
-        let next = match n {
-            128 => return true,
-            0..=127 => at + 2 + usize::from(n),
-            _ => at + 2,
+        let (next, length) = match n {
+            128 => return Some(out),
+            0..=127 => (at + 2 + usize::from(n), usize::from(n) + 1),
+            _ => (at + 2, 257 - usize::from(n)),
         };
         if next > data.len() {
-            return false;
+            return None;
         }
-        at = next;
+        (at, out) = (next, out + length);
     }
-    true
+    Some(out)
 }
 
 /// The XObject names that form `stream`, without resources of its own,
@@ -1204,7 +1214,15 @@ fn write_number(out: &mut Vec<u8>, n: f32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{covered, write_number};
+    use super::{covered, run_length, write_number};
+
+    #[test]
+    fn measures_run_length_data() {
+        assert_eq!(run_length(&[0x81, b' ', 0x02, b'a', b'b', b'c']), Some(131));
+        assert_eq!(run_length(&[0x00, b'a', 128, 0x05]), Some(1));
+        // A literal run of six bytes with two there.
+        assert_eq!(run_length(&[0x05, b'a', b'b']), None);
+    }
 
     #[test]
     fn measures_the_union_of_many_areas_quickly() {

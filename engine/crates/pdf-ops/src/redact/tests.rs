@@ -1752,3 +1752,78 @@ fn asks_for_a_picture_of_drawings_stroke_by_stroke_across_an_area() {
         [0]
     );
 }
+
+#[test]
+fn leaves_out_rewritten_forms_other_forms_only_share_resources_with() {
+    let widths = vec!["500"; 95].join(" ");
+    let font = format!(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /LastChar 126 /Widths [{widths}] >>"
+    );
+    let fm1 = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 10 0 R >> >> /Length {} >>\nstream\n{LINE}\nendstream",
+        LINE.len()
+    );
+    let pdf = shared(
+        "<< /XObject << /Fm1 8 0 R /Fm0 9 0 R >> >>",
+        "/Fm1 Do",
+        &stream("/Fm0 Do"),
+        "",
+        &[
+            &fm1,
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources 5 0 R /Length 12 >>\nstream\n0 0 1 1 re f\nendstream",
+            &font,
+        ],
+    );
+    let out = run(pdf, &[area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])]);
+    assert!(!contains(&out, b"Secret"));
+}
+
+#[test]
+fn removes_direct_replies_to_annotations_that_go() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [5 0 R << /Type /Annot /Subtype /Text /IRT 5 0 R /Rect [150 150 160 160] /Contents (Reply quoting HiddenWord) >>] >>",
+        &stream(""),
+        "<< /Type /Annot /Subtype /Square /Rect [10 10 20 20] >>",
+    ]);
+    let out = run(pdf, &[area(5.0, 175.0, 20.0, 20.0)]);
+    assert!(!contains(&out, b"HiddenWord"));
+}
+
+#[test]
+fn closes_marked_content_before_drawing_the_boxes() {
+    let content = format!("/OC /L1 BDC {LINE}");
+    let out = run(
+        page(&content),
+        &[area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])],
+    );
+    let doc = hayro_syntax::Pdf::new(out).unwrap();
+    let pages = doc.pages();
+    let data = pages.first().unwrap().page_stream().unwrap().to_vec();
+    let text = String::from_utf8_lossy(&data);
+    // The boxes are drawn after the content, outside its sequences.
+    let close = text.find("ET\nEMC\nQ\n").expect("closed");
+    assert!(close < text.find(" re").expect(&text), "{text}");
+}
+
+#[test]
+fn removes_media_clips_when_cleaning() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /Names << /Renditions << /Names [(clip) << /S /MR /N (MovieClip!!) >>] >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+        &stream(""),
+    ]);
+    let areas = [area(150.0, 0.0, 5.0, 5.0)];
+    let out = redact(
+        &files(pdf),
+        &Redaction {
+            clean: true,
+            ..plain(&areas)
+        },
+    )
+    .unwrap();
+    qpdf_check(&out);
+    assert!(!contains(&out, b"MovieClip!!"));
+}
