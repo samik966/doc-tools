@@ -580,13 +580,10 @@ struct Drawn {
     /// Objects followed whole, resources included.
     whole: HashSet<ObjectIdentifier>,
     /// Forms read, with the XObjects of the resources they inherit.
-    forms: HashSet<(ObjectIdentifier, Names)>,
+    forms: HashSet<(ObjectIdentifier, usize, usize)>,
     /// The scan stopped at [`MAX_REACHED`].
     full: bool,
 }
-
-/// XObject names and what they refer to.
-type Names = Vec<(Vec<u8>, ObjectIdentifier)>;
 
 impl Drawn {
     /// Everything `resources` holds, and all it reaches, for content that
@@ -759,15 +756,14 @@ impl Drawn {
             self.all(src, &resources);
             return;
         }
-        let names = if inherits {
-            let x = &resources.x_objects;
-            x.keys()
-                .filter_map(|k| Some((k.to_vec(), ObjectIdentifier::from(x.get_ref(k.as_ref())?))))
-                .collect()
+        // Inheriting, by the XObjects dictionary it draws from.
+        let x = resources.x_objects.data();
+        let scope = if inherits {
+            (x.as_ptr() as usize, x.len())
         } else {
-            Vec::new()
+            (0, 0)
         };
-        if !self.forms.insert((stream.obj_id(), names)) {
+        if !self.forms.insert((stream.obj_id(), scope.0, scope.1)) {
             return;
         }
         // As page content is read: what doesn't decode whole may draw
@@ -1065,18 +1061,6 @@ fn annotations(
                 (false, _) => {}
             }
         }
-        // Pop-ups of what goes.
-        for (at, (id, dict)) in items.iter().enumerate() {
-            let parent = dict.as_ref().and_then(|d| d.get_ref(b"Parent"));
-            if parent.is_some_and(|p| removed.objects.contains(&p.into())) {
-                match id {
-                    Some(id) => {
-                        removed.objects.insert(*id);
-                    }
-                    None => places.push(at),
-                }
-            }
-        }
         if !places.is_empty() {
             removed.places.push((index, places));
         }
@@ -1085,6 +1069,7 @@ fn annotations(
     if !terms.is_empty() {
         form_fields(src, terms, &mut removed.objects);
     }
+    children(src, &mut removed);
     replies(src, &mut removed);
     // Scripts of what stays, and of the fields above kept widgets.
     let mut seen = HashSet::new();
@@ -1275,6 +1260,48 @@ fn actions<'a>(dict: &Dict<'a>) -> Vec<Dict<'a>> {
     out
 }
 
+/// Leave out the annotation at place `at` of page `index`'s `/Annots`.
+fn leave_out_at(removed: &mut Removed, index: usize, at: usize) {
+    match removed.places.iter_mut().find(|(i, _)| *i == index) {
+        Some((_, places)) if places.contains(&at) => {}
+        Some((_, places)) => places.push(at),
+        None => removed.places.push((index, vec![at])),
+    }
+}
+
+/// Leave out, on every page, the annotations whose parent goes: pop-ups
+/// of what goes, and widgets of fields that go.
+fn children(src: &Source, removed: &mut Removed) {
+    if removed.objects.is_empty() {
+        return;
+    }
+    for (index, page) in src.pages().iter().enumerate() {
+        let Some(list) = page.raw().get::<Array<'_>>(b"Annots") else {
+            continue;
+        };
+        for (at, item) in list.raw_iter().enumerate() {
+            let (id, dict) = match item {
+                MaybeRef::Ref(r) => (Some(r.into()), src.xref().get::<Dict<'_>>(r.into())),
+                MaybeRef::NotRef(Object::Dict(d)) => (None, Some(d)),
+                MaybeRef::NotRef(_) => continue,
+            };
+            let parent = dict.as_ref().and_then(|d| d.get_ref(b"Parent"));
+            if !parent.is_some_and(|p| removed.objects.contains(&p.into())) {
+                continue;
+            }
+            if let Some(popup) = dict.as_ref().and_then(|d| d.get_ref(b"Popup")) {
+                removed.objects.insert(popup.into());
+            }
+            match id {
+                Some(id) => {
+                    removed.objects.insert(id);
+                }
+                None => leave_out_at(removed, index, at),
+            }
+        }
+    }
+}
+
 /// Leave out the replies (`/IRT`) to annotations that go, and theirs,
 /// with their pop-ups: they often quote what was redacted.
 fn replies(src: &Source, removed: &mut Removed) {
@@ -1325,11 +1352,7 @@ fn replies(src: &Source, removed: &mut Removed) {
             continue;
         }
         removed.objects.extend(popup);
-        match removed.places.iter_mut().find(|(i, _)| *i == index) {
-            Some((_, places)) if places.contains(&at) => {}
-            Some((_, places)) => places.push(at),
-            None => removed.places.push((index, vec![at])),
-        }
+        leave_out_at(removed, index, at);
     }
 }
 

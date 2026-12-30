@@ -36,12 +36,13 @@ pub(super) enum Writing {
 
 #[derive(Debug)]
 enum Kind {
-    /// One byte per code: widths from `first`, `missing` past them, and
+    /// One byte per code: widths from `first`, `missing` past them (none
+    /// without `/MissingWidth`: viewers may take the font program's), and
     /// glyph space to text space.
     Simple {
         first: u32,
         widths: Vec<f32>,
-        missing: f32,
+        missing: Option<f32>,
         scale: f32,
     },
     /// Codes by code space ranges, CIDs by `cids` (none for Identity),
@@ -123,7 +124,7 @@ impl Metrics {
                     .checked_sub(*first)
                     .and_then(|i| widths.get(i as usize))
                     .copied()
-                    .unwrap_or(*missing);
+                    .or(*missing)?;
                 Some(Code {
                     len: 1,
                     width: width * scale,
@@ -212,8 +213,7 @@ fn simple(font: &Dict<'_>) -> Option<Metrics> {
     let descriptor = font.get::<Dict<'_>>(b"FontDescriptor");
     let missing = descriptor
         .as_ref()
-        .and_then(|d| d.get::<f32>(b"MissingWidth"))
-        .unwrap_or(0.0);
+        .and_then(|d| d.get::<f32>(b"MissingWidth"));
     let (ascent, descent) = extent(descriptor.as_ref());
     Some(Metrics {
         kind: Kind::Simple {
@@ -249,7 +249,7 @@ fn type3(font: &Dict<'_>) -> Option<Metrics> {
         kind: Kind::Simple {
             first: font.get::<u32>(b"FirstChar").unwrap_or(0),
             widths,
-            missing: 0.0,
+            missing: None,
             scale: a,
         },
         ascent: y1.max(0.75),
@@ -478,8 +478,14 @@ mod tests {
                 let space = m.code(b" ").unwrap();
                 assert_eq!((space.width, space.space), (0.25, true));
                 assert_eq!(m.code(b"!").unwrap().width, 0.5);
-                assert_eq!(m.code(b"A").unwrap().width, 0.0);
+                // Past the widths, without /MissingWidth: unknown.
+                assert_eq!(m.code(b"A"), None);
             },
+        );
+        with_font(
+            "<< /Type /Font /Subtype /TrueType /FirstChar 32 /Widths [250] /FontDescriptor << /MissingWidth 600 >> >>",
+            &[],
+            |m| assert_eq!(m.code(b"A").unwrap().width, 0.6),
         );
         with_font(
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",

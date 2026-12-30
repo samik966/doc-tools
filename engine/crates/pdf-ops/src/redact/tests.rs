@@ -1827,3 +1827,54 @@ fn removes_media_clips_when_cleaning() {
     qpdf_check(&out);
     assert!(!contains(&out, b"MovieClip!!"));
 }
+
+#[test]
+fn leaves_text_past_its_widths_unmeasured() {
+    let content = "BT /F1 10 Tf 20 100 Td (\\310\\310 Public Secret Public) Tj ET";
+    let over = [area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])];
+    assert_eq!(pages_to_flatten(&files(page(content)), &over).unwrap(), [0]);
+}
+
+#[test]
+fn removes_direct_widgets_of_a_field_that_goes_on_every_page() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [7 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 5 0 R /Annots [<< /Type /Annot /Subtype /Widget /Parent 7 0 R /Rect [10 10 20 20] /AP << /N 9 0 R >> >>] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 6 0 R /Annots [8 0 R] >>",
+        &stream(""),
+        &stream(""),
+        "<< /FT /Tx /T (ssn) /Kids [8 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /Parent 7 0 R /Rect [50 150 60 160] >>",
+        "<< /BBox [0 0 10 10] /Length 17 >>\nstream\n0 0 1 1 re f % V!\nendstream",
+    ]);
+    let areas = [Area {
+        page: 1,
+        rect: [45.0, 35.0, 20.0, 20.0],
+    }];
+    let out = run(pdf, &areas);
+    assert!(!contains(&out, b"% V!"));
+}
+
+#[test]
+fn redacts_pages_drawing_many_forms_quickly() {
+    // Forms of their own names, half drawn under the area, half beside it.
+    let n = 8000;
+    let form = "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Length 12 >>\nstream\n0 0 1 1 re f\nendstream";
+    let forms: Vec<&str> = vec![form; n];
+    let names: String = (0..n).map(|i| format!("/F{i} {} 0 R ", 6 + i)).collect();
+    let draws: String = (0..n)
+        .map(|i| {
+            let at = if i % 2 == 0 { "60 100" } else { "150 10" };
+            format!("q 1 0 0 1 {at} cm /F{i} Do Q ")
+        })
+        .collect();
+    let pdf = page_with(&draws, &format!("/XObject << {names}>>"), "", &forms);
+    let start = std::time::Instant::now();
+    redact(
+        &files(pdf),
+        &plain(&[area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])]),
+    )
+    .unwrap();
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}
