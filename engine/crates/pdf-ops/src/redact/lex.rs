@@ -360,7 +360,11 @@ impl<'a> Iterator for Ops<'a> {
                 if name == b"ID" {
                     let rest = self.data.get(self.pos..).unwrap_or_default();
                     let (after, known) = match image_end(&operands, rest, self.spaces) {
-                        Some(end) => (rest.get(end..).unwrap_or_default(), true),
+                        // Some viewers end the data at an `EI` within it.
+                        Some(end) => (
+                            rest.get(end..).unwrap_or_default(),
+                            !rest.get(..end.saturating_sub(2)).is_some_and(holds_end),
+                        ),
                         None => (skip_inline_image(rest), false),
                     };
                     self.pos = self.data.len() - after.len();
@@ -385,6 +389,13 @@ impl<'a> Iterator for Ops<'a> {
 /// `EI`, as viewers find it (8.9.7): from its size when unfiltered, from
 /// the filter's own end marker for ASCIIHex, ASCII85, Flate and DCT. None
 /// when that can't be worked out, or no `EI` follows.
+/// Whether inline image data holds `EI` between white space, where a
+/// viewer reading for it may end the data.
+fn holds_end(data: &[u8]) -> bool {
+    data.windows(4)
+        .any(|w| matches!(w, [a, b'E', b'I', b] if is_space(*a) && !is_regular(*b)))
+}
+
 fn image_end(entries: &[Operand<'_>], rest: &[u8], spaces: Option<Spaces<'_>>) -> Option<usize> {
     let get = |short: &[u8], long: &[u8]| {
         entries

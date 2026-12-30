@@ -629,12 +629,16 @@ fn leaves_out_a_form_named_with_escapes() {
 
 #[test]
 fn reads_past_inline_images_as_viewers_do() {
-    // Raw data, its end from its size: no space before EI, and "EI" in it.
+    // Raw data, its end from its size, with no space before EI.
     let content =
-        "BI /W 4 /H 1 /BPC 8 /CS /G ID  EI EI BT /F1 10 Tf 20 100 Td (Public Secret Public) Tj ET";
+        "BI /W 4 /H 1 /BPC 8 /CS /G ID xEIxEI BT /F1 10 Tf 20 100 Td (Public Secret Public) Tj ET";
     let over = [area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])];
     let out = run(page(content), &over);
     assert!(!contains(&out, b"Secret"));
+    // "EI" between spaces within it, where some viewers end the data.
+    let content =
+        "BI /W 4 /H 1 /BPC 8 /CS /G ID  EI EI BT /F1 10 Tf 20 100 Td (Public Secret Public) Tj ET";
+    assert_eq!(pages_to_flatten(&files(page(content)), &over).unwrap(), [0]);
     // ASCIIHex, its end at ">".
     let content = "BI /W 1 /H 1 /BPC 8 /CS /G /F /AHx ID 8 0 >EI BT /F1 10 Tf 20 100 Td (Public Secret Public) Tj ET";
     let out = run(page(content), &over);
@@ -1705,4 +1709,46 @@ fn keeps_fields_whose_state_names_a_term() {
     .unwrap();
     qpdf_check(&out);
     assert!(contains(&out, b"(agree)"));
+}
+
+#[test]
+fn asks_for_a_picture_of_run_length_content_cut_short() {
+    // A literal run of 40 bytes with 20 there.
+    let data = "\x27BT /F1 10 Tf (Secret)";
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+        &format!(
+            "<< /Filter /RunLengthDecode /Length {} >>\nstream\n{data}\nendstream",
+            data.len()
+        ),
+    ]);
+    let over = [area(0.0, 0.0, 5.0, 5.0)];
+    assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
+}
+
+#[test]
+fn strips_alternate_text_under_escaped_keys() {
+    let content = format!("/Span << /Actual#54ext (123-45-6789) >> BDC {LINE} EMC");
+    let out = run(
+        page(&content),
+        &[area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])],
+    );
+    assert!(!contains(&out, b"123-45-6789"));
+}
+
+#[test]
+fn asks_for_a_picture_of_drawings_stroke_by_stroke_across_an_area() {
+    // Ten strokes of five segments, each partly under the area.
+    let stroke = |i: usize| {
+        let y = 90 + i;
+        format!("40 {y} m 50 {y} 60 {y} 70 {y} c 80 {y} l 90 {y} l 100 {y} l 110 {y} l S ")
+    };
+    let content: String = (0..10).map(stroke).collect();
+    let over = [area(40.0, 95.0, 20.0, 20.0)];
+    assert_eq!(
+        pages_to_flatten(&files(page(&content)), &over).unwrap(),
+        [0]
+    );
 }

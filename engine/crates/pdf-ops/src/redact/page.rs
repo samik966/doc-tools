@@ -179,9 +179,10 @@ const MAX_SAVED: usize = 1024;
 const MAX_WORK: usize = 16_000_000;
 /// The share of a drawing's box under the areas from which it goes.
 const MOSTLY: f32 = 0.5;
-/// Segments from which a drawing that meets an area, and isn't mostly
-/// under it, can't be kept: text turned to outlines, signatures and
-/// charts are such paths, and the part under the area would stay.
+/// Segments from which drawings that meet an area, and aren't mostly
+/// under it, can't be kept, counted over a stream: text turned to
+/// outlines, signatures and charts are such paths, often drawn stroke by
+/// stroke, and the part under the area would stay.
 const DETAILED: usize = 32;
 
 #[derive(Debug, Clone)]
@@ -414,6 +415,8 @@ impl<'a> Redactor<'a> {
         };
         let mut saved: Vec<State> = Vec::new();
         let (mut in_text, mut strays) = (false, false);
+        // Segments of drawings that meet an area and stay.
+        let mut partly = 0usize;
         let (mut tm, mut tlm) = (IDENTITY, IDENTITY);
         // The text position is unknown since the line started: a font that
         // can't be measured showed text, with the pen running this way.
@@ -574,7 +577,14 @@ impl<'a> Redactor<'a> {
                 name if is_paint(name) => {
                     let path = std::mem::take(&mut path);
                     if let Some(b) = path.bounds {
-                        if self.drops(name, b, path.segments, &state)? {
+                        let drops = self.drops(name, b, &state)?;
+                        if drops == Some(false) {
+                            partly += path.segments;
+                            if partly >= DETAILED {
+                                return Err(Flatten);
+                            }
+                        }
+                        if drops == Some(true) {
                             if path.clip {
                                 // The clip stays: only the painting goes.
                                 run.replace(op.span.start, op.span.end, b"n")?;
@@ -851,17 +861,12 @@ impl<'a> Redactor<'a> {
         })
     }
 
-    /// Whether a drawing with box `b` goes: it's mostly under the areas.
+    /// Whether a drawing with box `b` goes, mostly under the areas, or
+    /// stays though it meets them; none when it doesn't meet them.
     /// Patterns, whose cells may hold anything, can't be cut.
-    fn drops(
-        &self,
-        paint: &[u8],
-        b: [f32; 4],
-        segments: usize,
-        state: &State,
-    ) -> Result<bool, Flatten> {
+    fn drops(&self, paint: &[u8], b: [f32; 4], state: &State) -> Result<Option<bool>, Flatten> {
         if paint == b"n" || !b.iter().all(|v| v.is_finite()) {
-            return Ok(false);
+            return Ok(None);
         }
         let stroke = matches!(paint, b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*");
         let fill = paint != b"S" && paint != b"s";
@@ -874,18 +879,12 @@ impl<'a> Redactor<'a> {
         let [x0, y0, x1, y1] = [b[0] - grow, b[1] - grow, b[2] + grow, b[3] + grow];
         let under = covered([x0, y0, x1, y1], self.areas);
         if under <= 0.0 {
-            return Ok(false);
+            return Ok(None);
         }
         if (fill && state.fill_pattern) || (stroke && state.stroke_pattern) {
             return Err(Flatten);
         }
-        if under >= MOSTLY * (x1 - x0) * (y1 - y0) {
-            return Ok(true);
-        }
-        if segments >= DETAILED {
-            return Err(Flatten);
-        }
-        Ok(false)
+        Ok(Some(under >= MOSTLY * (x1 - x0) * (y1 - y0)))
     }
 
     /// Applies what `gs` sets that measuring depends on (8.4.5): the font
@@ -1038,11 +1037,36 @@ pub(super) fn strict<'a>(stream: &Stream<'a>) -> Result<std::borrow::Cow<'a, [u8
     {
         return Err(Flatten);
     }
+    // Run-length data must read whole too: a short last run is dropped
+    // here and shown by others.
+    if later.contains(&Filter::RunLengthDecode)
+        || (filters.first() == Some(&Filter::RunLengthDecode) && !runs_whole(&stream.raw_data()))
+    {
+        return Err(Flatten);
+    }
     let data = stream.decoded().map_err(|_| Flatten)?;
     if data.len() > CONTENT_LIMIT * 32 * 1024 {
         return Err(Flatten);
     }
     Ok(data)
+}
+
+/// Whether run-length data (7.4.5) reads to its end or its end marker
+/// with no run cut short.
+fn runs_whole(data: &[u8]) -> bool {
+    let mut at = 0usize;
+    while let Some(&n) = data.get(at) {
+        let next = match n {
+            128 => return true,
+            0..=127 => at + 2 + usize::from(n),
+            _ => at + 2,
+        };
+        if next > data.len() {
+            return false;
+        }
+        at = next;
+    }
+    true
 }
 
 /// The XObject names that form `stream`, without resources of its own,
@@ -1143,7 +1167,8 @@ fn without_text(op: &Op<'_>, data: &[u8]) -> Option<Vec<u8>> {
     else {
         return None;
     };
-    let carries = |key: &[u8]| matches!(key, b"ActualText" | b"Alt" | b"E");
+    // Keys as viewers read them, `#xx` escapes decoded.
+    let carries = |key: &[u8]| matches!(decoded(key).as_slice(), b"ActualText" | b"Alt" | b"E");
     if !entries.iter().any(|(key, ..)| carries(key)) {
         return None;
     }
