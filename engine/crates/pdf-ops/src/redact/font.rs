@@ -369,7 +369,8 @@ fn embedded_cmap(stream: &Stream<'_>) -> Option<(Codespace, Option<Vec<CidRange>
         };
         let value = |s: &[u8]| keyed(s.len(), s.iter().fold(0u32, |v, &b| v << 8 | u32::from(b)));
         match op.name {
-            b"usecmap" => return None,
+            // Codes out of the ranges take a notdef CID not read here.
+            b"usecmap" | b"endnotdefrange" | b"endnotdefchar" => return None,
             b"def" if op.operands.first() == Some(&Operand::Name(b"WMode")) => {
                 if op.numbers::<1>().is_some_and(|[m]| m != 0.0) {
                     return None;
@@ -560,6 +561,10 @@ mod tests {
         let across =
             cmap("begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange endcmap");
         with_font(font, &[&across], |m| assert_eq!(m.writing, Writing::Across));
+        let notdef = cmap(
+            "begincmap 1 begincodespacerange <00> <FF> endcodespacerange 1 begincidrange <20> <7E> 1 endcidrange 1 beginnotdefrange <00> <1F> 1 endnotdefrange endcmap",
+        );
+        with_font(font, &[&notdef], |m| assert_eq!(m.code(b"A"), None));
         let named =
             "<< /Type /Font /Subtype /Type0 /Encoding /V /DescendantFonts [<< /DW 500 >>] >>";
         with_font(named, &[], |m| assert_eq!(m.writing, Writing::Down));

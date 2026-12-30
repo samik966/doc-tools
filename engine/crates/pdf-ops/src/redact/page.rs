@@ -322,8 +322,8 @@ impl<'a> Redactor<'a> {
         Ok(())
     }
 
-    /// The names drawn by Type 3 glyphs and soft-mask groups in
-    /// `resources` that use its names, into `drawn`.
+    /// The names drawn by Type 3 glyphs, tiling patterns and soft-mask
+    /// groups in `resources` that use its names, into `drawn`.
     fn glyphs_and_masks(
         &mut self,
         resources: &Resources<'_>,
@@ -343,6 +343,11 @@ impl<'a> Redactor<'a> {
                         .filter_map(|g| procs.get::<Stream<'_>>(g.as_ref())),
                 );
             }
+        }
+        // Tiling patterns, whose cells draw by the caller's names too.
+        for key in resources.patterns.keys() {
+            let cell = resources.patterns.get::<Stream<'_>>(key.as_ref());
+            streams.extend(cell.filter(|c| !c.dict().contains_key(b"Resources")));
         }
         for key in resources.ext_g_states.keys() {
             let group = resources

@@ -1878,3 +1878,65 @@ fn redacts_pages_drawing_many_forms_quickly() {
     .unwrap();
     assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
 }
+
+#[test]
+fn removes_the_note_a_pop_up_over_an_area_shows() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [5 0 R 6 0 R] >>",
+        &stream(""),
+        "<< /Type /Annot /Subtype /Text /Rect [10 10 20 20] /Contents (SSN 123-45-6789) /Popup 6 0 R >>",
+        "<< /Type /Annot /Subtype /Popup /Parent 5 0 R /Rect [100 100 180 150] /Open true >>",
+    ]);
+    let out = run(pdf, &[area(110.0, 60.0, 20.0, 20.0)]);
+    assert!(!contains(&out, b"123-45-6789"));
+}
+
+#[test]
+fn keeps_what_patterns_without_resources_draw_by_the_page_names() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Fm1 5 0 R >> /Pattern << /P1 6 0 R >> >> /Contents 4 0 R >>",
+        &stream("q 1 0 0 1 60 100 cm /Fm1 Do Q /Pattern cs /P1 scn 150 150 20 20 re f"),
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Length 12 >>\nstream\n0 0 1 1 re f\nendstream",
+        "<< /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Length 7 >>\nstream\n/Fm1 Do\nendstream",
+    ]);
+    let out = run(pdf, &[area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])]);
+    let doc = hayro_syntax::Pdf::new(out).unwrap();
+    let pages = doc.pages();
+    assert!(pages
+        .first()
+        .unwrap()
+        .resources()
+        .x_objects
+        .contains_key(b"Fm1"));
+}
+
+#[test]
+fn removes_notes_that_dont_turn_where_a_turned_page_shows_them() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Rotate 90 /Contents 4 0 R /Annots [5 0 R] >>",
+        &stream(""),
+        "<< /Type /Annot /Subtype /Text /F 16 /Rect [100 100 120 120] /Contents (NoteText!!) >>",
+    ]);
+    // Beside the rectangle, where the note shows turned about its corner.
+    let out = run(pdf, &[area(125.0, 85.0, 10.0, 10.0)]);
+    assert!(!contains(&out, b"NoteText!!"));
+}
+
+#[test]
+fn leaves_out_the_request_to_draw_pages_from_xfa() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /NeedsRendering true /AcroForm << /Fields [] /XFA [(form) 5 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+        &stream(""),
+        &stream("<xdp/>"),
+    ]);
+    let out = run(pdf, &[area(150.0, 0.0, 5.0, 5.0)]);
+    assert!(!contains(&out, b"NeedsRendering"));
+}

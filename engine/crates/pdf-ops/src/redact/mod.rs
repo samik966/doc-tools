@@ -275,7 +275,13 @@ const PICTURE: &[u8] = b"DtPage";
 /// Catalog entries that always go: the structure tree, with its copy of
 /// the text, the claim that the document is tagged, and private
 /// application data, which may hold an editable copy of the content.
-const CATALOG_ALWAYS: &[&[u8]] = &[b"StructTreeRoot", b"MarkInfo", b"PieceInfo"];
+const CATALOG_ALWAYS: &[&[u8]] = &[
+    b"StructTreeRoot",
+    b"MarkInfo",
+    b"PieceInfo",
+    // Asks viewers to draw the pages from XFA, which always goes.
+    b"NeedsRendering",
+];
 /// With `clean`: metadata, actions on opening, private data and attached
 /// files as well.
 const CATALOG_CLEAN: &[&[u8]] = &[
@@ -679,7 +685,7 @@ impl Drawn {
                         self.reach(src, raw, false);
                     }
                     if let Some(pattern) = resources.patterns.get::<Stream<'_>>(name.as_ref()) {
-                        self.form(src, &pattern, None, depth + 1);
+                        self.form(src, &pattern, Some(resources), depth + 1);
                     }
                     continue;
                 }
@@ -1008,18 +1014,26 @@ fn annotations(
                 MaybeRef::NotRef(_) => (None, None),
             })
             .collect();
+        let turned = !matches!(page.rotation(), hayro_syntax::page::Rotation::None);
         let mut places = Vec::new();
         for (at, (id, dict)) in items.iter().enumerate() {
             let Some(dict) = dict else {
                 continue;
             };
             let over = dict.get::<[f32; 4]>(b"Rect").is_some_and(|r| {
-                let r = [
+                let mut r = [
                     r[0].min(r[2]),
                     r[1].min(r[3]),
                     r[0].max(r[2]),
                     r[1].max(r[3]),
                 ];
+                // On a turned page, one that doesn't turn (NoRotate) is
+                // shown turned about its upper-left corner: any way round.
+                let still = dict.get::<i32>(b"F").is_some_and(|f| f & 16 != 0);
+                if turned && still {
+                    let side = (r[2] - r[0]).max(r[3] - r[1]);
+                    r = [r[0] - side, r[3] - side, r[0] + side, r[3] + side];
+                }
                 areas
                     .iter()
                     .any(|a| r[0] <= a[2] && r[2] >= a[0] && r[1] <= a[3] && r[3] >= a[1])
@@ -1037,12 +1051,23 @@ fn annotations(
                     if let Some(popup) = dict.get_ref(b"Popup") {
                         removed.objects.insert(popup.into());
                     }
+                    // A pop-up shows its parent's text.
+                    if subtype.as_deref() == Some(b"Popup") {
+                        if let Some(parent) = dict.get_ref(b"Parent") {
+                            removed.objects.insert(parent.into());
+                        }
+                    }
                     field(src, *id, dict, &mut removed.objects);
                 }
                 (true, None) => {
                     places.push(at);
                     if let Some(popup) = dict.get_ref(b"Popup") {
                         removed.objects.insert(popup.into());
+                    }
+                    if subtype.as_deref() == Some(b"Popup") {
+                        if let Some(parent) = dict.get_ref(b"Parent") {
+                            removed.objects.insert(parent.into());
+                        }
                     }
                     // A direct widget's field is its parent, unless it's
                     // named itself.
