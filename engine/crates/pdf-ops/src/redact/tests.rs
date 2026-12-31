@@ -2388,3 +2388,37 @@ fn keeps_values_of_fields_whose_direct_widgets_go_for_their_scripts() {
     .unwrap();
     assert!(contains(&out, b"John Smith"));
 }
+
+#[test]
+fn finds_terms_in_utf8_strings_and_attachment_names() {
+    let mut pdf = page_with(
+        "",
+        "",
+        "/Annots [6 0 R 7 0 R]",
+        &[
+            "<< /Type /Annot /Subtype /Text /Rect [150 150 160 160] /Contents (MXXller note) >>",
+            "<< /Type /Annot /Subtype /FileAttachment /Rect [150 100 160 110] /FS << /F (Smith_contract.pdf) >> >>",
+        ],
+    );
+    // "Müller" in UTF-8, without a mark.
+    let at = pdf.windows(7).position(|w| w == b"MXXller").unwrap();
+    pdf.splice(at + 1..at + 3, [0xC3, 0xBC]);
+    let areas = [area(0.0, 0.0, 10.0, 10.0)];
+    let without = |term: &str| {
+        let terms = [term];
+        redact(
+            &files(pdf.clone()),
+            &Redaction {
+                terms: &terms,
+                ..plain(&areas)
+            },
+        )
+        .unwrap()
+    };
+    // Written in hex, as it isn't ASCII.
+    let note = b"4DC3BC6C6C6572206E6F7465";
+    let out = without("müller");
+    assert!(!contains(&out, note) && contains(&out, b"Smith_contract"));
+    let out = without("smith");
+    assert!(contains(&out, note) && !contains(&out, b"Smith_contract"));
+}

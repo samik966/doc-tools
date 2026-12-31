@@ -925,13 +925,30 @@ fn says_in(bytes: &[u8], terms: &[String]) -> bool {
         None => text_string(bytes),
     }
     .to_lowercase();
-    terms.iter().any(|t| text.contains(t.as_str()))
+    // And as UTF-8 without a mark, which viewers show too.
+    let utf8 = std::str::from_utf8(bytes)
+        .ok()
+        .filter(|s| !s.is_ascii())
+        .map(str::to_lowercase);
+    terms
+        .iter()
+        .any(|t| text.contains(t.as_str()) || utf8.as_ref().is_some_and(|u| u.contains(t.as_str())))
 }
 
 /// Whether an annotation, or the field it belongs to, mentions a term.
 fn annotation_mentions(dict: &Dict<'_>, terms: &[String]) -> bool {
     if terms.is_empty() {
         return false;
+    }
+    // An attachment's file name and description.
+    if let Some(spec) = dict.get::<Dict<'_>>(b"FS") {
+        let named = [b"F".as_slice(), b"UF", b"Desc"].iter().any(|k| {
+            spec.get::<Object<'_>>(k)
+                .is_some_and(|v| value_mentions(&v, terms, 0))
+        });
+        if named {
+            return true;
+        }
     }
     let mut at = Some(dict.clone());
     for _ in 0..MAX_FIELD_DEPTH {
