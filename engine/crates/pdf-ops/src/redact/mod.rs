@@ -387,7 +387,8 @@ fn plan(src: &Source, areas: &[Area]) -> Vec<Plan> {
             .map(|a| to_user(&geometry, a.rect))
             .collect();
         let g = &geometry;
-        // A page without area is shown at another size: as a picture.
+        // A page without area is shown at sizes that differ, so where
+        // the areas fall can't be told: it goes blank, notes and all.
         let empty = g.x1 - g.x0 < 1.0 || g.y1 - g.y0 < 1.0;
         let covers = |a: &UserArea| {
             a[0] <= g.x0 + COVERS
@@ -395,9 +396,7 @@ fn plan(src: &Source, areas: &[Area]) -> Vec<Plan> {
                 && a[2] >= g.x1 - COVERS
                 && a[3] >= g.y1 - COVERS
         };
-        let outcome = if empty {
-            Outcome::Flatten
-        } else if user.iter().any(covers) {
+        let outcome = if empty || user.iter().any(covers) {
             Outcome::Blank
         } else {
             match contents(src, page.raw()) {

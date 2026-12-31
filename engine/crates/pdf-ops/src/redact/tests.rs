@@ -2007,9 +2007,31 @@ fn keeps_what_type3_glyphs_a_graphics_state_sets_draw() {
 }
 
 #[test]
-fn asks_for_a_picture_of_a_page_without_area() {
-    let pdf = page_with(LINE, "", "/CropBox [0 0 0 0]", &[]);
+fn blanks_a_page_without_area() {
+    let pdf = page_with(
+        LINE,
+        "",
+        "/CropBox [0 0 0 0] /Annots [<< /Type /Annot /Subtype /FreeText /Rect [10 180 90 195] /Contents (Top note!!) >>]",
+        &[],
+    );
     let over = [area(10.0, 10.0, 5.0, 5.0)];
+    assert!(pages_to_flatten(&files(pdf.clone()), &over)
+        .unwrap()
+        .is_empty());
+    let out = run(pdf, &over);
+    assert!(!contains(&out, b"Public") && !contains(&out, b"Top note!!"));
+}
+
+#[test]
+fn reads_text_set_by_a_graphics_state_with_a_font_that_doesnt_read_anywhere() {
+    let pdf = page_with(
+        "BT /GS1 gs 20 100 Td (Public Secret Public) Tj ET",
+        "/ExtGState << /GS1 << /Font [5 0 R /x] >> >>",
+        "",
+        &[],
+    );
+    // Over the tops of the letters, clear of the baseline.
+    let over = [area(56.0, 90.0, 28.0, 8.0)];
     assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
 }
 

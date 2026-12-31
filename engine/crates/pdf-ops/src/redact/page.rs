@@ -929,8 +929,9 @@ impl<'a> Redactor<'a> {
                     state.font = Some(self.metrics(&dict));
                     state.size = size;
                 }
-                // A font that can't be read measures nothing.
-                _ => state.font = Some(Rc::new(Metrics::unknown())),
+                // A font that can't be read may draw anywhere, as with
+                // `Tf`.
+                _ => state.font = Some(Rc::new(Metrics::anywhere())),
             }
         }
     }
