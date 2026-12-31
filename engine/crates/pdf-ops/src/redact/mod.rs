@@ -555,8 +555,10 @@ fn orphans(
             }
         }
     }
+    // Past the scan's limit, what's kept can't be told: every candidate
+    // goes, as copies of what they drew may still be reached.
     if used.full {
-        return HashSet::new();
+        return candidates;
     }
     candidates.retain(|id| !used.ids.contains(id));
     candidates
@@ -1056,24 +1058,27 @@ fn annotations(
             let Some(dict) = dict else {
                 continue;
             };
-            let over = dict.get::<[f32; 4]>(b"Rect").is_some_and(|r| {
-                let mut r = [
-                    r[0].min(r[2]),
-                    r[1].min(r[3]),
-                    r[0].max(r[2]),
-                    r[1].max(r[3]),
-                ];
-                // On a turned page, one that doesn't turn (NoRotate) is
-                // shown turned about its upper-left corner: any way round.
-                let still = dict.get::<i32>(b"F").is_some_and(|f| f & 16 != 0);
-                if turned && still {
-                    let side = (r[2] - r[0]).max(r[3] - r[1]);
-                    r = [r[0] - side, r[3] - side, r[0] + side, r[3] + side];
-                }
-                areas
-                    .iter()
-                    .any(|a| r[0] <= a[2] && r[2] >= a[0] && r[1] <= a[3] && r[3] >= a[1])
-            });
+            // One whose rectangle doesn't read counts as over the areas.
+            let over = dict
+                .get::<[f32; 4]>(b"Rect")
+                .map_or(!areas.is_empty(), |r| {
+                    let mut r = [
+                        r[0].min(r[2]),
+                        r[1].min(r[3]),
+                        r[0].max(r[2]),
+                        r[1].max(r[3]),
+                    ];
+                    // On a turned page, one that doesn't turn (NoRotate) is
+                    // shown turned about its upper-left corner: any way round.
+                    let still = dict.get::<i32>(b"F").is_some_and(|f| f & 16 != 0);
+                    if turned && still {
+                        let side = (r[2] - r[0]).max(r[3] - r[1]);
+                        r = [r[0] - side, r[3] - side, r[0] + side, r[3] + side];
+                    }
+                    areas
+                        .iter()
+                        .any(|a| r[0] <= a[2] && r[2] >= a[0] && r[1] <= a[3] && r[3] >= a[1])
+                });
             let subtype = dict.get::<hayro_syntax::object::Name<'_>>(b"Subtype");
             let attached = clean && subtype.as_deref().is_some_and(|s| ATTACHMENTS.contains(&s));
             let goes = blank.contains(&index)
@@ -1340,10 +1345,26 @@ fn actions<'a>(dict: &Dict<'a>) -> Vec<Dict<'a>> {
 /// (12.7.4): left out of the nearest field holding them.
 fn inherited_values(src: &Source, removed: &mut Removed) {
     let mut edits: Vec<(ObjectIdentifier, &'static [u8])> = Vec::new();
-    for &id in &removed.objects {
-        let Some(dict) = src.xref().get::<Dict<'_>>(id) else {
-            continue;
-        };
+    // What goes: objects, and direct annotations by place.
+    let mut gone: Vec<Dict<'_>> = removed
+        .objects
+        .iter()
+        .filter_map(|&id| src.xref().get::<Dict<'_>>(id))
+        .collect();
+    let pages = src.pages();
+    for (index, places) in &removed.places {
+        let list = pages
+            .get(*index)
+            .and_then(|p| p.raw().get::<Array<'_>>(b"Annots"));
+        for (at, item) in list.iter().flat_map(|l| l.raw_iter().enumerate()) {
+            if let MaybeRef::NotRef(Object::Dict(d)) = item {
+                if places.contains(&at) {
+                    gone.push(d);
+                }
+            }
+        }
+    }
+    for dict in gone {
         if !dict.contains_key(b"Parent") {
             continue;
         }

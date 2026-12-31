@@ -964,7 +964,20 @@ impl<'a> Redactor<'a> {
                 Ok(None)
             }
             Some(b"Form") => {
-                let m = dict.get::<[f32; 6]>(b"Matrix").unwrap_or(IDENTITY);
+                // Viewers place one whose matrix doesn't read in ways that
+                // differ.
+                let m = match dict.get::<[f32; 6]>(b"Matrix") {
+                    Some(m) => Some(m),
+                    None if dict.contains_key(b"Matrix") => None,
+                    None => Some(IDENTITY),
+                };
+                let Some(m) = m else {
+                    return if self.areas.is_empty() {
+                        Ok(None)
+                    } else {
+                        Err(Flatten)
+                    };
+                };
                 let ctm = concat(m, state.ctm);
                 let under = match dict.get::<[f32; 4]>(b"BBox") {
                     Some(b) => self.meets_any(&quad(ctm, b)),

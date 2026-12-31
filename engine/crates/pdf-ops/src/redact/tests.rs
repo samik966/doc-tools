@@ -2170,3 +2170,40 @@ fn finds_terms_in_utf16le_strings() {
     .unwrap();
     assert_eq!(outline(&out).len(), 1);
 }
+
+#[test]
+fn asks_for_a_picture_of_a_form_whose_matrix_doesnt_read() {
+    let body = "BT /F1 10 Tf 0 5 Td (Secret) Tj ET";
+    let form = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 50 20] /Matrix [1 0 0 1 50 90 0] /Resources << /Font << /F1 5 0 R >> >> /Length {} >>\nstream\n{body}\nendstream",
+        body.len()
+    );
+    let pdf = page_with("/Fm Do", "/XObject << /Fm 6 0 R >>", "", &[&form]);
+    let over = [area(50.0, 90.0, 50.0, 20.0)];
+    assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
+}
+
+#[test]
+fn removes_annotations_whose_rectangle_doesnt_read() {
+    let pdf = page_with(
+        "",
+        "",
+        "/Annots [<< /Type /Annot /Subtype /Text /Rect [1 2 3] /Contents (Odd note!!) >>]",
+        &[],
+    );
+    let out = run(pdf, &[area(10.0, 10.0, 5.0, 5.0)]);
+    assert!(!contains(&out, b"Odd note!!"));
+}
+
+#[test]
+fn leaves_out_values_direct_widgets_that_go_inherit() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [<< /Type /Annot /Subtype /Widget /T (a) /Parent 5 0 R /Rect [50 150 60 160] >>] >>",
+        &stream(""),
+        "<< /FT /Tx /T (ssn) /V (123-45-6789) >>",
+    ]);
+    let out = run(pdf, &[area(45.0, 35.0, 20.0, 20.0)]);
+    assert!(!contains(&out, b"123-45-6789"));
+}
