@@ -381,8 +381,13 @@ impl<'a> Redactor<'a> {
         Ok(())
     }
 
+    /// Whether `points` meet an area; points out of range (a matrix
+    /// overflowing, which viewers in double precision still place) do.
     fn meets_any(&self, points: &[(f32, f32)]) -> bool {
-        self.areas.iter().any(|a| meets(points, a))
+        let lost = points
+            .iter()
+            .any(|&(x, y)| !x.is_finite() || !y.is_finite());
+        !self.areas.is_empty() && lost || self.areas.iter().any(|a| meets(points, a))
     }
 
     fn font(&mut self, resources: &Resources<'_>, name: &[u8]) -> Rc<Metrics> {
@@ -918,8 +923,15 @@ impl<'a> Redactor<'a> {
     /// stays though it meets them; none when it doesn't meet them.
     /// Patterns, whose cells may hold anything, can't be cut.
     fn drops(&self, paint: &[u8], b: [f32; 4], state: &State) -> Result<Option<bool>, Flatten> {
-        if paint == b"n" || !b.iter().all(|v| v.is_finite()) {
+        if paint == b"n" {
             return Ok(None);
+        }
+        if !b.iter().all(|v| v.is_finite()) {
+            return if self.areas.is_empty() {
+                Ok(None)
+            } else {
+                Err(Flatten)
+            };
         }
         let stroke = matches!(paint, b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*");
         let fill = paint != b"S" && paint != b"s";

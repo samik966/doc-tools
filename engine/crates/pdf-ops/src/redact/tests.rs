@@ -2622,3 +2622,33 @@ fn cleaning_leaves_out_3d_annotations() {
     .unwrap();
     assert!(!contains(&out, b"model.run()"));
 }
+
+#[test]
+fn cuts_text_and_flattens_drawings_placed_past_single_precision() {
+    // PDF numbers have no exponent: 1e20 and 1e-20, written out.
+    let (big, small) = (
+        format!("1{}", "0".repeat(20)),
+        format!("0.{}1", "0".repeat(19)),
+    );
+    let wide = format!("{big} 0 0 {big} 0 0 cm {big} 0 0 {big} 0 0 cm {small} 0 0 {small} 0 0 cm {small} 0 0 {small} 0 0 cm");
+    // Two moves in range that overflow together.
+    let huge = format!("3{}", "0".repeat(38));
+    let moved = format!("1 0 0 1 {huge} 0 cm 1 0 0 1 {huge} 0 cm");
+    let over = [area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])];
+    // qpdf can't read integers this large, copied as they are: no check.
+    for content in [
+        format!("q {wide} {LINE} Q"),
+        format!("q {moved} {LINE} Q"),
+        format!("q {wide} 0 0 200 200 re f Q"),
+    ] {
+        let pdf = page(&content);
+        let flattened = pages_to_flatten(&files(pdf.clone()), &over).unwrap();
+        assert!(
+            flattened == [0] || !contains(&redact(&files(pdf), &plain(&over)).unwrap(), b"Secret"),
+            "{content}"
+        );
+        if content.ends_with("re f Q") {
+            assert_eq!(flattened, [0]);
+        }
+    }
+}
