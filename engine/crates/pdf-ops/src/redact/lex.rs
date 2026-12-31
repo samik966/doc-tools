@@ -343,6 +343,8 @@ impl<'a> Ops<'a> {
                 None => {
                     self.pos = at;
                     if !matches!(self.data.get(at), Some(b'>')) {
+                        // Viewers take a keyword for the value.
+                        self.unsure = true;
                         break;
                     }
                 }

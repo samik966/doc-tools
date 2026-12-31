@@ -2509,3 +2509,50 @@ fn reads_forms_without_resources_away_from_areas_in_each_colour_scope() {
     let over = [area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])];
     assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
 }
+
+#[test]
+fn measures_each_direct_font_by_its_own_widths() {
+    let narrow = vec!["100"; 95].join(" ");
+    let wide = vec!["500"; 95].join(" ");
+    let page = format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << \
+         /N << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /LastChar 126 /Widths [{narrow}] >> \
+         /W << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /LastChar 126 /Widths [{wide}] >> >> >> >>"
+    );
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        &page,
+        &stream("BT /N 10 Tf ET BT /W 10 Tf 20 100 Td (Public Secret Public) Tj ET"),
+    ]);
+    let out = run(pdf, &[area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])]);
+    assert!(!contains(&out, b"Secret"));
+}
+
+#[test]
+fn asks_for_a_picture_of_properties_holding_operators() {
+    let pdf = page(&format!(
+        "/Span << /ActualText (Hidden!!) /X Tj >> BDC (x) Tj EMC {LINE}"
+    ));
+    let over = [area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])];
+    let flattened = pages_to_flatten(&files(pdf.clone()), &over).unwrap();
+    assert!(flattened == [0] || !contains(&run(pdf, &over), b"Hidden!!"));
+}
+
+#[test]
+fn leaves_out_opening_and_field_scripts_naming_a_term() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /OpenAction << /S /JavaScript /JS (app.alert('Open Doe')) >> /AcroForm << /Fields [6 0 R 8 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /AA << /O << /S /JavaScript /JS (app.alert('Page Doe')) >> >> /Annots [7 0 R] >>",
+        &stream(""),
+        "<< >>",
+        "<< /FT /Tx /T (ssn) /AA << /F << /S /JavaScript /JS (event.value = 'Field Doe') >> >> /Kids [7 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [150 150 160 160] >>",
+        "<< /FT /Tx /T (lone) /AA << /K << /S /JavaScript /JS (event.value = 'Lone Doe') >> >> >>",
+    ]);
+    let out = without_term(&pdf, "doe");
+    for gone in [&b"Open Doe"[..], b"Page Doe", b"Field Doe", b"Lone Doe"] {
+        assert!(!contains(&out, gone), "{}", String::from_utf8_lossy(gone));
+    }
+}

@@ -237,7 +237,9 @@ enum Piece {
 
 pub(super) struct Redactor<'a> {
     areas: &'a [Area],
-    fonts: HashMap<ObjectIdentifier, Rc<Metrics>>,
+    /// Fonts read, by where their dictionary lies: a direct one shares
+    /// the id of the object holding it.
+    fonts: HashMap<(usize, usize), Rc<Metrics>>,
     pub(super) forms: Vec<Derived>,
     /// What forms without resources draw, by form and resources.
     inherited: HashMap<(ObjectIdentifier, usize, usize), Vec<Vec<u8>>>,
@@ -391,14 +393,11 @@ impl<'a> Redactor<'a> {
     }
 
     fn metrics(&mut self, dict: &Dict<'_>) -> Rc<Metrics> {
-        match dict.obj_id() {
-            Some(id) => self
-                .fonts
-                .entry(id)
-                .or_insert_with(|| Rc::new(Metrics::read(dict)))
-                .clone(),
-            None => Rc::new(Metrics::read(dict)),
-        }
+        let data = dict.data();
+        self.fonts
+            .entry((data.as_ptr() as usize, data.len()))
+            .or_insert_with(|| Rc::new(Metrics::read(dict)))
+            .clone()
     }
 
     /// Content stream `data` without what lies under the areas, drawn with

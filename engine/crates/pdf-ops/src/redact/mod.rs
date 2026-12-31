@@ -185,13 +185,22 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
     if outline.is_none() {
         catalog_skip.push(b"Outlines");
     }
-    let page_skip = if redaction.clean {
+    let mut page_skip: Vec<&[u8]> = if redaction.clean {
         PAGE_CLEAN
     } else if !terms.is_empty() {
         PAGE_TERMS
     } else {
         PAGE_ALWAYS
-    };
+    }
+    .to_vec();
+    // Actions run on opening the document or a page that name a term.
+    let catalog = src.xref().get::<Dict<'_>>(src.xref().root_id());
+    if catalog.is_some_and(|c| action_mentions(&c, &terms)) {
+        catalog_skip.extend_from_slice(&[b"OpenAction".as_slice(), b"AA"]);
+    }
+    if src.pages().iter().any(|p| action_mentions(p.raw(), &terms)) {
+        page_skip.push(b"AA");
+    }
     // Named destinations named for a term go with the links using them.
     if dests_mention(&src, &terms) {
         catalog_skip.push(b"Dests");
@@ -203,7 +212,7 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
     let mut importer = out.importer(&src);
     importer.catalog();
     importer.skip_catalog_entries(&catalog_skip);
-    importer.skip_page_entries(page_skip);
+    importer.skip_page_entries(&page_skip);
     let keep_none = |_: &Object<'_>| false;
     let keep_unmentioned = |value: &Object<'_>| !mentions(value, &terms);
     if redaction.clean {
@@ -1249,7 +1258,7 @@ fn form_fields(src: &Source, terms: &[String], out: &mut HashSet<ObjectIdentifie
         if out.contains(&id) {
             return false;
         }
-        if field_mentions(field, terms) {
+        if field_mentions(field, terms) || action_mentions(field, terms) {
             gone.push(id);
             return false;
         }
@@ -1366,14 +1375,14 @@ fn action_mentions(dict: &Dict<'_>, terms: &[String]) -> bool {
         })
 }
 
-/// The actions of `dict`'s `/A`, with `more` its additional actions
-/// (`/AA`) too, and those chained after them (12.6.2, 12.6.3).
+/// The actions of `dict`'s `/A` (or a catalog's `/OpenAction`), with
+/// `more` its additional actions (`/AA`) too, and those chained after
+/// them (12.6.2, 12.6.3).
 fn actions<'a>(dict: &Dict<'a>, more: bool) -> Vec<Dict<'a>> {
     let mut out = Vec::new();
-    let mut stack: Vec<(Dict<'a>, usize)> = dict
-        .get::<Dict<'a>>(b"A")
-        .map(|a| (a, 0))
-        .into_iter()
+    let mut stack: Vec<(Dict<'a>, usize)> = [b"A".as_slice(), b"OpenAction"]
+        .iter()
+        .filter_map(|k| dict.get::<Dict<'a>>(k).map(|a| (a, 0)))
         .collect();
     if let Some(extra) = dict.get::<Dict<'a>>(b"AA").filter(|_| more) {
         for key in extra.keys() {
