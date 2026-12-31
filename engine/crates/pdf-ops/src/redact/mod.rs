@@ -196,6 +196,10 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
     if dests_mention(&src, &terms) {
         catalog_skip.push(b"Dests");
     }
+    // Page labels whose prefix names one go whole: pages are numbered.
+    if labels_mention(&src, &terms) {
+        catalog_skip.push(b"PageLabels");
+    }
     let mut importer = out.importer(&src);
     importer.catalog();
     importer.skip_catalog_entries(&catalog_skip);
@@ -941,14 +945,16 @@ fn annotation_mentions(dict: &Dict<'_>, terms: &[String]) -> bool {
         return false;
     }
     // An attachment's file name and description.
-    if let Some(spec) = dict.get::<Dict<'_>>(b"FS") {
-        let named = [b"F".as_slice(), b"UF", b"Desc"].iter().any(|k| {
+    let named = match dict.get::<Object<'_>>(b"FS") {
+        Some(Object::Dict(spec)) => [b"F".as_slice(), b"UF", b"Desc"].iter().any(|k| {
             spec.get::<Object<'_>>(k)
                 .is_some_and(|v| value_mentions(&v, terms, 0))
-        });
-        if named {
-            return true;
-        }
+        }),
+        Some(other) => value_mentions(&other, terms, 0),
+        None => false,
+    };
+    if named {
+        return true;
     }
     let mut at = Some(dict.clone());
     for _ in 0..MAX_FIELD_DEPTH {
@@ -1013,6 +1019,15 @@ fn value_mentions(value: &Object<'_>, terms: &[String], depth: usize) -> bool {
         Object::Array(items) if depth < 2 => items
             .filter_iter::<Object<'_>>()
             .any(|item| value_mentions(&item, terms, depth + 1)),
+        // A signature's signer and the text beside it (12.8.1).
+        Object::Dict(sig) if depth < 2 => {
+            [b"Name".as_slice(), b"Reason", b"Location", b"ContactInfo"]
+                .iter()
+                .any(|k| {
+                    sig.get::<Object<'_>>(k)
+                        .is_some_and(|v| value_mentions(&v, terms, depth + 1))
+                })
+        }
         _ => false,
     }
 }
@@ -1338,6 +1353,10 @@ fn action_mentions(dict: &Dict<'_>, terms: &[String]) -> bool {
     destination(dict, b"Dest")
         || actions(dict, true).iter().any(|action| {
             named(action, b"URI")
+                || named(action, b"JS")
+                || action
+                    .get::<Dict<'_>>(b"Win")
+                    .is_some_and(|w| named(&w, b"F") || named(&w, b"P"))
                 || destination(action, b"D")
                 || match action.get::<Object<'_>>(b"F") {
                     Some(Object::Dict(spec)) => named(&spec, b"F") || named(&spec, b"UF"),
@@ -1610,12 +1629,50 @@ fn catalog_entries(
     let tree = catalog
         .get::<Dict<'_>>(b"Names")
         .and_then(|n| n.get::<Dict<'_>>(b"Dests"));
-    if tree.is_some_and(|t| tree_mentions(src, &t, terms)) {
+    if tree.is_some_and(|t| tree_mentions(src, &t, terms, &|_| false)) {
         gone.push((b"Dests", None));
+    }
+    // Document scripts naming a term, by name or in their text.
+    let scripts = catalog
+        .get::<Dict<'_>>(b"Names")
+        .and_then(|n| n.get::<Dict<'_>>(b"JavaScript"));
+    let script_mentions = |v: &Object<'_>| match v {
+        Object::Dict(action) => action
+            .get::<Object<'_>>(b"JS")
+            .is_some_and(|js| value_mentions(&js, terms, 0)),
+        _ => false,
+    };
+    if !clean && scripts.is_some_and(|t| tree_mentions(src, &t, terms, &script_mentions)) {
+        gone.push((b"JavaScript", None));
+    }
+    // Template pages, hidden, may share what marked pages drew.
+    if catalog
+        .get::<Dict<'_>>(b"Names")
+        .is_some_and(|n| n.contains_key(b"Templates"))
+    {
+        gone.push((b"Templates", None));
     }
     let mut names = Vec::new();
     if !gone.is_empty() {
         edit(b"Names", gone, &mut |e| names = e);
+    }
+    // Layer names, renamed (article threads aren't copied).
+    let groups = catalog
+        .get::<Dict<'_>>(b"OCProperties")
+        .and_then(|p| p.get::<Array<'_>>(b"OCGs"));
+    for item in groups.iter().flat_map(|g| g.raw_iter()) {
+        let MaybeRef::Ref(id) = item else {
+            continue;
+        };
+        let id: ObjectIdentifier = id.into();
+        let named = src
+            .xref()
+            .get::<Dict<'_>>(id)
+            .and_then(|g| g.get::<Object<'_>>(b"Name"))
+            .is_some_and(|n| value_mentions(&n, terms, 0));
+        if named {
+            importer.set_entries(id, vec![(b"Name", Some(Value::Str(b"Layer".to_vec())))]);
+        }
     }
     if !form.is_empty() {
         importer.set_form_entries(form);
@@ -1678,9 +1735,51 @@ fn dests_mention(src: &Source, terms: &[String]) -> bool {
     dests.is_some_and(|d| d.keys().any(|k| name_mentions(&k, terms)))
 }
 
+/// Whether a page label's prefix (`/P`, 12.4.2) mentions a term; labels
+/// that can't be read whole count.
+fn labels_mention(src: &Source, terms: &[String]) -> bool {
+    if terms.is_empty() {
+        return false;
+    }
+    let Some(root) = src
+        .xref()
+        .get::<Dict<'_>>(src.xref().root_id())
+        .and_then(|c| c.get::<Dict<'_>>(b"PageLabels"))
+    else {
+        return false;
+    };
+    let mut stack = vec![(root, 0usize)];
+    let mut read = 0usize;
+    while let Some((node, depth)) = stack.pop() {
+        read += 1;
+        if depth > 32 || read > 100_000 {
+            return true;
+        }
+        if let Some(nums) = node.get::<Array<'_>>(b"Nums") {
+            let named = nums.filter_iter::<Dict<'_>>().any(|label| {
+                label
+                    .get::<Object<'_>>(b"P")
+                    .is_some_and(|p| value_mentions(&p, terms, 0))
+            });
+            if named {
+                return true;
+            }
+        }
+        if let Some(kids) = node.get::<Array<'_>>(b"Kids") {
+            stack.extend(kids.filter_iter::<Dict<'_>>().map(|k| (k, depth + 1)));
+        }
+    }
+    false
+}
+
 /// Whether a name tree (7.9.6) has a key that mentions a term; one too
 /// large or deep to read counts as mentioning one.
-fn tree_mentions(src: &Source, root: &Dict<'_>, terms: &[String]) -> bool {
+fn tree_mentions(
+    src: &Source,
+    root: &Dict<'_>,
+    terms: &[String],
+    value: &dyn Fn(&Object<'_>) -> bool,
+) -> bool {
     if terms.is_empty() {
         return false;
     }
@@ -1693,12 +1792,18 @@ fn tree_mentions(src: &Source, root: &Dict<'_>, terms: &[String]) -> bool {
         }
         if let Some(names) = node.get::<Array<'_>>(b"Names") {
             // Keys and values alternate; a key that doesn't read counts.
-            for key in names.raw_iter().step_by(2) {
-                let key = match key {
+            for (at, item) in names.raw_iter().enumerate() {
+                let item = match item {
                     MaybeRef::Ref(r) => src.xref().get::<Object<'_>>(r.into()),
                     MaybeRef::NotRef(o) => Some(o),
                 };
-                match key {
+                if at % 2 == 1 {
+                    if item.is_some_and(|v| value(&v)) {
+                        return true;
+                    }
+                    continue;
+                }
+                match item {
                     Some(Object::String(s)) if !says(&s, terms) => {}
                     _ => return true,
                 }

@@ -242,8 +242,9 @@ pub(super) struct Redactor<'a> {
     /// What forms without resources draw, by form and resources.
     inherited: HashMap<(ObjectIdentifier, usize, usize), Vec<Vec<u8>>>,
     work: usize,
-    /// Forms that show no text and draw nothing else.
-    quiet: HashMap<ObjectIdentifier, bool>,
+    /// Forms that show no text and draw nothing else, by form and, for
+    /// one without resources, the colour spaces its inline images name.
+    quiet: HashMap<(ObjectIdentifier, usize), bool>,
     /// Forms decoded, by stream, and their bytes in all, within
     /// [`CONTENT_BYTES`].
     streams: HashMap<ObjectIdentifier, Rc<Vec<u8>>>,
@@ -1025,14 +1026,18 @@ impl<'a> Redactor<'a> {
                 // Away from the areas, only its text matters, clipped but
                 // still extracted: read when it may show any, and kept as
                 // it is when it can't be decoded.
-                let id = stream.obj_id();
+                let own = dict.get::<Dict<'_>>(b"Resources").map(Resources::new);
+                let scope = match own {
+                    Some(_) => 0,
+                    None => resources.color_spaces.data().as_ptr() as usize,
+                };
+                let id = (stream.obj_id(), scope);
                 if self.quiet.get(&id) == Some(&true) {
                     return Ok(None);
                 }
                 let Some(data) = self.decoded(&stream)? else {
                     return Ok(None);
                 };
-                let own = dict.get::<Dict<'_>>(b"Resources").map(Resources::new);
                 let names_in = own.as_ref().unwrap_or(resources);
                 let spaces = |name: &[u8]| components(names_in, name);
                 let quiet = !Ops::with_spaces(&data, &spaces)

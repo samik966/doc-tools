@@ -2422,3 +2422,90 @@ fn finds_terms_in_utf8_strings_and_attachment_names() {
     let out = without("smith");
     assert!(contains(&out, note) && !contains(&out, b"Smith_contract"));
 }
+
+#[test]
+fn leaves_out_template_pages() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Names [(T) 5 0 R] >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+        &stream("0 0 1 1 re f"),
+        "<< /Type /Template /MediaBox [0 0 200 200] /Contents 6 0 R >>",
+        &stream("BT (Template words!!) Tj ET"),
+    ]);
+    let out = run(pdf, &[area(10.0, 10.0, 5.0, 5.0)]);
+    assert!(!contains(&out, b"Template words!!"));
+}
+
+/// `pdf` redacted for `term` alone, away from any area.
+fn without_term(pdf: &[u8], term: &str) -> Vec<u8> {
+    let terms = [term];
+    let areas = [area(0.0, 0.0, 1.0, 1.0)];
+    redact(
+        &files(pdf.to_vec()),
+        &Redaction {
+            terms: &terms,
+            ..plain(&areas)
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn finds_terms_in_signatures_scripts_and_attachment_strings() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> /Names << /JavaScript << /Names [(init) << /S /JavaScript /JS (var who = 'Doc Doe';) >>] >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [6 0 R 7 0 R 8 0 R] >>",
+        &stream(""),
+        "<< >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Sig /T (sig) /Rect [150 150 160 160] /V << /Type /Sig /Name (Sig Doe) >> >>",
+        "<< /Type /Annot /Subtype /Link /Rect [150 100 160 110] /A << /S /JavaScript /JS (app.alert('Link Doe')) >> >>",
+        "<< /Type /Annot /Subtype /FileAttachment /Rect [150 50 160 60] /FS (File_Doe.pdf) >>",
+    ]);
+    let out = without_term(&pdf, "doe");
+    for gone in [&b"Sig Doe"[..], b"Link Doe", b"File_Doe", b"Doc Doe"] {
+        assert!(!contains(&out, gone), "{}", String::from_utf8_lossy(gone));
+    }
+}
+
+#[test]
+fn renames_layers_and_leaves_out_labels_naming_a_term() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /PageLabels << /Nums [0 << /S /D /P (Acme-) >>] >> /OCProperties << /OCGs [5 0 R] /D << >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+        &stream(""),
+        "<< /Type /OCG /Name (Acme layer) >>",
+    ]);
+    let out = without_term(&pdf, "acme");
+    assert!(!contains(&out, b"Acme"));
+    assert!(contains(&out, b"/OCProperties") && contains(&out, b"(Layer)"));
+}
+
+#[test]
+fn reads_forms_without_resources_away_from_areas_in_each_colour_scope() {
+    // 30 bytes of RGB from the page; 10 of gray, with no `EI` after
+    // them, from the form beside it.
+    let image = "BI /W 10 /H 1 /BPC 8 /CS /CS0 ID BT 20 100 Td (Secret!) Tj ET   EI";
+    let form = |resources: &str, body: &str| {
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] {resources} /Length {} >>\nstream\n{body}\nendstream",
+            body.len()
+        )
+    };
+    let pdf = page_with(
+        &format!("/F Do /G Do {LINE}"),
+        "/ColorSpace << /CS0 /DeviceRGB >> /XObject << /F 6 0 R /G 7 0 R >>",
+        "",
+        &[
+            &form("", image),
+            &form(
+                "/Resources << /ColorSpace << /CS0 /DeviceGray >> /XObject << /F 6 0 R >> >>",
+                "/F Do",
+            ),
+        ],
+    );
+    let over = [area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])];
+    assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
+}
