@@ -906,7 +906,20 @@ fn says(s: &SrcString<'_>, terms: &[String]) -> bool {
     if terms.is_empty() {
         return false;
     }
-    let text = text_string(s.as_bytes()).to_lowercase();
+    let bytes = s.as_bytes();
+    // Viewers also show UTF-16LE strings, outside the standard.
+    let text = match bytes.strip_prefix(&[0xFF, 0xFE]) {
+        Some(utf16) => char::decode_utf16(utf16.chunks_exact(2).map(|u| {
+            u16::from_le_bytes([
+                u.first().copied().unwrap_or(0),
+                u.get(1).copied().unwrap_or(0),
+            ])
+        }))
+        .map(|c| c.unwrap_or('\u{FFFD}'))
+        .collect(),
+        None => text_string(bytes),
+    }
+    .to_lowercase();
     terms.iter().any(|t| text.contains(t.as_str()))
 }
 

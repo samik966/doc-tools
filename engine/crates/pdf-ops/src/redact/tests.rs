@@ -2146,3 +2146,27 @@ fn closes_open_scopes_innermost_first() {
         String::from_utf8_lossy(&data)
     );
 }
+
+#[test]
+fn finds_terms_in_utf16le_strings() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+        &stream(""),
+        "<< /Type /Outlines /First 6 0 R /Last 7 0 R /Count 2 >>",
+        "<< /Title (One) /Parent 5 0 R /Next 7 0 R /Dest [3 0 R /Fit] >>",
+        "<< /Title <FFFE52006F006500> /Parent 5 0 R /Prev 6 0 R /Dest [3 0 R /Fit] >>",
+    ]);
+    let terms = ["roe"];
+    let areas = [area(0.0, 0.0, 10.0, 10.0)];
+    let out = redact(
+        &files(pdf),
+        &Redaction {
+            terms: &terms,
+            ..plain(&areas)
+        },
+    )
+    .unwrap();
+    assert_eq!(outline(&out).len(), 1);
+}
