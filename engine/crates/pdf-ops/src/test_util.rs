@@ -224,3 +224,49 @@ pub fn zlib_stored(data: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&((b << 16) | a).to_be_bytes());
     out
 }
+
+/// The words `pdftotext -bbox` reads on page `page` (1-based), each with
+/// its left and top in points. `None` locally when poppler is missing;
+/// fails in CI.
+pub fn words(pdf: &[u8], page: usize) -> Option<Vec<(String, f32, f32)>> {
+    let dir = std::env::temp_dir().join(format!("pdf-ops-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{}.pdf", COUNTER.fetch_add(1, Ordering::Relaxed)));
+    std::fs::write(&file, pdf).unwrap();
+    let page = page.to_string();
+    let out = match Command::new("pdftotext")
+        .args(["-bbox", "-f", &page, "-l", &page])
+        .arg(&file)
+        .arg("-")
+        .output()
+    {
+        Ok(out) => out,
+        Err(_) if std::env::var_os("CI").is_none() => return None,
+        Err(e) => panic!("pdftotext is required in CI: {e}"),
+    };
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let html = String::from_utf8_lossy(&out.stdout).into_owned();
+    let attr = |tag: &str, name: &str| -> f32 {
+        let start = tag.find(&format!("{name}=\"")).unwrap() + name.len() + 2;
+        let end = start + tag[start..].find('"').unwrap();
+        tag[start..end].parse().unwrap()
+    };
+    Some(
+        html.split("<word ")
+            .skip(1)
+            .map(|rest| {
+                let (tag, rest) = rest.split_once('>').unwrap();
+                let (text, _) = rest.split_once("</word>").unwrap();
+                let text = text
+                    .replace("&amp;", "&")
+                    .replace("&lt;", "<")
+                    .replace("&gt;", ">");
+                (text, attr(tag, "xMin"), attr(tag, "yMin"))
+            })
+            .collect(),
+    )
+}

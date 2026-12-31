@@ -648,3 +648,79 @@ pub fn place_marks(
     };
     pdf_ops::place_marks(&single(data), &options).map_err(to_js)
 }
+
+/// Areas from `pages` (0-based) and 4 `rects` numbers each: x, y, width,
+/// height in points from the displayed top-left.
+fn areas(pages: &[u32], rects: &[f32]) -> Result<Vec<pdf_ops::Area>, JsError> {
+    if rects.len() != pages.len() * 4 {
+        return Err(to_js(Error::BadRequest));
+    }
+    pages
+        .iter()
+        .zip(rects.chunks_exact(4))
+        .map(|(&page, r)| match *r {
+            [x, y, w, h] => Ok(pdf_ops::Area {
+                page: page as usize, // usize is 32 bits on wasm32
+                rect: [x, y, w, h],
+            }),
+            _ => Err(to_js(Error::BadRequest)),
+        })
+        .collect()
+}
+
+/// The pages `redact` needs a picture of, areas as for `redact`.
+#[wasm_bindgen]
+pub fn redact_flatten(
+    data: Vec<u8>,
+    pages: Vec<u32>,
+    rects: Vec<f32>,
+) -> Result<Vec<u32>, JsError> {
+    let areas = areas(&pages, &rects)?;
+    let flatten = pdf_ops::pages_to_flatten(&single(data), &areas).map_err(to_js)?;
+    Ok(flatten.into_iter().map(|p| p as u32).collect())
+}
+
+/// Redact areas: `pages` and `rects` as for `areas`, `color` RGB 0 to 1,
+/// `terms` the searched text, NUL-separated. Pictures of pages to flatten
+/// travel as for `images_to_pdf`, `picture_pages` naming each one's page.
+#[wasm_bindgen]
+#[allow(clippy::too_many_arguments)]
+pub fn redact(
+    data: Vec<u8>,
+    pages: Vec<u32>,
+    rects: Vec<f32>,
+    color: Vec<f32>,
+    terms: &str,
+    clean: bool,
+    picture_pages: Vec<u32>,
+    pictures: Vec<u8>,
+    picture_lengths: Vec<u32>,
+    picture_kinds: Vec<u8>,
+    picture_sizes: Vec<u32>,
+) -> Result<Vec<u8>, JsError> {
+    let bad = || to_js(Error::BadRequest);
+    let areas = areas(&pages, &rects)?;
+    let &[r, g, b] = color.as_slice() else {
+        return Err(bad());
+    };
+    let terms: Vec<&str> = terms.split('\0').filter(|t| !t.is_empty()).collect();
+    let images =
+        pdf_ops::images_from_flat(&pictures, &picture_lengths, &picture_kinds, &picture_sizes)
+            .map_err(to_js)?;
+    if images.len() != picture_pages.len() {
+        return Err(bad());
+    }
+    let pictures: Vec<(usize, pdf_ops::Image<'_>)> = picture_pages
+        .iter()
+        .map(|&p| p as usize)
+        .zip(images)
+        .collect();
+    let redaction = pdf_ops::Redaction {
+        areas: &areas,
+        color: [r, g, b],
+        terms: &terms,
+        clean,
+        pictures: &pictures,
+    };
+    pdf_ops::redact(&single(data), &redaction).map_err(to_js)
+}
