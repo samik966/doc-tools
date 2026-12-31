@@ -1236,7 +1236,8 @@ fn keeps_what_forms_without_resources_nested_too_deep_may_draw() {
 }
 
 #[test]
-fn keeps_what_a_form_without_resources_past_an_image_of_unknown_length_may_draw() {
+fn asks_for_a_picture_of_a_form_away_from_areas_past_an_image_of_unknown_length() {
+    // What follows the image may be read as text, anywhere.
     let body = "BI /W 8 /H 1 /BPC 1 /IM true /F /CCF ID ! EI (! EI /Fm1 Do";
     let form = format!(
         "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length {} >>\nstream\n{body}\nendstream",
@@ -1249,11 +1250,7 @@ fn keeps_what_a_form_without_resources_past_an_image_of_unknown_length_may_draw(
         &[&form],
     );
     let over = [area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])];
-    assert!(pages_to_flatten(&files(pdf.clone()), &over)
-        .unwrap()
-        .is_empty());
-    let out = run(pdf, &over);
-    assert!(contains(&out, b"/Fm0") && !contains(&out, b"Secret"));
+    assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
 }
 
 #[test]
@@ -2311,4 +2308,83 @@ fn removes_annotations_whose_additional_actions_name_a_term() {
     )
     .unwrap();
     assert!(!contains(&out, b"JohnDoe"));
+}
+
+#[test]
+fn asks_for_a_picture_of_text_in_forms_away_from_areas_that_cant_be_cut() {
+    // Helvetica without widths, outside the form's box, under the area.
+    let form = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /Font << /H 7 0 R >> >> /Length {} >>\nstream\nBT /H 10 Tf 20 100 Td (Public Secret Public) Tj ET\nendstream",
+        "BT /H 10 Tf 20 100 Td (Public Secret Public) Tj ET".len()
+    );
+    let pdf = page_with(
+        "/Fm Do",
+        "/XObject << /Fm 6 0 R >>",
+        "",
+        &[
+            &form,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        ],
+    );
+    let over = [area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])];
+    assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
+}
+
+#[test]
+fn asks_for_a_picture_of_forms_away_from_areas_whose_images_may_hide_text() {
+    // Without the colour space, the image's end would be guessed at the
+    // first ` EI `, and what's after it read as an open string.
+    let body = "BI /W 4 /H 1 /BPC 8 /CS /CS0 ID ( EI ( EI BT /F1 10 Tf 20 100 Td (Public Secret Public) Tj ET";
+    let form = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /Font << /F1 5 0 R >> /ColorSpace << /CS0 /DeviceGray >> >> /Length {} >>\nstream\n{body}\nendstream",
+        body.len()
+    );
+    let pdf = page_with("/Fm Do", "/XObject << /Fm 6 0 R >>", "", &[&form]);
+    let over = [area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])];
+    assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
+}
+
+#[test]
+fn asks_for_a_picture_of_content_ending_inside_a_string() {
+    let pdf = page(&format!("{LINE} ("));
+    let over = [area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])];
+    assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
+}
+
+#[test]
+fn asks_for_a_picture_of_a_large_form_drawn_many_times() {
+    // 200 000 draws of a form of 300 KB under the area: read past the
+    // limit.
+    let body = format!("{}0 0 m", " ".repeat(300_000));
+    let form = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Length {} >>\nstream\n{body}\nendstream",
+        body.len()
+    );
+    let content = "q /Fm Do Q ".repeat(200_000);
+    let pdf = page_with(&content, "/XObject << /Fm 6 0 R >>", "", &[&form]);
+    let over = [area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])];
+    let started = std::time::Instant::now();
+    assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
+    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+}
+
+#[test]
+fn keeps_values_of_fields_whose_direct_widgets_go_for_their_scripts() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [<< /Type /Annot /Subtype /Widget /Parent 5 0 R /Rect [150 150 160 160] /AA << /K << /S /JavaScript /JS (x) >> >> >>] >>",
+        &stream(""),
+        "<< /FT /Tx /T (name) /V (John Smith) >>",
+    ]);
+    let areas: [Area; 0] = [];
+    let out = redact(
+        &files(pdf),
+        &Redaction {
+            clean: true,
+            ..plain(&areas)
+        },
+    )
+    .unwrap();
+    assert!(contains(&out, b"John Smith"));
 }

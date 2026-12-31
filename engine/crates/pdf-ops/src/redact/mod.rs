@@ -1010,6 +1010,9 @@ struct Removed {
     /// With `clean`: entries to remove from annotations and fields that
     /// stay (scripts).
     scripts: Vec<(ObjectIdentifier, Vec<Entry>)>,
+    /// Direct annotations among `places` that go only for their scripts,
+    /// by page and place: their fields keep their values.
+    scripted: Vec<(usize, usize)>,
 }
 
 /// Annotations that carry files or media, which `clean` removes.
@@ -1036,6 +1039,7 @@ fn annotations(
         objects: HashSet::new(),
         places: Vec::new(),
         scripts: Vec::new(),
+        scripted: Vec::new(),
     };
     let mut kept: Vec<(ObjectIdentifier, Dict<'_>)> = Vec::new();
     for (index, page) in src.pages().iter().enumerate() {
@@ -1132,7 +1136,10 @@ fn annotations(
                 }
                 (false, Some(id)) if clean => kept.push((*id, dict.clone())),
                 // A direct annotation can't be edited: one with a script goes.
-                (false, None) if clean && has_script(dict) => places.push(at),
+                (false, None) if clean && has_script(dict) => {
+                    places.push(at);
+                    removed.scripted.push((index, at));
+                }
                 (false, _) => {}
             }
         }
@@ -1373,7 +1380,7 @@ fn inherited_values(src: &Source, removed: &mut Removed) {
             .and_then(|p| p.raw().get::<Array<'_>>(b"Annots"));
         for (at, item) in list.iter().flat_map(|l| l.raw_iter().enumerate()) {
             if let MaybeRef::NotRef(Object::Dict(d)) = item {
-                if places.contains(&at) {
+                if places.contains(&at) && !removed.scripted.contains(&(*index, at)) {
                     gone.push(d);
                 }
             }

@@ -81,6 +81,8 @@ pub(super) struct Ops<'a> {
     /// [`MAX_NESTING`], read flat; a number that doesn't parse): every op
     /// from there on is unsure.
     unsure: bool,
+    /// The data ended inside a string, array or dictionary.
+    open: bool,
 }
 
 /// Arrays and dictionaries nested deeper are read flat, so that content
@@ -95,6 +97,7 @@ impl<'a> Ops<'a> {
             spaces: None,
             depth: 0,
             unsure: false,
+            open: false,
         }
     }
 
@@ -107,7 +110,14 @@ impl<'a> Ops<'a> {
             spaces: Some(spaces),
             depth: 0,
             unsure: false,
+            open: false,
         }
+    }
+
+    /// Whether the data ended inside a string, array or dictionary, so
+    /// that what follows it would be read as part of that.
+    pub(super) fn ends_open(&self) -> bool {
+        self.open
     }
 
     /// Past white space and comments.
@@ -247,6 +257,9 @@ impl<'a> Ops<'a> {
                 _ => out.push(c),
             }
         }
+        if depth > 0 {
+            self.open = true;
+        }
         out
     }
 
@@ -260,7 +273,7 @@ impl<'a> Ops<'a> {
                 b'0'..=b'9' => c - b'0',
                 b'a'..=b'f' => c - b'a' + 10,
                 b'A'..=b'F' => c - b'A' + 10,
-                b'>' => break,
+                b'>' => return Self::pad(out, high),
                 _ => continue,
             };
             match high.take() {
@@ -268,7 +281,12 @@ impl<'a> Ops<'a> {
                 None => high = Some(digit),
             }
         }
-        // An odd last digit is followed by a 0.
+        self.open = true;
+        Self::pad(out, high)
+    }
+
+    /// Hex string bytes, an odd last digit followed by a 0.
+    fn pad(mut out: Vec<u8>, high: Option<u8>) -> Vec<u8> {
         if let Some(h) = high {
             out.push(h << 4);
         }
@@ -278,7 +296,11 @@ impl<'a> Ops<'a> {
     /// The rest of an array, after its `[`.
     fn array(&mut self) -> Operand<'a> {
         let mut items = Vec::new();
-        while let Some((token, start)) = self.token() {
+        loop {
+            let Some((token, start)) = self.token() else {
+                self.open = true;
+                break;
+            };
             match self.value(token) {
                 Some(value) => items.push(value),
                 None if matches!(self.data.get(start), Some(b']')) => break,
@@ -297,7 +319,11 @@ impl<'a> Ops<'a> {
     /// The rest of a dictionary, after its `<<`.
     fn dict(&mut self) -> Operand<'a> {
         let mut entries = Vec::new();
-        while let Some((token, start)) = self.token() {
+        loop {
+            let Some((token, start)) = self.token() else {
+                self.open = true;
+                break;
+            };
             let key = match token {
                 Token::Operand(Operand::Name(key)) => key,
                 Token::DictEnd => break,
@@ -309,6 +335,7 @@ impl<'a> Ops<'a> {
                 _ => continue,
             };
             let Some((token, at)) = self.token() else {
+                self.open = true;
                 break;
             };
             match self.value(token) {

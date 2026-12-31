@@ -244,6 +244,12 @@ pub(super) struct Redactor<'a> {
     work: usize,
     /// Forms that show no text and draw nothing else.
     quiet: HashMap<ObjectIdentifier, bool>,
+    /// Forms decoded, by stream, and their bytes in all, within
+    /// [`CONTENT_BYTES`].
+    streams: HashMap<ObjectIdentifier, Rc<Vec<u8>>>,
+    held: usize,
+    /// Bytes of forms read so far, each time drawn, within [`READ_BYTES`].
+    read: usize,
     /// Bytes of the copies of forms written so far, within
     /// [`CONTENT_BYTES`].
     copied: usize,
@@ -289,6 +295,9 @@ impl<'a> Redactor<'a> {
             work: MAX_WORK,
             inherited: HashMap::new(),
             quiet: HashMap::new(),
+            streams: HashMap::new(),
+            held: 0,
+            read: 0,
             copied: 0,
         }
     }
@@ -440,7 +449,8 @@ impl<'a> Redactor<'a> {
         let mut path = Path::default();
         let mut names = 0u32;
         let spaces = |name: &[u8]| components(resources, name);
-        for op in Ops::with_spaces(data, &spaces) {
+        let mut ops = Ops::with_spaces(data, &spaces);
+        for op in ops.by_ref() {
             self.work = self.work.checked_sub(1).ok_or(Flatten)?;
             if !op.sure {
                 return Err(Flatten);
@@ -671,6 +681,11 @@ impl<'a> Redactor<'a> {
                 }
                 _ => {}
             }
+        }
+        // Content ending inside a string, array or dictionary would take
+        // in the boxes drawn after it.
+        if top && ops.ends_open() && !self.areas.is_empty() {
+            return Err(Flatten);
         }
         // Unbalanced page content is written balanced, so the boxes after
         // it are drawn from the default state.
@@ -1004,33 +1019,50 @@ impl<'a> Redactor<'a> {
                     if depth >= MAX_DEPTH {
                         return Err(Flatten);
                     }
-                    let data = strict(&stream)?;
+                    let data = self.decoded(&stream)?.ok_or(Flatten)?;
                     return self.form(&stream, &data, resources, inner, depth, names);
                 }
                 // Away from the areas, only its text matters, clipped but
-                // still extracted: read when it shows any, and kept as it
-                // is when it can't be read.
+                // still extracted: read when it may show any, and kept as
+                // it is when it can't be decoded.
                 let id = stream.obj_id();
-                let data = match self.quiet.get(&id) {
-                    Some(true) => return Ok(None),
-                    _ => match strict(&stream) {
-                        Ok(data) => data,
-                        Err(_) => return Ok(None),
-                    },
+                if self.quiet.get(&id) == Some(&true) {
+                    return Ok(None);
+                }
+                let Some(data) = self.decoded(&stream)? else {
+                    return Ok(None);
                 };
-                let quiet = *self.quiet.entry(id).or_insert_with(|| {
-                    !Ops::new(&data)
-                        .any(|op| matches!(op.name, b"Tj" | b"TJ" | b"'" | b"\"" | b"Do"))
-                });
+                let own = dict.get::<Dict<'_>>(b"Resources").map(Resources::new);
+                let names_in = own.as_ref().unwrap_or(resources);
+                let spaces = |name: &[u8]| components(names_in, name);
+                let quiet = !Ops::with_spaces(&data, &spaces)
+                    .any(|op| !op.sure || matches!(op.name, b"Tj" | b"TJ" | b"'" | b"\"" | b"Do"));
+                self.quiet.insert(id, quiet);
                 if quiet || depth >= MAX_DEPTH {
                     return Ok(None);
                 }
-                Ok(self
-                    .form(&stream, &data, resources, inner, depth, names)
-                    .unwrap_or(None))
+                self.form(&stream, &data, resources, inner, depth, names)
             }
             _ => Ok(None),
         }
+    }
+
+    /// A form's content, decoded once: none when it can't be.
+    fn decoded(&mut self, stream: &Stream<'_>) -> Result<Option<Rc<Vec<u8>>>, Flatten> {
+        let id = stream.obj_id();
+        if let Some(data) = self.streams.get(&id) {
+            return Ok(Some(data.clone()));
+        }
+        let Ok(data) = strict(stream) else {
+            return Ok(None);
+        };
+        self.held = self.held.saturating_add(data.len());
+        if self.held > CONTENT_BYTES {
+            return Err(Flatten);
+        }
+        let data = Rc::new(data.into_owned());
+        self.streams.insert(id, data.clone());
+        Ok(Some(data))
     }
 
     /// A form drawn under an area, rewritten: see [`Redactor::x_object`].
@@ -1043,6 +1075,10 @@ impl<'a> Redactor<'a> {
         depth: u32,
         names: &mut u32,
     ) -> Result<Option<(Vec<u8>, usize)>, Flatten> {
+        self.read = self.read.saturating_add(data.len());
+        if self.read > READ_BYTES {
+            return Err(Flatten);
+        }
         let own = stream
             .dict()
             .get::<Dict<'_>>(b"Resources")
@@ -1089,6 +1125,8 @@ const HEX: &[u8; 16] = b"0123456789ABCDEF";
 const CONTENT_LIMIT: usize = 2048;
 /// The most content a page or its copies of forms may hold, decoded.
 pub(super) const CONTENT_BYTES: usize = CONTENT_LIMIT * 32 * 1024;
+/// The most bytes of forms a page may have read, each time one is drawn.
+const READ_BYTES: usize = 4 * CONTENT_BYTES;
 
 /// A content stream's data, decoded strictly: hayro recovers what it can
 /// of damaged Flate data, and content it drops would be copied as it was
