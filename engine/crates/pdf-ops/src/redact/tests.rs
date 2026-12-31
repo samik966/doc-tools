@@ -2572,3 +2572,53 @@ fn ends_a_path_left_unpainted_before_the_boxes() {
         String::from_utf8_lossy(&data)
     );
 }
+
+#[test]
+fn leaves_out_only_the_opening_actions_naming_a_term() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /OpenAction << /S /JavaScript /JS (app.alert('Open Doe')) >> /AA << /WC << /S /JavaScript /JS (kept1()) >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /AA << /O << /S /JavaScript /JS (app.alert('Page Doe')) >> >> >>",
+        &stream(""),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /AA << /O << /S /JavaScript /JS (kept2()) >> >> >>",
+    ]);
+    let out = without_term(&pdf, "doe");
+    qpdf_check(&out);
+    assert!(!contains(&out, b"Open Doe") && !contains(&out, b"Page Doe"));
+    assert!(contains(&out, b"kept1()") && contains(&out, b"kept2()"));
+}
+
+#[test]
+fn finds_terms_in_annotation_names_and_overlay_text() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [5 0 R 6 0 R] >>",
+        &stream(""),
+        "<< /Type /Annot /Subtype /Redact /Rect [150 150 160 160] /OverlayText (Project Doe) >>",
+        "<< /Type /Annot /Subtype /Square /Rect [150 150 160 160] /NM (Doe note) >>",
+    ]);
+    let out = without_term(&pdf, "doe");
+    assert!(!contains(&out, b"Project Doe") && !contains(&out, b"Doe note"));
+}
+
+#[test]
+fn cleaning_leaves_out_3d_annotations() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [5 0 R] >>",
+        &stream(""),
+        "<< /Type /Annot /Subtype /3D /Rect [150 150 160 160] /3DD << /OnInstantiate (model.run()) >> >>",
+    ]);
+    let areas = [area(0.0, 0.0, 1.0, 1.0)];
+    let out = redact(
+        &files(pdf),
+        &Redaction {
+            clean: true,
+            ..plain(&areas)
+        },
+    )
+    .unwrap();
+    assert!(!contains(&out, b"model.run()"));
+}

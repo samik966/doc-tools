@@ -185,21 +185,30 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
     if outline.is_none() {
         catalog_skip.push(b"Outlines");
     }
-    let mut page_skip: Vec<&[u8]> = if redaction.clean {
+    let page_skip = if redaction.clean {
         PAGE_CLEAN
     } else if !terms.is_empty() {
         PAGE_TERMS
     } else {
         PAGE_ALWAYS
+    };
+    // Actions run on opening the document, or a page, that name a term.
+    if let Some(catalog) = src.xref().get::<Dict<'_>>(src.xref().root_id()) {
+        let open: Vec<Dict<'_>> = catalog.get::<Dict<'_>>(b"OpenAction").into_iter().collect();
+        if chain_mentions(&chain(open), &terms) {
+            catalog_skip.push(b"OpenAction");
+        }
+        if chain_mentions(&chain(additional(&catalog)), &terms) {
+            catalog_skip.push(b"AA");
+        }
     }
-    .to_vec();
-    // Actions run on opening the document or a page that name a term.
-    let catalog = src.xref().get::<Dict<'_>>(src.xref().root_id());
-    if catalog.is_some_and(|c| action_mentions(&c, &terms)) {
-        catalog_skip.extend_from_slice(&[b"OpenAction".as_slice(), b"AA"]);
-    }
-    if src.pages().iter().any(|p| action_mentions(p.raw(), &terms)) {
-        page_skip.push(b"AA");
+    for page in src.pages().iter() {
+        let page = page.raw();
+        if let Some(id) = page.obj_id() {
+            if chain_mentions(&chain(additional(page)), &terms) {
+                removed.scripts.push((id, vec![(b"AA", None)]));
+            }
+        }
     }
     // Named destinations named for a term go with the links using them.
     if dests_mention(&src, &terms) {
@@ -212,7 +221,7 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
     let mut importer = out.importer(&src);
     importer.catalog();
     importer.skip_catalog_entries(&catalog_skip);
-    importer.skip_page_entries(&page_skip);
+    importer.skip_page_entries(page_skip);
     let keep_none = |_: &Object<'_>| false;
     let keep_unmentioned = |value: &Object<'_>| !mentions(value, &terms);
     if redaction.clean {
@@ -990,6 +999,8 @@ const TEXT_KEYS: &[&[u8]] = &[
     b"V",
     b"DV",
     b"Opt",
+    b"NM",
+    b"OverlayText",
 ];
 
 /// Whether annotation or field `d` itself mentions a term.
@@ -1063,6 +1074,7 @@ const ATTACHMENTS: &[&[u8]] = &[
     b"Movie",
     b"Screen",
     b"RichMedia",
+    b"3D",
 ];
 
 /// The annotations to leave out: over an area, on a page left blank, or
@@ -1348,47 +1360,68 @@ fn action_mentions(dict: &Dict<'_>, terms: &[String]) -> bool {
     if terms.is_empty() {
         return false;
     }
+    destination_mentions(dict, b"Dest", terms) || chain_mentions(&actions(dict, true), terms)
+}
+
+/// Whether `d`'s destination `key` names a term: by a name or a string;
+/// an explicit one, an array, names only how it fits the page.
+fn destination_mentions(d: &Dict<'_>, key: &[u8], terms: &[String]) -> bool {
+    match d.get::<Object<'_>>(key) {
+        Some(Object::Name(name)) => name_mentions(&name, terms),
+        Some(v @ Object::String(_)) => value_mentions(&v, terms, 0),
+        _ => false,
+    }
+}
+
+/// Whether any of `actions` names a term.
+fn chain_mentions(actions: &[Dict<'_>], terms: &[String]) -> bool {
+    if terms.is_empty() {
+        return false;
+    }
     let named = |d: &Dict<'_>, key: &[u8]| {
         d.get::<Object<'_>>(key)
             .is_some_and(|v| value_mentions(&v, terms, 0))
     };
-    // A destination is named by a name or a string; an explicit one, an
-    // array, names only how it fits the page.
-    let destination = |d: &Dict<'_>, key: &[u8]| match d.get::<Object<'_>>(key) {
-        Some(Object::Name(name)) => name_mentions(&name, terms),
-        Some(v @ Object::String(_)) => value_mentions(&v, terms, 0),
-        _ => false,
-    };
-    destination(dict, b"Dest")
-        || actions(dict, true).iter().any(|action| {
-            named(action, b"URI")
-                || named(action, b"JS")
-                || action
-                    .get::<Dict<'_>>(b"Win")
-                    .is_some_and(|w| named(&w, b"F") || named(&w, b"P"))
-                || destination(action, b"D")
-                || match action.get::<Object<'_>>(b"F") {
-                    Some(Object::Dict(spec)) => named(&spec, b"F") || named(&spec, b"UF"),
-                    Some(other) => value_mentions(&other, terms, 0),
-                    None => false,
-                }
-        })
+    actions.iter().any(|action| {
+        named(action, b"URI")
+            || named(action, b"JS")
+            || action
+                .get::<Dict<'_>>(b"Win")
+                .is_some_and(|w| named(&w, b"F") || named(&w, b"P"))
+            || destination_mentions(action, b"D", terms)
+            || match action.get::<Object<'_>>(b"F") {
+                Some(Object::Dict(spec)) => named(&spec, b"F") || named(&spec, b"UF"),
+                Some(other) => value_mentions(&other, terms, 0),
+                None => false,
+            }
+    })
 }
 
-/// The actions of `dict`'s `/A` (or a catalog's `/OpenAction`), with
-/// `more` its additional actions (`/AA`) too, and those chained after
-/// them (12.6.2, 12.6.3).
+/// The actions of `dict`'s `/A`, with `more` its additional actions
+/// (`/AA`) too, and those chained after them (12.6.2, 12.6.3).
 fn actions<'a>(dict: &Dict<'a>, more: bool) -> Vec<Dict<'a>> {
-    let mut out = Vec::new();
-    let mut stack: Vec<(Dict<'a>, usize)> = [b"A".as_slice(), b"OpenAction"]
-        .iter()
-        .filter_map(|k| dict.get::<Dict<'a>>(k).map(|a| (a, 0)))
-        .collect();
-    if let Some(extra) = dict.get::<Dict<'a>>(b"AA").filter(|_| more) {
-        for key in extra.keys() {
-            stack.extend(extra.get::<Dict<'a>>(key.as_ref()).map(|a| (a, 0)));
-        }
+    let mut seeds: Vec<Dict<'a>> = dict.get::<Dict<'a>>(b"A").into_iter().collect();
+    if more {
+        seeds.extend(additional(dict));
     }
+    chain(seeds)
+}
+
+/// The actions of `dict`'s `/AA`.
+fn additional<'a>(dict: &Dict<'a>) -> Vec<Dict<'a>> {
+    let Some(extra) = dict.get::<Dict<'a>>(b"AA") else {
+        return Vec::new();
+    };
+    extra
+        .keys()
+        .filter_map(|key| extra.get::<Dict<'a>>(key.as_ref()))
+        .collect()
+}
+
+/// `seeds` and the actions chained after them (`/Next`).
+fn chain<'a>(seeds: Vec<Dict<'a>>) -> Vec<Dict<'a>> {
+    let mut out = Vec::new();
+    let mut stack: Vec<(Dict<'a>, usize)> = seeds.into_iter().map(|a| (a, 0)).collect();
     while let Some((action, depth)) = stack.pop() {
         out.push(action.clone());
         if depth >= 16 || out.len() > 256 {

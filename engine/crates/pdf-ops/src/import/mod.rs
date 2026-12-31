@@ -898,6 +898,10 @@ impl<'a> Importer<'a> {
         };
         let content = self.contents.get(&spec.index);
         let dropped = self.annots_at.get(&spec.index);
+        // Entries set aside for this page: those removed are left out.
+        let removed = raw.obj_id().and_then(|id| self.rewrites.entries.get(&id));
+        let removed =
+            |key: &[u8]| removed.is_some_and(|e| e.iter().any(|(k, v)| *k == key && v.is_none()));
         let mut dict = pdf.indirect(target).dict();
         dict.pair(Name(b"Type"), Name(b"Page"));
         dict.pair(Name(b"Parent"), *pages);
@@ -908,7 +912,7 @@ impl<'a> Importer<'a> {
                 // Rewritten above. B (article beads) points into threads we don't copy.
                 b"Type" | b"Parent" | b"Rotate" | b"B" => {}
                 b"Contents" | b"Resources" if overlay.is_some() || content.is_some() => {}
-                key if self.page_skip.contains(&key) => {}
+                key if self.page_skip.contains(&key) || removed(key) => {}
                 // Annotations left out (a locked form's widgets) leave the list.
                 b"Annots" if !self.rewrites.skip.is_empty() || dropped.is_some() => {
                     let mut out = dict.insert(Name(b"Annots")).array();
