@@ -1916,10 +1916,17 @@ fn keeps_what_patterns_without_resources_draw_by_the_page_names() {
 
 #[test]
 fn removes_notes_that_dont_turn_where_a_turned_page_shows_them() {
+    for turn in ["90", "90.0"] {
+        removes_notes_that_dont_turn_on(turn);
+    }
+}
+
+fn removes_notes_that_dont_turn_on(turn: &str) {
+    let page = format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Rotate {turn} /Contents 4 0 R /Annots [5 0 R] >>");
     let pdf = build(&[
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Rotate 90 /Contents 4 0 R /Annots [5 0 R] >>",
+        &page,
         &stream(""),
         "<< /Type /Annot /Subtype /Text /F 16 /Rect [100 100 120 120] /Contents (NoteText!!) >>",
     ]);
@@ -2265,4 +2272,43 @@ fn finds_terms_in_text_streams_of_any_encoding() {
     )
     .unwrap();
     assert!(!contains(&out, b"(name)"));
+}
+
+#[test]
+fn asks_for_a_picture_of_text_whose_arrays_hold_operators() {
+    let pdf = page("BT /F1 10 Tf 12 TL 20 112 Td [(AAAA) T* (Secret)] TJ ET");
+    let over = [area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])];
+    assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
+}
+
+#[test]
+fn cuts_text_forms_show_outside_their_box() {
+    let form = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /Font << /F1 5 0 R >> >> /Length {} >>\nstream\n{LINE}\nendstream",
+        LINE.len()
+    );
+    let pdf = page_with("/Fm Do", "/XObject << /Fm 6 0 R >>", "", &[&form]);
+    let out = run(pdf, &[area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])]);
+    assert!(!contains(&out, b"Secret"));
+}
+
+#[test]
+fn removes_annotations_whose_additional_actions_name_a_term() {
+    let pdf = page_with(
+        "",
+        "",
+        "/Annots [6 0 R]",
+        &["<< /Type /Annot /Subtype /Link /Rect [150 150 160 160] /AA << /E << /S /URI /URI (https://example.com/JohnDoe) >> >> >>"],
+    );
+    let terms = ["johndoe"];
+    let areas = [area(0.0, 0.0, 10.0, 10.0)];
+    let out = redact(
+        &files(pdf),
+        &Redaction {
+            terms: &terms,
+            ..plain(&areas)
+        },
+    )
+    .unwrap();
+    assert!(!contains(&out, b"JohnDoe"));
 }

@@ -282,9 +282,11 @@ impl<'a> Ops<'a> {
             match self.value(token) {
                 Some(value) => items.push(value),
                 None if matches!(self.data.get(start), Some(b']')) => break,
-                // A keyword ends the array where it stands.
+                // A keyword ends the array where it stands; viewers
+                // differ on that.
                 None => {
                     self.pos = start;
+                    self.unsure = true;
                     break;
                 }
             }
@@ -301,6 +303,7 @@ impl<'a> Ops<'a> {
                 Token::DictEnd => break,
                 Token::Keyword(_) => {
                     self.pos = start;
+                    self.unsure = true;
                     break;
                 }
                 _ => continue,

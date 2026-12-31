@@ -242,6 +242,8 @@ pub(super) struct Redactor<'a> {
     /// What forms without resources draw, by form and resources.
     inherited: HashMap<(ObjectIdentifier, usize, usize), Vec<Vec<u8>>>,
     work: usize,
+    /// Forms that show no text and draw nothing else.
+    quiet: HashMap<ObjectIdentifier, bool>,
     /// Bytes of the copies of forms written so far, within
     /// [`CONTENT_BYTES`].
     copied: usize,
@@ -286,6 +288,7 @@ impl<'a> Redactor<'a> {
             forms: Vec::new(),
             work: MAX_WORK,
             inherited: HashMap::new(),
+            quiet: HashMap::new(),
             copied: 0,
         }
     }
@@ -986,21 +989,45 @@ impl<'a> Redactor<'a> {
                     };
                 };
                 let ctm = concat(m, state.ctm);
-                let under = match dict.get::<[f32; 4]>(b"BBox") {
-                    Some(b) => self.meets_any(&quad(ctm, b)),
-                    None => !self.areas.is_empty(),
-                };
-                if !under {
+                if self.areas.is_empty() {
                     return Ok(None);
                 }
-                if depth >= MAX_DEPTH {
-                    return Err(Flatten);
-                }
+                let under = match dict.get::<[f32; 4]>(b"BBox") {
+                    Some(b) => self.meets_any(&quad(ctm, b)),
+                    None => true,
+                };
                 let inner = State {
                     ctm,
                     ..state.clone()
                 };
-                self.form(&stream, dict, resources, inner, depth, names)
+                if under {
+                    if depth >= MAX_DEPTH {
+                        return Err(Flatten);
+                    }
+                    let data = strict(&stream)?;
+                    return self.form(&stream, &data, resources, inner, depth, names);
+                }
+                // Away from the areas, only its text matters, clipped but
+                // still extracted: read when it shows any, and kept as it
+                // is when it can't be read.
+                let id = stream.obj_id();
+                let data = match self.quiet.get(&id) {
+                    Some(true) => return Ok(None),
+                    _ => match strict(&stream) {
+                        Ok(data) => data,
+                        Err(_) => return Ok(None),
+                    },
+                };
+                let quiet = *self.quiet.entry(id).or_insert_with(|| {
+                    !Ops::new(&data)
+                        .any(|op| matches!(op.name, b"Tj" | b"TJ" | b"'" | b"\"" | b"Do"))
+                });
+                if quiet || depth >= MAX_DEPTH {
+                    return Ok(None);
+                }
+                Ok(self
+                    .form(&stream, &data, resources, inner, depth, names)
+                    .unwrap_or(None))
             }
             _ => Ok(None),
         }
@@ -1010,16 +1037,18 @@ impl<'a> Redactor<'a> {
     fn form(
         &mut self,
         stream: &Stream<'_>,
-        dict: &Dict<'_>,
+        data: &[u8],
         resources: &Resources<'_>,
         state: State,
         depth: u32,
         names: &mut u32,
     ) -> Result<Option<(Vec<u8>, usize)>, Flatten> {
-        let data = strict(stream)?;
-        let own = dict.get::<Dict<'_>>(b"Resources").map(Resources::new);
+        let own = stream
+            .dict()
+            .get::<Dict<'_>>(b"Resources")
+            .map(Resources::new);
         let Some(rewrite) = self.run_from(
-            &data,
+            data,
             own.as_ref().unwrap_or(resources),
             state,
             depth + 1,

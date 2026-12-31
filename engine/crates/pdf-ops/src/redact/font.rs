@@ -425,7 +425,7 @@ fn embedded_cmap(stream: &Stream<'_>) -> Option<(Codespace, Option<Vec<CidRange>
         return None;
     }
     cids.sort_by_key(|r| r.0);
-    if !apart(&cids) {
+    if !apart(&cids) || !apart_by_value(&cids, &codespace) {
         return None;
     }
     Some((codespace, Some(cids)))
@@ -461,13 +461,51 @@ fn cid_widths(font: &Dict<'_>) -> Option<Vec<(u32, u32, f32)>> {
                 let Some(Object::Number(width)) = items.next() else {
                     return None;
                 };
-                ranges.push((first, last.max(first), width.as_f32()));
+                // Viewers skip a range that ends before it starts.
+                if last >= first {
+                    ranges.push((first, last, width.as_f32()));
+                }
             }
             _ => return None,
         }
     }
     ranges.sort_by_key(|r| r.0);
     apart(&ranges).then_some(ranges)
+}
+
+/// Whether CID ranges don't overlap in value with ranges, or code
+/// spaces, of codes of other lengths: viewers read codes by value alone.
+fn apart_by_value(ranges: &[CidRange], codespace: &Codespace) -> bool {
+    let number = |b: &[u8]| b.iter().fold(0u32, |v, &b| v << 8 | u32::from(b));
+    for (lo, hi) in codespace {
+        let (len, start, end) = (lo.len() as u64, number(lo), number(hi));
+        let meets = ranges
+            .iter()
+            .any(|&(a, b, _)| a >> 32 != len && a as u32 <= end && b as u32 >= start);
+        if meets {
+            return false;
+        }
+    }
+    let mut by_value: Vec<(u32, u32, u64)> = ranges
+        .iter()
+        .map(|&(lo, hi, _)| (lo as u32, hi as u32, lo >> 32))
+        .collect();
+    by_value.sort_unstable();
+    // The furthest end so far, by code length.
+    let mut reach = [None::<u32>; 5];
+    for (lo, hi, len) in by_value {
+        let other = reach
+            .iter()
+            .enumerate()
+            .any(|(l, end)| l as u64 != len && end.is_some_and(|e| e >= lo));
+        if other {
+            return false;
+        }
+        if let Some(end) = reach.get_mut(len as usize) {
+            *end = Some(end.map_or(hi, |e| e.max(hi)));
+        }
+    }
+    true
 }
 
 /// Whether sorted `ranges` don't overlap: where they do, viewers differ
@@ -532,6 +570,28 @@ mod tests {
             "<< /Type /Font /Subtype /Type0 /Encoding 4 0 R /DescendantFonts [<< /Subtype /CIDFontType2 /DW 500 >>] >>",
             &[&cmap],
             |m| assert_eq!(m.code(&[0x00, 0x41]), None),
+        );
+    }
+
+    #[test]
+    fn leaves_cmaps_whose_ranges_meet_codes_of_other_lengths_unknown() {
+        let cmap = crate::test_util::stream(
+            "begincmap 2 begincodespacerange <01> <7F> <0000> <00FF> endcodespacerange \
+             1 begincidrange <0041> <0050> 500 endcidrange endcmap",
+        );
+        with_font(
+            "<< /Type /Font /Subtype /Type0 /Encoding 4 0 R /DescendantFonts [<< /Subtype /CIDFontType2 /DW 500 >>] >>",
+            &[&cmap],
+            |m| assert_eq!(m.code(&[0x41]), None),
+        );
+    }
+
+    #[test]
+    fn skips_width_ranges_that_end_before_they_start() {
+        with_font(
+            "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [<< /DW 1000 /W [10 5 300] >>] >>",
+            &[],
+            |m| assert_eq!(m.code(&[0, 10]).map(|c| c.width), Some(1.0)),
         );
     }
 
@@ -617,23 +677,6 @@ mod tests {
         let named =
             "<< /Type /Font /Subtype /Type0 /Encoding /V /DescendantFonts [<< /DW 500 >>] >>";
         with_font(named, &[], |m| assert_eq!(m.writing, Writing::Down));
-    }
-
-    #[test]
-    fn tells_codes_of_different_lengths_apart() {
-        let cmap = crate::test_util::stream(
-            "begincmap 2 begincodespacerange <01> <7F> <0000> <00FF> endcodespacerange \
-             1 begincidrange <0041> <0050> 500 endcidrange endcmap",
-        );
-        with_font(
-            "<< /Type /Font /Subtype /Type0 /Encoding 4 0 R /DescendantFonts [<< /DW 1000 /W [0 [100] 500 [700]] >>] >>",
-            &[&cmap],
-            |m| {
-                // One byte, CID 0; two bytes, CID 500.
-                assert_eq!(m.code(&[0x41]).unwrap().width, 0.1);
-                assert_eq!(m.code(&[0x00, 0x41]).unwrap().width, 0.7);
-            },
-        );
     }
 
     #[test]

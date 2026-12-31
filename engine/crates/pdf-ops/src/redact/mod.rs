@@ -1057,7 +1057,11 @@ fn annotations(
                 MaybeRef::NotRef(_) => (None, None),
             })
             .collect();
-        let turned = !matches!(page.rotation(), hayro_syntax::page::Rotation::None);
+        // Turned as the areas are.
+        let turned = plans
+            .iter()
+            .find(|p| p.index == index)
+            .is_some_and(|p| p.geometry.rotate != 0);
         let mut places = Vec::new();
         for (at, (id, dict)) in items.iter().enumerate() {
             let Some(dict) = dict else {
@@ -1281,9 +1285,9 @@ fn has_script(dict: &Dict<'_>) -> bool {
     !script_entries(dict).is_empty()
 }
 
-/// Whether the action chain of `dict`'s `/A` runs a script or a program.
+/// Whether the actions of `dict` run a script or a program.
 fn runs_script(dict: &Dict<'_>) -> bool {
-    actions(dict).iter().any(|action| {
+    actions(dict, false).iter().any(|action| {
         // Rendition actions carry scripts in `/JS` too; Launch runs programs.
         let kind = action.get::<hayro_syntax::object::Name<'_>>(b"S");
         matches!(kind.as_deref(), Some(b"JavaScript" | b"Launch")) || action.contains_key(b"JS")
@@ -1308,7 +1312,7 @@ fn action_mentions(dict: &Dict<'_>, terms: &[String]) -> bool {
         _ => false,
     };
     destination(dict, b"Dest")
-        || actions(dict).iter().any(|action| {
+        || actions(dict, true).iter().any(|action| {
             named(action, b"URI")
                 || destination(action, b"D")
                 || match action.get::<Object<'_>>(b"F") {
@@ -1319,14 +1323,20 @@ fn action_mentions(dict: &Dict<'_>, terms: &[String]) -> bool {
         })
 }
 
-/// The actions of `dict`'s `/A` and those chained after it (12.6.2).
-fn actions<'a>(dict: &Dict<'a>) -> Vec<Dict<'a>> {
+/// The actions of `dict`'s `/A`, with `more` its additional actions
+/// (`/AA`) too, and those chained after them (12.6.2, 12.6.3).
+fn actions<'a>(dict: &Dict<'a>, more: bool) -> Vec<Dict<'a>> {
     let mut out = Vec::new();
     let mut stack: Vec<(Dict<'a>, usize)> = dict
         .get::<Dict<'a>>(b"A")
         .map(|a| (a, 0))
         .into_iter()
         .collect();
+    if let Some(extra) = dict.get::<Dict<'a>>(b"AA").filter(|_| more) {
+        for key in extra.keys() {
+            stack.extend(extra.get::<Dict<'a>>(key.as_ref()).map(|a| (a, 0)));
+        }
+    }
     while let Some((action, depth)) = stack.pop() {
         out.push(action.clone());
         if depth >= 16 || out.len() > 256 {
