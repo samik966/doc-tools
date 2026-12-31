@@ -1573,14 +1573,17 @@ fn structure(src: &Source) -> Vec<ObjectIdentifier> {
                 if !seen.insert(r.into()) {
                     continue;
                 }
-                let Some(dict) = src.xref().get::<Dict<'_>>(r.into()) else {
-                    continue;
-                };
-                // Elements, not the content items they point at.
-                if dict.contains_key(b"S") {
-                    out.push(r.into());
+                match src.xref().get::<Object<'_>>(r.into()) {
+                    Some(Object::Dict(dict)) => {
+                        // Elements, not the content items they point at.
+                        if dict.contains_key(b"S") {
+                            out.push(r.into());
+                        }
+                        Object::Dict(dict)
+                    }
+                    Some(Object::Array(a)) => Object::Array(a),
+                    _ => continue,
                 }
-                Object::Dict(dict)
             }
             MaybeRef::NotRef(object) => object,
         };

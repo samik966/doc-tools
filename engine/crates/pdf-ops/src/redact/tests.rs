@@ -2078,3 +2078,71 @@ fn asks_for_a_picture_of_content_that_repeats_past_the_limit() {
     let over = [area(10.0, 10.0, 5.0, 5.0)];
     assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
 }
+
+#[test]
+fn leaves_out_structure_elements_under_an_indirect_array() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [5 0 R] >>",
+        &stream(""),
+        "<< /Type /Annot /Subtype /Link /Rect [150 150 160 160] /A << /S /GoTo /D [3 0 R /Fit] /SD 8 0 R >> >>",
+        "<< /Type /StructTreeRoot /K 7 0 R >>",
+        "[8 0 R]",
+        "<< /S /P /ActualText (Hidden words!!) >>",
+    ]);
+    let out = run(pdf, &[area(10.0, 10.0, 5.0, 5.0)]);
+    assert!(!contains(&out, b"Hidden words!!"));
+}
+
+#[test]
+fn measures_strokes_as_far_as_they_reach_under_uneven_scaling() {
+    // Strokes 50 points wide, reaching into the area: detailed ink that
+    // stays.
+    let strokes = "5 900 m 5 1100 l S ".repeat(40);
+    let pdf = page(&format!("q 10 0 0 0.1 0 0 cm 5 w {strokes}Q"));
+    let over = [area(70.0, 90.0, 10.0, 20.0)];
+    assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
+}
+
+#[test]
+fn keeps_what_forms_with_resources_that_dont_read_draw() {
+    let form = |body: &str| {
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources null /Length {} >>\nstream\n{body}\nendstream",
+            body.len()
+        )
+    };
+    let pdf = page_with(
+        "q 1 0 0 1 150 10 cm /F Do Q q 1 0 0 1 60 100 cm /G Do Q",
+        "/XObject << /F 6 0 R /G 7 0 R >>",
+        "",
+        &[&form("/G Do"), &form("0 0 10 10 re f")],
+    );
+    let out = run(pdf, &[area(58.0, 88.0, 14.0, 14.0)]);
+    let doc = hayro_syntax::Pdf::new(out).unwrap();
+    let pages = doc.pages();
+    assert!(pages
+        .first()
+        .unwrap()
+        .resources()
+        .x_objects
+        .contains_key(b"G"));
+}
+
+#[test]
+fn closes_open_scopes_innermost_first() {
+    let content = "BT /F1 10 Tf /Span << /MCID 0 >> BDC 20 100 Td (Public Secret Public) Tj";
+    let out = run(
+        page(content),
+        &[area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])],
+    );
+    let doc = hayro_syntax::Pdf::new(out).unwrap();
+    let pages = doc.pages();
+    let data = pages.first().unwrap().page_stream().unwrap().to_vec();
+    assert!(
+        contains(&data, b"EMC\nET\nQ\n"),
+        "{}",
+        String::from_utf8_lossy(&data)
+    );
+}

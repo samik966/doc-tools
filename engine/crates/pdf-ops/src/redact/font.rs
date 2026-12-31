@@ -377,30 +377,45 @@ fn embedded_cmap(stream: &Stream<'_>) -> Option<(Codespace, Option<Vec<CidRange>
                 }
             }
             b"endcodespacerange" => {
+                // One that doesn't read leaves the codes unknown.
                 let list: Vec<Option<&[u8]>> = strings().collect();
+                if list.len() % 2 != 0 {
+                    return None;
+                }
                 for pair in list.chunks_exact(2) {
-                    if let [Some(lo), Some(hi)] = pair {
-                        if lo.len() == hi.len() && (1..=4).contains(&lo.len()) {
-                            codespace.push((lo.to_vec(), hi.to_vec()));
-                        }
+                    let [Some(lo), Some(hi)] = pair else {
+                        return None;
+                    };
+                    if lo.len() != hi.len() || !(1..=4).contains(&lo.len()) {
+                        return None;
                     }
+                    codespace.push((lo.to_vec(), hi.to_vec()));
                 }
             }
             b"endcidrange" => {
+                if op.operands.len() % 3 != 0 {
+                    return None;
+                }
                 for triple in op.operands.chunks_exact(3) {
-                    if let [Operand::Str(lo), Operand::Str(hi), Operand::Number(cid)] = triple {
-                        if lo.len() == hi.len() {
-                            cids.push((value(lo), value(hi), cid.max(0.0) as u32));
-                        }
+                    let [Operand::Str(lo), Operand::Str(hi), Operand::Number(cid)] = triple else {
+                        return None;
+                    };
+                    if lo.len() != hi.len() {
+                        return None;
                     }
+                    cids.push((value(lo), value(hi), cid.max(0.0) as u32));
                 }
             }
             b"endcidchar" => {
+                if op.operands.len() % 2 != 0 {
+                    return None;
+                }
                 for pair in op.operands.chunks_exact(2) {
-                    if let [Operand::Str(code), Operand::Number(cid)] = pair {
-                        let code = value(code);
-                        cids.push((code, code, cid.max(0.0) as u32));
-                    }
+                    let [Operand::Str(code), Operand::Number(cid)] = pair else {
+                        return None;
+                    };
+                    let code = value(code);
+                    cids.push((code, code, cid.max(0.0) as u32));
                 }
             }
             _ => {}
@@ -504,6 +519,19 @@ mod tests {
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
             &[],
             |m| assert_eq!(m.code(b"A"), None),
+        );
+    }
+
+    #[test]
+    fn leaves_codes_of_a_cmap_with_entries_that_dont_read_unknown() {
+        let cmap = crate::test_util::stream(
+            "begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange \
+             2 begincidrange <0000> <00FF> 0 <41> <0050> 500 endcidrange endcmap",
+        );
+        with_font(
+            "<< /Type /Font /Subtype /Type0 /Encoding 4 0 R /DescendantFonts [<< /Subtype /CIDFontType2 /DW 500 >>] >>",
+            &[&cmap],
+            |m| assert_eq!(m.code(&[0x00, 0x41]), None),
         );
     }
 

@@ -336,7 +336,7 @@ impl<'a> Redactor<'a> {
     ) -> Result<(), Flatten> {
         let mut streams: Vec<Stream<'_>> = Vec::new();
         for font in fonts(resources) {
-            if font.contains_key(b"Resources") {
+            if font.get::<Dict<'_>>(b"Resources").is_some() {
                 continue;
             }
             if let Some(procs) = font.get::<Dict<'_>>(b"CharProcs") {
@@ -350,7 +350,7 @@ impl<'a> Redactor<'a> {
         // Tiling patterns, whose cells draw by the caller's names too.
         for key in resources.patterns.keys() {
             let cell = resources.patterns.get::<Stream<'_>>(key.as_ref());
-            streams.extend(cell.filter(|c| !c.dict().contains_key(b"Resources")));
+            streams.extend(cell.filter(|c| c.dict().get::<Dict<'_>>(b"Resources").is_none()));
         }
         for key in resources.ext_g_states.keys() {
             let group = resources
@@ -358,7 +358,7 @@ impl<'a> Redactor<'a> {
                 .get::<Dict<'_>>(key.as_ref())
                 .and_then(|gs| gs.get::<Dict<'_>>(b"SMask"))
                 .and_then(|mask| mask.get::<Stream<'_>>(b"G"));
-            streams.extend(group.filter(|g| !g.dict().contains_key(b"Resources")));
+            streams.extend(group.filter(|g| g.dict().get::<Dict<'_>>(b"Resources").is_none()));
         }
         for stream in streams {
             self.inherited(&stream, resources, depth, drawn)?;
@@ -425,8 +425,9 @@ impl<'a> Redactor<'a> {
         let (mut in_text, mut strays) = (false, false);
         // Segments of drawings that meet an area and stay.
         let mut partly = 0usize;
-        // Marked-content sequences open (optional content among them).
-        let mut marked = 0usize;
+        // Text objects (true) and marked-content sequences (optional
+        // content among them) open, in the order they were opened.
+        let mut open: Vec<bool> = Vec::new();
         let (mut tm, mut tlm) = (IDENTITY, IDENTITY);
         // The text position is unknown since the line started: a font that
         // can't be measured showed text, with the pen running this way.
@@ -475,12 +476,18 @@ impl<'a> Redactor<'a> {
                     }
                 }
                 b"BT" => {
+                    if !in_text {
+                        open.push(true);
+                    }
                     in_text = true;
                     tm = IDENTITY;
                     tlm = IDENTITY;
                     lost = None;
                 }
-                b"ET" => in_text = false,
+                b"ET" => {
+                    in_text = false;
+                    close(&mut open, true);
+                }
                 b"Tf" => {
                     // Viewers read the last two operands.
                     let last = op.operands.len().saturating_sub(2);
@@ -642,11 +649,11 @@ impl<'a> Redactor<'a> {
                         return Err(Flatten);
                     }
                 }
-                b"BMC" => marked += 1,
-                b"EMC" => marked = marked.saturating_sub(1),
+                b"BMC" => open.push(false),
+                b"EMC" => close(&mut open, false),
                 b"BDC" | b"DP" => {
                     if op.name == b"BDC" {
-                        marked += 1;
+                        open.push(false);
                     }
                     if let Some(new) = without_text(&op, data) {
                         run.replace(op.span.start, op.span.end, &new)?;
@@ -658,7 +665,7 @@ impl<'a> Redactor<'a> {
         }
         // Unbalanced page content is written balanced, so the boxes after
         // it are drawn from the default state.
-        if top && (strays || !saved.is_empty() || in_text || marked > 0) {
+        if top && (strays || !saved.is_empty() || !open.is_empty()) {
             run.cut = true;
         }
         if !run.cut {
@@ -683,10 +690,10 @@ impl<'a> Redactor<'a> {
             let mut whole = b"q\n".to_vec();
             whole.append(&mut out);
             whole.push(b'\n');
-            if in_text {
-                whole.extend_from_slice(b"ET\n");
+            // Closed innermost first.
+            for &text in open.iter().rev() {
+                whole.extend_from_slice(if text { b"ET\n" } else { b"EMC\n" });
             }
-            whole.extend_from_slice(&b"EMC\n".repeat(marked));
             whole.extend_from_slice(&b"Q\n".repeat(saved.len() + 1));
             out = whole;
         }
@@ -884,9 +891,11 @@ impl<'a> Redactor<'a> {
         }
         let stroke = matches!(paint, b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*");
         let fill = paint != b"S" && paint != b"s";
-        let det = (state.ctm[0] * state.ctm[3] - state.ctm[1] * state.ctm[2]).abs();
         let grow = if stroke {
-            (state.line_width * det.sqrt() / 2.0).max(0.5)
+            // As far as the line reaches in any direction.
+            let [a, b, c, d, ..] = state.ctm;
+            let most = (a.abs() + c.abs()).max(b.abs() + d.abs());
+            (state.line_width * most / 2.0).max(0.5)
         } else {
             0.5
         };
@@ -944,7 +953,7 @@ impl<'a> Redactor<'a> {
         // A form without resources of its own draws by its caller's names,
         // which must stay in the caller's resources.
         let form = dict.get::<Name<'_>>(b"Subtype").as_deref() == Some(b"Form");
-        if form && !dict.contains_key(b"Resources") {
+        if form && dict.get::<Dict<'_>>(b"Resources").is_none() {
             self.inherited(&stream, resources, depth, drawn)?;
         }
         match dict.get::<Name<'_>>(b"Subtype").as_deref() {
@@ -1091,6 +1100,14 @@ fn run_length(data: &[u8]) -> Option<usize> {
     Some(out)
 }
 
+/// Close the innermost open text object (`text`) or marked-content
+/// sequence; one closed without being open is a stray left as it is.
+fn close(open: &mut Vec<bool>, text: bool) {
+    if let Some(at) = open.iter().rposition(|&t| t == text) {
+        open.remove(at);
+    }
+}
+
 /// The fonts `resources` names, and those its graphics states set.
 pub(super) fn fonts<'a>(resources: &Resources<'a>) -> Vec<Dict<'a>> {
     let mut out: Vec<Dict<'a>> = resources
@@ -1143,7 +1160,7 @@ fn inherited(
         if !out.contains(&name) {
             out.push(name);
         }
-        if let Some(inner) = inner.filter(|s| !s.dict().contains_key(b"Resources")) {
+        if let Some(inner) = inner.filter(|s| s.dict().get::<Dict<'_>>(b"Resources").is_none()) {
             inherited(&inner, resources, depth + 1, out, seen, work)?;
         }
     }
