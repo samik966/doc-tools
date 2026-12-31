@@ -568,8 +568,14 @@ impl<'a> Redactor<'a> {
                     }
                 }
                 b"m" | b"l" | b"c" | b"v" | b"y" | b"re" => {
-                    let numbers: Vec<f32> =
-                        op.operands.iter().filter_map(Operand::number).collect();
+                    // Their last operands, as viewers read them; with too
+                    // few, viewers skip them.
+                    let numbers: Vec<f32> = match op.name {
+                        b"m" | b"l" => op.numbers::<2>().map(Vec::from),
+                        b"c" => op.numbers::<6>().map(Vec::from),
+                        _ => op.numbers::<4>().map(Vec::from),
+                    }
+                    .unwrap_or_default();
                     let mut points: Vec<(f32, f32)> = numbers
                         .chunks_exact(2)
                         .filter_map(|p| Some(apply(state.ctm, (*p.first()?, *p.get(1)?))))

@@ -907,7 +907,11 @@ fn says(s: &SrcString<'_>, terms: &[String]) -> bool {
     if terms.is_empty() {
         return false;
     }
-    let bytes = s.as_bytes();
+    says_in(s.as_bytes(), terms)
+}
+
+/// Whether text string bytes mention a term.
+fn says_in(bytes: &[u8], terms: &[String]) -> bool {
     // Viewers also show UTF-16LE strings, outside the standard.
     let text = match bytes.strip_prefix(&[0xFF, 0xFE]) {
         Some(utf16) => char::decode_utf16(utf16.chunks_exact(2).map(|u| {
@@ -983,9 +987,11 @@ fn value_mentions(value: &Object<'_>, terms: &[String], depth: usize) -> bool {
     match value {
         Object::String(s) => says(s, terms),
         // Rich text that doesn't decode within the limit counts.
+        // Read as a text string, and as UTF-8 without a mark, as rich
+        // text often is.
         Object::Stream(stream) => page::strict(stream).map_or(true, |data| {
             let text = String::from_utf8_lossy(&data).to_lowercase();
-            terms.iter().any(|t| text.contains(t.as_str()))
+            terms.iter().any(|t| text.contains(t.as_str())) || says_in(&data, terms)
         }),
         Object::Array(items) if depth < 2 => items
             .filter_iter::<Object<'_>>()

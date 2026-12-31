@@ -2229,3 +2229,40 @@ fn leaves_out_values_direct_widgets_that_go_inherit() {
     let out = run(pdf, &[area(45.0, 35.0, 20.0, 20.0)]);
     assert!(!contains(&out, b"123-45-6789"));
 }
+
+#[test]
+fn reads_path_operators_by_their_last_operands() {
+    let pdf = page("0 50 50 10 10 re f");
+    let out = run(pdf, &[area(48.0, 138.0, 14.0, 14.0)]);
+    assert!(!contains(&out, b"10 10 re"));
+}
+
+#[test]
+fn finds_terms_in_text_streams_of_any_encoding() {
+    let mut pdf = page_with(
+        "",
+        "",
+        "/Annots [6 0 R]",
+        &[
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /Rect [150 150 160 160] /V 7 0 R >>",
+            "<< /Length 10 >>\nstream\nXXXXXXXXXX\nendstream",
+        ],
+    );
+    // UTF-16BE "John", with its mark.
+    let at = pdf.windows(10).position(|w| w == b"XXXXXXXXXX").unwrap();
+    pdf.splice(
+        at..at + 10,
+        [0xFE, 0xFF, 0, b'J', 0, b'o', 0, b'h', 0, b'n'],
+    );
+    let terms = ["john"];
+    let areas = [area(0.0, 0.0, 10.0, 10.0)];
+    let out = redact(
+        &files(pdf),
+        &Redaction {
+            terms: &terms,
+            ..plain(&areas)
+        },
+    )
+    .unwrap();
+    assert!(!contains(&out, b"(name)"));
+}
