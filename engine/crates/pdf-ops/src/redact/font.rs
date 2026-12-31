@@ -217,7 +217,7 @@ fn simple(font: &Dict<'_>) -> Option<Metrics> {
     let (ascent, descent) = extent(descriptor.as_ref());
     Some(Metrics {
         kind: Kind::Simple {
-            first: font.get::<u32>(b"FirstChar").unwrap_or(0),
+            first: first_char(font, widths.len())?,
             widths,
             missing,
             scale: 0.001,
@@ -228,6 +228,23 @@ fn simple(font: &Dict<'_>) -> Option<Metrics> {
         reach: (0.0, 0.0),
         anywhere: false,
     })
+}
+
+/// The code `/Widths` starts at: none when the range viewers read
+/// them over differs (9.6.2): `FirstChar` or `LastChar` past
+/// one byte, reversed, or fewer codes than widths.
+fn first_char(font: &Dict<'_>, widths: usize) -> Option<u32> {
+    let first = font.get::<u32>(b"FirstChar").unwrap_or(0);
+    if first > 255 {
+        return None;
+    }
+    if let Some(last) = font.get::<u32>(b"LastChar") {
+        let span = last.checked_sub(first)? as usize + 1;
+        if last > 255 || widths > span {
+            return None;
+        }
+    }
+    Some(first)
 }
 
 /// A Type 3 font: its glyph space is its `FontMatrix`, which must scale
@@ -247,7 +264,7 @@ fn type3(font: &Dict<'_>) -> Option<Metrics> {
     let reach = ((x0 * a).min(x1 * a), (x0 * a).max(x1 * a));
     Some(Metrics {
         kind: Kind::Simple {
-            first: font.get::<u32>(b"FirstChar").unwrap_or(0),
+            first: first_char(font, widths.len())?,
             widths,
             missing: None,
             scale: a,
@@ -593,6 +610,24 @@ mod tests {
             &[],
             |m| assert_eq!(m.code(&[0, 10]).map(|c| c.width), Some(1.0)),
         );
+    }
+
+    #[test]
+    fn leaves_fonts_whose_widths_viewers_read_over_other_ranges_unknown() {
+        for range in [
+            "/FirstChar 32 /LastChar 64",
+            "/FirstChar 300 /FontDescriptor << /MissingWidth 600 >>",
+            "/FirstChar 40 /LastChar 32",
+        ] {
+            with_font(
+                &format!(
+                    "<< /Type /Font /Subtype /TrueType {range} /Widths [{}] >>",
+                    vec!["500"; 95].join(" ")
+                ),
+                &[],
+                |m| assert_eq!(m.code(b"A"), None, "{range}"),
+            );
+        }
     }
 
     #[test]

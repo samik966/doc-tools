@@ -682,6 +682,11 @@ impl<'a> Redactor<'a> {
                 _ => {}
             }
         }
+        // A path built and never painted would be filled with the boxes.
+        let pending = top && (path.bounds.is_some() || !path.spans.is_empty());
+        if pending {
+            run.cut = true;
+        }
         // Content ending inside a string, array or dictionary would take
         // in the boxes drawn after it.
         if top && ops.ends_open() && !self.areas.is_empty() {
@@ -714,6 +719,9 @@ impl<'a> Redactor<'a> {
             let mut whole = b"q\n".to_vec();
             whole.append(&mut out);
             whole.push(b'\n');
+            if pending {
+                whole.extend_from_slice(b"n\n");
+            }
             // Closed innermost first.
             for &text in open.iter().rev() {
                 whole.extend_from_slice(if text { b"ET\n" } else { b"EMC\n" });

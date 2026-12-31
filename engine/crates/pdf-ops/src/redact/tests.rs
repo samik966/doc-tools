@@ -2556,3 +2556,19 @@ fn leaves_out_opening_and_field_scripts_naming_a_term() {
         assert!(!contains(&out, gone), "{}", String::from_utf8_lossy(gone));
     }
 }
+
+#[test]
+fn ends_a_path_left_unpainted_before_the_boxes() {
+    let out = run(
+        page("q 10 10 m 190 10 l 190 190 l h Q"),
+        &[area(10.0, 10.0, 5.0, 5.0)],
+    );
+    let doc = hayro_syntax::Pdf::new(out).unwrap();
+    let pages = doc.pages();
+    let data = pages.first().unwrap().page_stream().unwrap().to_vec();
+    assert!(
+        contains(&data, b"\nn\nQ\n"),
+        "{}",
+        String::from_utf8_lossy(&data)
+    );
+}
