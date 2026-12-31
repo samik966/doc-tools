@@ -514,13 +514,15 @@ fn removes_only_the_field_a_widget_shows() {
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [6 0 R 7 0 R 9 0 R] /Contents 4 0 R >>",
         &stream(""),
-        // form1 > name (a widget), address > its widget; address lists itself.
-        "<< /T (form1) /Kids [6 0 R 8 0 R] >>",
-        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Jane Roe) /Parent 5 0 R /Rect [50 50 70 60] >>",
+        // form1 > name > two widgets, address > its widget; address lists
+        // itself.
+        "<< /T (form1) /Kids [10 0 R 8 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /Parent 10 0 R /Rect [50 50 70 60] >>",
         "<< /Type /Annot /Subtype /Widget /Parent 8 0 R /Rect [150 150 170 160] >>",
         "<< /FT /Tx /T (address) /V (Kept Street) /Parent 5 0 R /Kids [7 0 R 8 0 R 8 0 R] >>",
-        // A second widget of name's: it shows the same value.
-        "<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [150 10 170 20] >>",
+        // name's second widget: it shows the same value.
+        "<< /Type /Annot /Subtype /Widget /Parent 10 0 R /Rect [150 10 170 20] >>",
+        "<< /FT /Tx /T (name) /V (Jane Roe) /Parent 5 0 R /Kids [6 0 R 9 0 R] >>",
     ]);
     // Over address's widget: the field that lists itself is walked once.
     let out = run(pdf.clone(), &[area(145.0, 35.0, 30.0, 20.0)]);
