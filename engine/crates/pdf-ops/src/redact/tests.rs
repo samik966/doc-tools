@@ -2065,7 +2065,9 @@ fn compares_names_drawn_and_replaced_quickly() {
         &plain(&[area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])]),
     )
     .unwrap();
-    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+    // About 8 s unoptimised, with the read-back check: comparing names
+    // pairwise would take minutes.
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
 }
 
 #[test]
