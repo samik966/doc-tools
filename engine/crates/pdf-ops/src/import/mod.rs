@@ -266,6 +266,8 @@ impl Output {
             order: Vec::new(),
             copy_catalog: false,
             skip_catalog: &[],
+            keep_catalog: None,
+            keep_page: None,
             carry: false,
             labels: None,
             form_pending: false,
@@ -364,6 +366,9 @@ pub struct Importer<'a> {
     copy_catalog: bool,
     /// Catalog entries not to copy, on top of those that never apply.
     skip_catalog: &'a [&'a [u8]],
+    /// When given, the only catalog and page entries copied.
+    keep_catalog: Option<&'a [&'a [u8]]>,
+    keep_page: Option<&'a [&'a [u8]]>,
     /// Carry the bookmarks and form fields of the pages written.
     carry: bool,
     /// The source's page labels, when carrying.
@@ -424,6 +429,8 @@ struct Rewrites<'a> {
     form_entries: Vec<Entry>,
     /// The same for the catalog's `/Names`.
     names_entries: Vec<Entry>,
+    /// When given, the only entries annotations and form fields keep.
+    keep_annot: Option<&'a [&'a [u8]]>,
 }
 
 /// An entry an object is written with: its key, and its new value, or none
@@ -581,6 +588,19 @@ impl<'a> Importer<'a> {
     /// the document that the caller's changes make untrue.
     pub fn skip_catalog_entries(&mut self, keys: &'a [&'a [u8]]) {
         self.skip_catalog = keys;
+    }
+
+    /// Copy only these catalog entries, and only these page entries,
+    /// before the entries skipped are left out.
+    pub(crate) fn keep_only(&mut self, catalog: &'a [&'a [u8]], page: &'a [&'a [u8]]) {
+        self.keep_catalog = Some(catalog);
+        self.keep_page = Some(page);
+    }
+
+    /// Keep only these entries of annotations and form fields, wherever
+    /// they're written.
+    pub(crate) fn keep_annot_entries(&mut self, keys: &'a [&'a [u8]]) {
+        self.rewrites.keep_annot = Some(keys);
     }
 
     /// Write these pictures with their new JPEG data.
@@ -798,6 +818,9 @@ impl<'a> Importer<'a> {
             // point at page beads, which aren't copied.
             if matches!(key.as_ref(), b"Type" | b"Pages" | b"Perms" | b"Threads")
                 || self.skip_catalog.contains(&key.as_ref())
+                || self
+                    .keep_catalog
+                    .is_some_and(|keep| !keep.contains(&key.as_ref()))
             {
                 continue;
             }
@@ -912,7 +935,9 @@ impl<'a> Importer<'a> {
                 // Rewritten above. B (article beads) points into threads we don't copy.
                 b"Type" | b"Parent" | b"Rotate" | b"B" => {}
                 b"Contents" | b"Resources" if overlay.is_some() || content.is_some() => {}
-                key if self.page_skip.contains(&key) || removed(key) => {}
+                key if self.page_skip.contains(&key)
+                    || removed(key)
+                    || self.keep_page.is_some_and(|keep| !keep.contains(&key)) => {}
                 // Annotations left out (a locked form's widgets) leave the list.
                 b"Annots" if !self.rewrites.skip.is_empty() || dropped.is_some() => {
                     let mut out = dict.insert(Name(b"Annots")).array();
@@ -1366,6 +1391,18 @@ fn write_direct(obj: Obj<'_>, object: &Object<'_>, ctx: &mut Ctx<'_>) {
     }
 }
 
+/// Whether `dict` is an annotation (12.5.2) or a form field (12.7.4):
+/// not an action, which also names fields by `/T`.
+fn annot_or_field(dict: &Dict<'_>) -> bool {
+    let annot = dict.get::<SrcName<'_>>(b"Type").as_deref() == Some(b"Annot")
+        || (dict.contains_key(b"Subtype") && dict.contains_key(b"Rect"));
+    let field = !dict.contains_key(b"S")
+        && (dict.contains_key(b"FT")
+            || (dict.contains_key(b"T")
+                && (dict.contains_key(b"Kids") || dict.contains_key(b"Parent"))));
+    annot || field
+}
+
 /// A dictionary's entries, but those `leave` names.
 fn write_entries(
     out: &mut pdf_writer::Dict<'_>,
@@ -1382,7 +1419,12 @@ fn write_entries(
     let named = |key: &[u8]| {
         key == b"Dest" || (key == b"D" && dict.get::<SrcName<'_>>(b"S").as_deref() == Some(b"GoTo"))
     };
-    for (key, value) in dict.entries().filter(|(key, _)| !leave(key.as_ref())) {
+    let keep = ctx.rewrites.keep_annot.filter(|_| annot_or_field(dict));
+    let kept = |key: &[u8]| keep.is_none_or(|keep| keep.contains(&key));
+    for (key, value) in dict
+        .entries()
+        .filter(|(key, _)| !leave(key.as_ref()) && kept(key.as_ref()))
+    {
         // Left-out fields leave a field's `/Kids`; a form action's field
         // list keeps a place for them, and renamed fields' names.
         match (key.as_ref(), &value) {

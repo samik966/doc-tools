@@ -9,6 +9,7 @@
 //! details that mention a term the caller searched for. The structure tree,
 //! which holds a second copy of the text, and page thumbnails always go.
 
+mod check;
 mod font;
 mod lex;
 mod page;
@@ -23,6 +24,7 @@ use hayro_syntax::Pdf as Source;
 use page::{apply, Area as UserArea, Derived, Flatten, Redactor, Rewrite, IDENTITY};
 use pdf_writer::{Content, Name, Rect, Ref};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// An area to redact on page `page` (0-based): `[x, y, width, height]`, in
 /// points in the page's displayed space from its top-left corner, as
@@ -57,28 +59,69 @@ const MAX_SIDE: f32 = 14_400.0;
 const COVERS: f32 = 0.5;
 
 /// The pages, in order, whose content can't be cut exactly under their
-/// areas: [`redact`] needs a picture of each.
+/// areas, or still shows text under them once cut: [`redact`] needs a
+/// picture of each.
 ///
 /// Errors: [`Error::NoInput`], the file's open error, [`Error::PageOutOfRange`]
 /// for an area past the last page, and [`Error::BadRequest`] for an area
 /// that isn't a rectangle of positive size.
 pub fn pages_to_flatten(file: &Files, areas: &[Area]) -> Result<Vec<usize>, Error> {
     let src = open(file, areas)?;
-    Ok(plan(&src, areas)
-        .into_iter()
+    let plans = plan(&src, areas);
+    let mut pages: Vec<usize> = plans
+        .iter()
         .filter(|p| matches!(p.outcome, Outcome::Flatten))
         .map(|p| p.index)
-        .collect())
+        .collect();
+    let edited = edited(&plans);
+    if edited.is_empty() {
+        return Ok(pages);
+    }
+    // Cut, then read back: pages still showing text under an area go too.
+    let redaction = Redaction {
+        areas,
+        color: [0.0; 3],
+        terms: &[],
+        clean: false,
+        pictures: &[],
+    };
+    let out = write(file, &src, plans, &redaction, &[], true)?;
+    let out = Source::new(Arc::new(out)).map_err(|_| Error::BadRequest)?;
+    let marked: Vec<(usize, &[UserArea])> =
+        edited.iter().map(|(i, a)| (*i, a.as_slice())).collect();
+    pages.extend(check::pages_left(&out, &marked));
+    pages.sort_unstable();
+    Ok(pages)
+}
+
+/// Whether a page is written blank: one an area covers, or, in a dry run,
+/// one to flatten.
+fn plan_blank(outcome: &Outcome, dry: bool) -> bool {
+    matches!(outcome, Outcome::Blank) || (dry && matches!(outcome, Outcome::Flatten))
+}
+
+/// The pages whose content is cut, with their areas.
+fn edited(plans: &[Plan]) -> Vec<(usize, Vec<UserArea>)> {
+    plans
+        .iter()
+        .filter(|p| matches!(p.outcome, Outcome::Edited(..)))
+        .map(|p| (p.index, p.areas.clone()))
+        .collect()
 }
 
 /// The document without what lies under `redaction`'s areas, the areas
 /// covered with boxes. Everything else is kept: other pages as they are,
 /// bookmarks, links, forms and page labels.
 ///
+/// The result is read back before it's returned: a page still showing
+/// text under an area, or a search term left outside the pages' content,
+/// fails it.
+///
 /// Errors: as [`pages_to_flatten`]; [`Error::BadRequest`] when a page it
 /// names has no picture, a picture is for a page without areas or given
 /// twice, or the colour is out of range; [`Error::InvalidImage`] for a
-/// picture that can't be embedded.
+/// picture that can't be embedded; [`Error::TermsLeft`] when a search
+/// term is left outside the pages' content.
 pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error> {
     let src = open(file, redaction.areas)?;
     if !redaction.color.iter().all(|c| (0.0..=1.0).contains(c)) {
@@ -104,7 +147,41 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
         .map(|t| t.trim().to_lowercase())
         .filter(|t| !t.is_empty())
         .collect();
+    let edited = edited(&plans);
+    let out = write(file, &src, plans, redaction, &terms, false)?;
+    if edited.is_empty() && terms.is_empty() {
+        return Ok(out);
+    }
+    let data = Arc::new(out);
+    {
+        let out = Source::new(data.clone()).map_err(|_| Error::BadRequest)?;
+        let marked: Vec<(usize, &[UserArea])> =
+            edited.iter().map(|(i, a)| (*i, a.as_slice())).collect();
+        // Pages a picture is needed of: pages_to_flatten names them.
+        if !check::pages_left(&out, &marked).is_empty() {
+            return Err(Error::BadRequest);
+        }
+        if check::terms_left(&out, &terms) {
+            return Err(Error::TermsLeft);
+        }
+    }
+    Arc::try_unwrap(data).map_err(|_| Error::BadRequest)
+}
 
+/// `file` redacted as `plans` say. `dry`: a page to flatten, without a
+/// picture, goes blank, to read the others back.
+fn write(
+    file: &Files,
+    src: &Source,
+    plans: Vec<Plan>,
+    redaction: &Redaction<'_>,
+    terms: &[String],
+    dry: bool,
+) -> Result<Vec<u8>, Error> {
+    let mut pictures: HashMap<usize, (usize, &Image<'_>)> = HashMap::new();
+    for (n, (page, image)) in redaction.pictures.iter().enumerate() {
+        pictures.insert(*page, (n, image));
+    }
     let mut out = Output::sized_for(file.size(0));
     let count = src.pages().len();
     let mut specs: Vec<PageSpec> = (0..count).map(PageSpec::from).collect();
@@ -113,12 +190,12 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
     // Pages left blank lose all their annotations.
     let blank: HashSet<usize> = plans
         .iter()
-        .filter(|p| matches!(p.outcome, Outcome::Blank) && !pictures.contains_key(&p.index))
+        .filter(|p| plan_blank(&p.outcome, dry) && !pictures.contains_key(&p.index))
         .map(|p| p.index)
         .collect();
-    let mut removed = annotations(&src, &plans, &blank, &terms, redaction.clean);
+    let mut removed = annotations(src, &plans, &blank, terms, redaction.clean);
     let replaced: HashSet<usize> = pictures.keys().copied().collect();
-    let orphaned = orphans(&src, &plans, &replaced, &removed);
+    let orphaned = orphans(src, &plans, &replaced, &removed);
     removed.objects.extend(orphaned);
     for plan in plans {
         let boxes = boxes(&plan.areas, redaction.color);
@@ -141,7 +218,7 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
             continue;
         }
         match plan.outcome {
-            Outcome::Blank => {
+            Outcome::Blank | Outcome::Flatten if plan_blank(&plan.outcome, dry) => {
                 let stream = out.alloc();
                 out.writer().stream(stream, &boxes);
                 contents.push((
@@ -165,8 +242,8 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
                 }
             }
             Outcome::Edited(rewrite, forms) => edits.push((plan.index, rewrite, forms, boxes)),
-            // Every flattened page has a picture: checked above.
-            Outcome::Flatten => return Err(Error::BadRequest),
+            // Every flattened page has a picture: checked in `redact`.
+            Outcome::Blank | Outcome::Flatten => return Err(Error::BadRequest),
         }
     }
 
@@ -179,7 +256,7 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
         catalog_skip.push(b"Metadata");
     }
     // Read always: bookmarks lead to the structure tree, which goes.
-    let outline = outline(&src, &terms, redaction.clean);
+    let outline = outline(src, terms, redaction.clean);
     // An outline that can't be read can't be searched or cleaned: it goes
     // whole.
     if outline.is_none() {
@@ -195,41 +272,43 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
     // Actions run on opening the document, or a page, that name a term.
     if let Some(catalog) = src.xref().get::<Dict<'_>>(src.xref().root_id()) {
         let open: Vec<Dict<'_>> = catalog.get::<Dict<'_>>(b"OpenAction").into_iter().collect();
-        if chain_mentions(&chain(open), &terms) {
+        if chain_mentions(&chain(open), terms) {
             catalog_skip.push(b"OpenAction");
         }
-        if chain_mentions(&chain(additional(&catalog)), &terms) {
+        if chain_mentions(&chain(additional(&catalog)), terms) {
             catalog_skip.push(b"AA");
         }
     }
     for page in src.pages().iter() {
         let page = page.raw();
         if let Some(id) = page.obj_id() {
-            if chain_mentions(&chain(additional(page)), &terms) {
+            if chain_mentions(&chain(additional(page)), terms) {
                 removed.scripts.push((id, vec![(b"AA", None)]));
             }
         }
     }
     // Named destinations named for a term go with the links using them.
-    if dests_mention(&src, &terms) {
+    if dests_mention(src, terms) {
         catalog_skip.push(b"Dests");
     }
     // Page labels whose prefix names one go whole: pages are numbered.
-    if labels_mention(&src, &terms) {
+    if labels_mention(src, terms) {
         catalog_skip.push(b"PageLabels");
     }
-    let mut importer = out.importer(&src);
+    let mut importer = out.importer(src);
     importer.catalog();
+    importer.keep_only(CATALOG_KEEP, PAGE_KEEP);
+    importer.keep_annot_entries(ANNOT_KEEP);
     importer.skip_catalog_entries(&catalog_skip);
     importer.skip_page_entries(page_skip);
     let keep_none = |_: &Object<'_>| false;
-    let keep_unmentioned = |value: &Object<'_>| !mentions(value, &terms);
+    let keep_unmentioned = |value: &Object<'_>| !mentions(value, terms);
     if redaction.clean {
         importer.keep_info(&keep_none);
     } else if !terms.is_empty() {
         importer.keep_info(&keep_unmentioned);
     }
-    catalog_entries(&src, &mut importer, &terms, redaction.clean);
+    catalog_entries(src, &mut importer, terms, redaction.clean);
     importer.leave_out(removed.objects);
     // One list for each object: only the first given applies.
     let mut edited: HashMap<ObjectIdentifier, Vec<Entry>> = HashMap::new();
@@ -249,7 +328,7 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
     }
     // The structure tree goes: its elements, which links, bookmarks and
     // destinations may lead to (`/SE`, `/SD`), go with it.
-    importer.leave_out(structure(&src));
+    importer.leave_out(structure(src));
     if let Some(outline) = outline {
         importer.leave_out(outline.elements);
         if !outline.gone.is_empty() || outline.scripts {
@@ -300,6 +379,154 @@ pub fn redact(file: &Files, redaction: &Redaction<'_>) -> Result<Vec<u8>, Error>
     importer.finish();
     Ok(out.finish())
 }
+
+/// The catalog entries copied (ISO 32000-2, Table 29): what shows the
+/// pages, finds them and fills them in. Others, known or not, may hold
+/// anything and go: structure, private and legal data, signatures'
+/// validation data, parts and requirements.
+const CATALOG_KEEP: &[&[u8]] = &[
+    b"Version",
+    b"Extensions",
+    b"PageLabels",
+    b"Names",
+    b"Dests",
+    b"ViewerPreferences",
+    b"PageLayout",
+    b"PageMode",
+    b"Outlines",
+    b"Metadata",
+    b"OpenAction",
+    b"AA",
+    b"URI",
+    b"AcroForm",
+    b"Lang",
+    b"OCProperties",
+    b"OutputIntents",
+    b"AF",
+    b"Collection",
+];
+
+/// The page entries copied (Table 31), besides those the importer
+/// writes itself: what draws the page and what sits on it.
+const PAGE_KEEP: &[&[u8]] = &[
+    b"Resources",
+    b"MediaBox",
+    b"CropBox",
+    b"BleedBox",
+    b"TrimBox",
+    b"ArtBox",
+    b"BoxColorInfo",
+    b"Contents",
+    b"Group",
+    b"Dur",
+    b"Trans",
+    b"Annots",
+    b"AA",
+    b"Metadata",
+    b"Tabs",
+    b"UserUnit",
+    b"VP",
+    b"AF",
+    b"OutputIntents",
+];
+
+/// The annotation and form field entries copied: those of every
+/// annotation type (12.5.2 to 12.5.6) and field type (12.7.4, 12.7.5).
+/// Private data and links into the structure tree, which goes, don't.
+const ANNOT_KEEP: &[&[u8]] = &[
+    // Every annotation (Table 166) and markup annotations (Table 170).
+    b"Type",
+    b"Subtype",
+    b"Rect",
+    b"Contents",
+    b"P",
+    b"NM",
+    b"M",
+    b"F",
+    b"AP",
+    b"AS",
+    b"Border",
+    b"C",
+    b"OC",
+    b"AF",
+    b"ca",
+    b"CA",
+    b"BM",
+    b"Lang",
+    b"T",
+    b"Popup",
+    b"RC",
+    b"CreationDate",
+    b"IRT",
+    b"Subj",
+    b"RT",
+    b"IT",
+    b"ExData",
+    // By type (Tables 172 to 191).
+    b"Open",
+    b"Name",
+    b"State",
+    b"StateModel",
+    b"A",
+    b"AA",
+    b"Dest",
+    b"H",
+    b"PA",
+    b"QuadPoints",
+    b"BS",
+    b"BE",
+    b"DA",
+    b"Q",
+    b"DS",
+    b"CL",
+    b"RD",
+    b"LE",
+    b"L",
+    b"IC",
+    b"LL",
+    b"LLE",
+    b"LLO",
+    b"Cap",
+    b"CP",
+    b"CO",
+    b"Measure",
+    b"Vertices",
+    b"Path",
+    b"Sy",
+    b"InkList",
+    b"Parent",
+    b"FS",
+    b"Sound",
+    b"Movie",
+    b"MK",
+    b"MN",
+    b"FixedPrint",
+    b"RO",
+    b"OverlayText",
+    b"Repeat",
+    b"3DD",
+    b"3DV",
+    b"3DA",
+    b"3DI",
+    b"3DB",
+    b"RichMediaSettings",
+    b"RichMediaContent",
+    // Form fields (Tables 226 to 236).
+    b"FT",
+    b"Kids",
+    b"TU",
+    b"TM",
+    b"Ff",
+    b"V",
+    b"DV",
+    b"RV",
+    b"Opt",
+    b"TI",
+    b"I",
+    b"MaxLen",
+    b"Lock",
+    b"SV",
+];
 
 /// The picture of a flattened page, by name in its resources.
 const PICTURE: &[u8] = b"DtPage";
