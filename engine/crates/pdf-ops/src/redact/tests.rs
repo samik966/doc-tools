@@ -2765,3 +2765,39 @@ fn asks_for_a_picture_of_text_and_forms_drawn_where_viewers_differ() {
     let short = page("BT /F1 10 Tf 12 TL 20 100 Td 1 (Public) \" (Secret) Tj ET");
     assert_eq!(pages_to_flatten(&files(short), &over).unwrap(), [0]);
 }
+
+#[test]
+fn searches_streams_viewers_decode_and_not_what_redaction_keeps() {
+    // An attachment behind a filter chain the content reader refuses.
+    let packed = miniz_oxide::deflate::compress_to_vec_zlib(b"Notes on Jane Doe", 6);
+    let hex: String = packed.iter().map(|b| format!("{b:02x}")).collect();
+    let chained = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(a.txt) 5 0 R] >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+        &stream(""),
+        "<< /Type /Filespec /F (a.txt) /EF << /F 6 0 R >> >>",
+        &format!(
+            "<< /Type /EmbeddedFile /Filter [/ASCIIHexDecode /FlateDecode] /Length {} >>\nstream\n{hex}>\nendstream",
+            hex.len() + 1
+        ),
+    ]);
+    // Fonts, dates and language tags stay whatever they say.
+    let kept = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /Lang (doe-DE) >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F9 5 0 R >> >> /Annots [6 0 R] >>",
+        &stream(""),
+        "<< /Type /Font /Subtype /Type0 /BaseFont /Doe /Encoding /Identity-H /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Doe /CIDSystemInfo << /Registry (Doe) /Ordering (Identity) /Supplement 0 >> >>] >>",
+        "<< /Type /Annot /Subtype /Square /Rect [150 150 160 160] /M (D:2024doe) >>",
+    ]);
+    let terms = ["doe"];
+    let areas = [area(0.0, 0.0, 1.0, 1.0)];
+    let redaction = Redaction {
+        terms: &terms,
+        ..plain(&areas)
+    };
+    assert_eq!(redact(&files(chained), &redaction), Err(Error::TermsLeft));
+    let out = redact(&files(kept), &redaction).unwrap();
+    assert!(contains(&out, b"(Doe)") && contains(&out, b"2024doe"));
+}

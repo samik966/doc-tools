@@ -99,8 +99,34 @@ pub(super) fn terms_left(out: &Source, terms: &[String]) -> bool {
     false
 }
 
+/// Pushes a dictionary's values, but for those redaction keeps by design
+/// whatever they say: fonts and their encodings, dates, language tags,
+/// XMP metadata left on pictures, forms and fonts, output intents and
+/// layer configurations (ADR 0032), which `clean` couldn't remove either.
 fn push_values<'a>(dict: &Dict<'a>, stack: &mut Vec<MaybeRef<Object<'a>>>) {
-    stack.extend(dict.entries().map(|(_, value)| value));
+    let kind = dict.get::<Name<'_>>(b"Type");
+    if matches!(
+        kind.as_deref(),
+        Some(b"Font" | b"FontDescriptor" | b"OutputIntent")
+    ) || dict.contains_key(b"Order")
+    {
+        return;
+    }
+    const KEPT: [&[u8]; 8] = [
+        b"M",
+        b"CreationDate",
+        b"ModDate",
+        b"Lang",
+        b"ToUnicode",
+        b"CIDSystemInfo",
+        b"Metadata",
+        b"OutputIntents",
+    ];
+    stack.extend(
+        dict.entries()
+            .filter(|(key, _)| !KEPT.contains(&key.as_ref()))
+            .map(|(_, value)| value),
+    );
 }
 
 /// Whether a stream may hold text as it's stored: not content drawn
@@ -129,10 +155,16 @@ fn holds_text(dict: &Dict<'_>) -> bool {
 }
 
 /// Whether a stream's data mentions a term, read as a text string and as
-/// UTF-8. One that doesn't decode can't be read by viewers either.
+/// UTF-8. Data the strict reader refuses (filter chains, LZW, past its
+/// limit) is decoded as viewers do; one that doesn't decode at all counts
+/// as mentioning one, as part of it may still be read.
 fn stream_says(stream: &Stream<'_>, terms: &[String]) -> bool {
-    super::page::strict(stream).is_ok_and(|data| {
-        let text = String::from_utf8_lossy(&data).to_lowercase();
-        terms.iter().any(|t| text.contains(t.as_str())) || says_in(&data, terms)
-    })
+    let Some(data) = super::page::strict(stream)
+        .ok()
+        .or_else(|| stream.decoded().ok())
+    else {
+        return true;
+    };
+    let text = String::from_utf8_lossy(&data).to_lowercase();
+    terms.iter().any(|t| text.contains(t.as_str())) || says_in(&data, terms)
 }
