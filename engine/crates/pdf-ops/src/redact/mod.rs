@@ -1225,6 +1225,7 @@ const TEXT_KEYS: &[&[u8]] = &[
     b"RC",
     b"V",
     b"DV",
+    b"RV",
     b"Opt",
     b"NM",
     b"OverlayText",

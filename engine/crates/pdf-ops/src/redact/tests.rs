@@ -2834,3 +2834,57 @@ fn removes_a_signature_whose_certificate_names_a_term() {
     let out = redact(&files(pdf), &redaction).unwrap();
     assert!(!contains(&out, b"4a616e6520446f65") && !contains(&out, b"Jane Doe"));
 }
+
+#[test]
+fn searches_attached_files_and_rich_values_but_not_tables_or_configurations() {
+    let terms = ["doe"];
+    let areas = [area(0.0, 0.0, 1.0, 1.0)];
+    let redaction = Redaction {
+        terms: &terms,
+        ..plain(&areas)
+    };
+    let pdf = |catalog: &str, page: &str, objects: &[&str]| {
+        let mut all = vec![
+            format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R {page} >>"
+            ),
+            stream(""),
+        ];
+        all.extend(objects.iter().map(|o| o.to_string()));
+        build(&all.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    let run = |file: Vec<u8>| redact(&files(file), &redaction);
+    // An attached file without its optional /Type.
+    let untyped = pdf(
+        "/Names << /EmbeddedFiles << /Names [(a.txt) 5 0 R] >> >>",
+        "",
+        &[
+            "<< /Type /Filespec /F (a.txt) /EF << /F 6 0 R >> >>",
+            "<< /Length 17 >>\nstream\nNotes on Jane Doe\nendstream",
+        ],
+    );
+    assert_eq!(run(untyped), Err(Error::TermsLeft));
+    // A rich text value names a term: the field goes.
+    let rich = pdf(
+        "/AcroForm << /Fields [5 0 R] >>",
+        "/Annots [5 0 R]",
+        &[
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (f) /V (x) /RV 6 0 R /Rect [150 10 190 30] >>",
+            "<< /Length 18 >>\nstream\n<p>Jane Doe</p>   \nendstream",
+        ],
+    );
+    let out = run(rich).unwrap();
+    assert!(!contains(&out, b"Jane Doe"));
+    // Kept by design: a palette, a layer configuration, a style.
+    let kept = pdf(
+        "/OCProperties << /OCGs [5 0 R] /D << /Name (Doe review) /ON [5 0 R] >> >>",
+        "/Resources << /ColorSpace << /C1 [/Indexed /DeviceRGB 1 (doe...)] >> >> /Annots [6 0 R]",
+        &[
+            "<< /Type /OCG /Name (Layer one) >>",
+            "<< /Type /Annot /Subtype /FreeText /Rect [150 150 190 170] /DA (/Doe 12 Tf) /Contents (Kept) >>",
+        ],
+    );
+    assert!(run(kept).is_ok());
+}

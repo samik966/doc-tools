@@ -46,16 +46,18 @@ pub(super) fn terms_left(out: &Source, terms: &[String]) -> bool {
         return false;
     }
     let xref = out.xref();
-    let mut seen: HashSet<ObjectIdentifier> = HashSet::new();
+    // By object and whether it's read as text: one reached both ways is
+    // read both ways.
+    let mut seen: HashSet<(ObjectIdentifier, bool)> = HashSet::new();
     // Pages' content: cut by area, not by term.
     for page in out.pages().iter() {
         match page.raw().get_raw::<Object<'_>>(b"Contents") {
             Some(MaybeRef::Ref(r)) => {
-                seen.insert(r.into());
+                seen.insert((r.into(), false));
             }
             Some(MaybeRef::NotRef(Object::Array(items))) => {
                 seen.extend(items.raw_iter().filter_map(|item| match item {
-                    MaybeRef::Ref(r) => Some(ObjectIdentifier::from(r)),
+                    MaybeRef::Ref(r) => Some((ObjectIdentifier::from(r), false)),
                     MaybeRef::NotRef(_) => None,
                 }));
             }
@@ -69,7 +71,7 @@ pub(super) fn terms_left(out: &Source, terms: &[String]) -> bool {
     while let Some((item, text)) = stack.pop() {
         let object = match item {
             MaybeRef::Ref(r) => {
-                if !seen.insert(r.into()) {
+                if !seen.insert((r.into(), text)) {
                     continue;
                 }
                 if seen.len() > MAX_REACHED {
@@ -88,15 +90,21 @@ pub(super) fn terms_left(out: &Source, terms: &[String]) -> bool {
                     return true;
                 }
             }
+            // Colour spaces: an indexed one's table is binary.
+            Object::Array(items)
+                if matches!(
+                    items.raw_iter().next(),
+                    Some(MaybeRef::NotRef(Object::Name(n))) if n.as_ref() == b"Indexed"
+                ) => {}
             Object::Array(items) => stack.extend(items.raw_iter().map(|item| (item, text))),
-            Object::Dict(dict) => push_values(&dict, &mut stack),
+            Object::Dict(dict) => push_values(&dict, text, &mut stack),
             Object::Stream(stream) => {
                 let dict = stream.dict();
                 let attached = dict.get::<Name<'_>>(b"Type").as_deref() == Some(b"EmbeddedFile");
                 if (text || attached) && stream_says(&stream, terms) {
                     return true;
                 }
-                push_values(dict, &mut stack);
+                push_values(dict, false, &mut stack);
             }
             _ => {}
         }
@@ -106,18 +114,28 @@ pub(super) fn terms_left(out: &Source, terms: &[String]) -> bool {
 
 /// Pushes a dictionary's values, but for those redaction keeps by design
 /// whatever they say: fonts and their encodings, dates, language tags,
-/// XMP metadata left on pictures, forms and fonts, output intents and
-/// layer configurations (ADR 0032), which `clean` couldn't remove either.
-fn push_values<'a>(dict: &Dict<'a>, stack: &mut Vec<Item<'a>>) {
+/// XMP metadata left on pictures, forms and fonts, output intents,
+/// layer configurations, appearance styles and checksums (ADR 0032),
+/// which `clean` couldn't remove either. In a dictionary read as text
+/// (attached files under `/EF`), every value is.
+fn push_values<'a>(dict: &Dict<'a>, text: bool, stack: &mut Vec<Item<'a>>) {
     let kind = dict.get::<Name<'_>>(b"Type");
     if matches!(
         kind.as_deref(),
         Some(b"Font" | b"FontDescriptor" | b"OutputIntent")
-    ) || dict.contains_key(b"Order")
-    {
+    ) {
         return;
     }
-    const KEPT: [&[u8]; 8] = [
+    // Optional content properties: only the groups, whose names are
+    // renamed; not the configurations (`/D`, `/Configs`).
+    if dict.contains_key(b"OCGs") && dict.contains_key(b"D") {
+        stack.extend(dict.get_raw::<Object<'_>>(b"OCGs").map(|v| (v, false)));
+        return;
+    }
+    const KEPT: [&[u8]; 11] = [
+        b"DA",
+        b"DS",
+        b"CheckSum",
         b"M",
         b"CreationDate",
         b"ModDate",
@@ -130,8 +148,11 @@ fn push_values<'a>(dict: &Dict<'a>, stack: &mut Vec<Item<'a>>) {
     stack.extend(
         dict.entries()
             .filter(|(key, _)| !KEPT.contains(&key.as_ref()))
-            // Scripts and rich text, as streams.
-            .map(|(key, value)| (value, matches!(key.as_ref(), b"JS" | b"RC"))),
+            // Attached files, scripts and rich text, as streams.
+            .map(|(key, value)| {
+                let read = text || matches!(key.as_ref(), b"EF" | b"RF" | b"JS" | b"RC" | b"RV");
+                (value, read)
+            }),
     );
 }
 
