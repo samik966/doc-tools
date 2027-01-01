@@ -1266,15 +1266,21 @@ fn value_mentions(value: &Object<'_>, terms: &[String], depth: usize) -> bool {
         Object::Array(items) if depth < 2 => items
             .filter_iter::<Object<'_>>()
             .any(|item| value_mentions(&item, terms, depth + 1)),
-        // A signature's signer and the text beside it (12.8.1).
-        Object::Dict(sig) if depth < 2 => {
-            [b"Name".as_slice(), b"Reason", b"Location", b"ContactInfo"]
-                .iter()
-                .any(|k| {
-                    sig.get::<Object<'_>>(k)
-                        .is_some_and(|v| value_mentions(&v, terms, depth + 1))
-                })
-        }
+        // A signature's signer, the text beside it and its certificates,
+        // which name the signer too (12.8.1).
+        Object::Dict(sig) if depth < 2 => [
+            b"Name".as_slice(),
+            b"Reason",
+            b"Location",
+            b"ContactInfo",
+            b"Contents",
+            b"Cert",
+        ]
+        .iter()
+        .any(|k| {
+            sig.get::<Object<'_>>(k)
+                .is_some_and(|v| value_mentions(&v, terms, depth + 1))
+        }),
         _ => false,
     }
 }

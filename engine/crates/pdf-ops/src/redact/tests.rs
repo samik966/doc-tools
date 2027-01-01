@@ -2800,4 +2800,35 @@ fn searches_streams_viewers_decode_and_not_what_redaction_keeps() {
     assert_eq!(redact(&files(chained), &redaction), Err(Error::TermsLeft));
     let out = redact(&files(kept), &redaction).unwrap();
     assert!(contains(&out, b"(Doe)") && contains(&out, b"2024doe"));
+    // Binary data (here a picture's shared JBIG2 data) isn't read as text.
+    let binary = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /XObject << /Im1 5 0 R >> >> >>",
+        &stream("q 10 0 0 10 150 150 cm /Im1 Do Q"),
+        "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /DecodeParms << /JBIG2Globals 6 0 R >> /Length 1 >>\nstream\n\x00\nendstream",
+        "<< /Length 8 >>\nstream\n\x01\x02doe\x03\x04\x05\nendstream",
+    ]);
+    assert!(redact(&files(binary), &redaction).is_ok());
+}
+
+#[test]
+fn removes_a_signature_whose_certificate_names_a_term() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /SigFlags 3 >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [5 0 R] >>",
+        &stream(""),
+        "<< /Type /Annot /Subtype /Widget /FT /Sig /T (sig) /Rect [150 10 190 30] /V 6 0 R >>",
+        // DER bytes around the signer's name, as in a certificate.
+        "<< /Type /Sig /Filter /Adobe.PPKLite /Contents <3082010a0c084a616e6520446f653082> >>",
+    ]);
+    let terms = ["jane doe"];
+    let areas = [area(0.0, 0.0, 1.0, 1.0)];
+    let redaction = Redaction {
+        terms: &terms,
+        ..plain(&areas)
+    };
+    let out = redact(&files(pdf), &redaction).unwrap();
+    assert!(!contains(&out, b"4a616e6520446f65") && !contains(&out, b"Jane Doe"));
 }

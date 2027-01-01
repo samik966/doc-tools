@@ -5,6 +5,9 @@ use super::page::{Area, Redactor, IDENTITY};
 use super::{contents, says_in, MAX_REACHED};
 use crate::input::trailer;
 use hayro_syntax::object::{Dict, MaybeRef, Name, Object, ObjectIdentifier, Stream};
+
+/// An object to search, and whether, as a stream, it holds text.
+type Item<'a> = (MaybeRef<Object<'a>>, bool);
 use hayro_syntax::Pdf as Source;
 use std::collections::HashSet;
 
@@ -34,8 +37,9 @@ pub(super) fn pages_left(out: &Source, marked: &[(usize, &[Area])]) -> Vec<usize
 /// Whether a search term (lower case) is left in `out` outside the
 /// pages' content: in a string of any object a reader reaches from the
 /// catalog or the document information, or in a stream holding text
-/// (XMP metadata, scripts, attached files). Content streams, forms,
-/// pictures and fonts hold no text strings a term would match as is.
+/// (attached files, scripts, rich text). Other streams are read for
+/// the objects they name only: their data may be binary, where a short
+/// term would turn up by chance.
 /// Past [`MAX_REACHED`] objects the file can't be told clean.
 pub(super) fn terms_left(out: &Source, terms: &[String]) -> bool {
     if terms.is_empty() {
@@ -58,11 +62,11 @@ pub(super) fn terms_left(out: &Source, terms: &[String]) -> bool {
             _ => {}
         }
     }
-    let mut stack: Vec<MaybeRef<Object<'_>>> = vec![MaybeRef::Ref(xref.root_id().into())];
+    let mut stack: Vec<Item<'_>> = vec![(MaybeRef::Ref(xref.root_id().into()), false)];
     if let Some(info) = trailer(out).and_then(|t| t.get_raw::<Object<'_>>(b"Info")) {
-        stack.push(info);
+        stack.push((info, false));
     }
-    while let Some(item) = stack.pop() {
+    while let Some((item, text)) = stack.pop() {
         let object = match item {
             MaybeRef::Ref(r) => {
                 if !seen.insert(r.into()) {
@@ -84,11 +88,12 @@ pub(super) fn terms_left(out: &Source, terms: &[String]) -> bool {
                     return true;
                 }
             }
-            Object::Array(items) => stack.extend(items.raw_iter()),
+            Object::Array(items) => stack.extend(items.raw_iter().map(|item| (item, text))),
             Object::Dict(dict) => push_values(&dict, &mut stack),
             Object::Stream(stream) => {
                 let dict = stream.dict();
-                if holds_text(dict) && stream_says(&stream, terms) {
+                let attached = dict.get::<Name<'_>>(b"Type").as_deref() == Some(b"EmbeddedFile");
+                if (text || attached) && stream_says(&stream, terms) {
                     return true;
                 }
                 push_values(dict, &mut stack);
@@ -103,7 +108,7 @@ pub(super) fn terms_left(out: &Source, terms: &[String]) -> bool {
 /// whatever they say: fonts and their encodings, dates, language tags,
 /// XMP metadata left on pictures, forms and fonts, output intents and
 /// layer configurations (ADR 0032), which `clean` couldn't remove either.
-fn push_values<'a>(dict: &Dict<'a>, stack: &mut Vec<MaybeRef<Object<'a>>>) {
+fn push_values<'a>(dict: &Dict<'a>, stack: &mut Vec<Item<'a>>) {
     let kind = dict.get::<Name<'_>>(b"Type");
     if matches!(
         kind.as_deref(),
@@ -125,44 +130,17 @@ fn push_values<'a>(dict: &Dict<'a>, stack: &mut Vec<MaybeRef<Object<'a>>>) {
     stack.extend(
         dict.entries()
             .filter(|(key, _)| !KEPT.contains(&key.as_ref()))
-            .map(|(_, value)| value),
+            // Scripts and rich text, as streams.
+            .map(|(key, value)| (value, matches!(key.as_ref(), b"JS" | b"RC"))),
     );
-}
-
-/// Whether a stream may hold text as it's stored: not content drawn
-/// (forms, patterns), pictures, fonts, colour profiles, functions or
-/// object streams, whose objects are read one by one.
-fn holds_text(dict: &Dict<'_>) -> bool {
-    let subtype = dict.get::<Name<'_>>(b"Subtype");
-    let kind = dict.get::<Name<'_>>(b"Type");
-    let drawn = matches!(
-        subtype.as_deref(),
-        Some(b"Image" | b"Form" | b"PS" | b"Type1C" | b"CIDFontType0C" | b"OpenType")
-    );
-    let packed = matches!(kind.as_deref(), Some(b"ObjStm" | b"XRef" | b"Pattern"));
-    let binary = [
-        b"Length1".as_slice(),
-        b"Length2",
-        b"Length3",
-        b"N",
-        b"FunctionType",
-        b"ShadingType",
-        b"PatternType",
-    ]
-    .iter()
-    .any(|k| dict.contains_key(k));
-    !(drawn || packed || binary)
 }
 
 /// Whether a stream's data mentions a term, read as a text string and as
-/// UTF-8. Data the strict reader refuses (filter chains, LZW, past its
-/// limit) is decoded as viewers do; one that doesn't decode at all counts
-/// as mentioning one, as part of it may still be read.
+/// UTF-8. One the strict reader refuses (filter chains, LZW, past its
+/// limit) counts as mentioning one: viewers may still read it, and
+/// decoding it without a limit could take any amount of memory.
 fn stream_says(stream: &Stream<'_>, terms: &[String]) -> bool {
-    let Some(data) = super::page::strict(stream)
-        .ok()
-        .or_else(|| stream.decoded().ok())
-    else {
+    let Ok(data) = super::page::strict(stream) else {
         return true;
     };
     let text = String::from_utf8_lossy(&data).to_lowercase();
