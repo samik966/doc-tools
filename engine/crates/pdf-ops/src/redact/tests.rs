@@ -1,6 +1,8 @@
 use super::*;
 use crate::test_util::{build, build_with_trailer, fixture, outline, qpdf_check, stream, words};
 
+mod fuzz;
+
 /// A 200 × 200 page drawing `content`, with font `/F1` (every character
 /// 500 units wide, so 5 points at size 10) and `resources` added; extra
 /// objects are numbered from 6.
@@ -2063,7 +2065,9 @@ fn compares_names_drawn_and_replaced_quickly() {
         &plain(&[area(SECRET[0], SECRET[1], SECRET[2], SECRET[3])]),
     )
     .unwrap();
-    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+    // About 8 s unoptimised, with the read-back check: comparing names
+    // pairwise would take minutes.
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
 }
 
 #[test]
@@ -2654,4 +2658,233 @@ fn cuts_text_and_flattens_drawings_placed_past_single_precision() {
             assert_eq!(flattened, [0]);
         }
     }
+}
+
+#[test]
+fn checks_text_left_under_areas_and_not_boxes_or_pictures() {
+    // SECRET's area, in the page's user space.
+    let under: [[f32; 4]; 1] = [[50.0, 95.0, 90.0, 112.0]];
+    let check = |content: &str| {
+        let out = hayro_syntax::Pdf::new(page(content)).unwrap();
+        super::check::pages_left(&out, &[(0, under.as_slice())])
+    };
+    assert_eq!(check(LINE), [0]);
+    let boxes = "q 0 0 0 rg 50 95 40 17 re f Q";
+    assert!(check(&format!("BT /F1 10 Tf 20 20 Td (Public) Tj ET {boxes}")).is_empty());
+    let picture = format!("q 200 0 0 200 0 0 cm BI /W 1 /H 1 /BPC 8 /CS /G ID \x00 EI Q {boxes}");
+    assert!(check(&picture).is_empty());
+}
+
+#[test]
+fn leaves_out_unknown_entries_and_fails_a_redaction_leaving_a_term() {
+    let pdf = |catalog: &str| {
+        build(&[
+            &format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+            &stream(""),
+            "<< /Type /Filespec /F (a.txt) /EF << /F 6 0 R >> >>",
+            "<< /Type /EmbeddedFile /Length 17 >>\nstream\nNotes on Jane Doe\nendstream",
+        ])
+    };
+    let attached = pdf("/Names << /EmbeddedFiles << /Names [(a.txt) 5 0 R] >> >>");
+    let unknown = pdf("/Unknown (Jane Doe's copy)");
+    // An entry no reader knows inside one that's kept.
+    let inside = pdf("/ViewerPreferences << /Unknown (Jane Doe's copy) >>");
+    let terms = ["doe"];
+    let areas = [area(0.0, 0.0, 1.0, 1.0)];
+    let redaction = Redaction {
+        terms: &terms,
+        ..plain(&areas)
+    };
+    let clean = Redaction {
+        clean: true,
+        ..redaction
+    };
+    assert_eq!(
+        redact(&files(attached.clone()), &redaction),
+        Err(Error::TermsLeft)
+    );
+    // Cleaning takes attached files; catalog entries no reader knows
+    // always go, but not those inside entries that stay.
+    assert!(redact(&files(attached), &clean).is_ok());
+    let out = redact(&files(unknown), &redaction).unwrap();
+    assert!(!contains(&out, b"Doe"));
+    assert_eq!(redact(&files(inside), &clean), Err(Error::TermsLeft));
+}
+
+#[test]
+fn copies_only_the_catalog_and_page_entries_readers_know() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /PageMode /UseOutlines /Private (catalog) >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Tabs /R /Private (page) >>",
+        &stream(""),
+    ]);
+    let out = run(pdf, &[area(0.0, 0.0, 1.0, 1.0)]);
+    assert!(contains(&out, b"/UseOutlines") && contains(&out, b"/Tabs"));
+    assert!(!contains(&out, b"/Private"));
+}
+
+#[test]
+fn copies_only_the_annotation_and_field_entries_readers_know() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [5 0 R << /Subtype /Square /Rect [10 10 20 20] /Private (direct) >> 7 0 R] >>",
+        &stream(""),
+        "<< /Type /Annot /Subtype /Text /Rect [150 150 160 160] /Contents (Kept note) /PieceInfo << /App << /Data (indirect) >> >> >>",
+        "<< /FT /Tx /T (name) /V (Kept value) /Kids [7 0 R] /Private (field) >>",
+        "<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [150 10 170 20] /StructParent 3 >>",
+    ]);
+    let out = run(pdf, &[area(0.0, 0.0, 1.0, 1.0)]);
+    assert!(contains(&out, b"Kept note") && contains(&out, b"Kept value"));
+    for gone in [&b"/Private"[..], b"/PieceInfo", b"/StructParent"] {
+        assert!(!contains(&out, gone), "{}", String::from_utf8_lossy(gone));
+    }
+}
+
+#[test]
+fn asks_for_a_picture_of_paths_built_inside_text() {
+    // Poppler draws the text where the path ends, at (50, 50).
+    let pdf = page("BT /F1 10 Tf 10 10 m 50 50 l S (Public Secret Public) Tj ET");
+    let over = [area(60.0, 140.0, 40.0, 12.0)];
+    assert_eq!(pages_to_flatten(&files(pdf), &over).unwrap(), [0]);
+}
+
+#[test]
+fn asks_for_a_picture_of_text_and_forms_drawn_where_viewers_differ() {
+    let over = [area(10.0, 10.0, 180.0, 180.0)];
+    let outside = page("BT /F1 10 Tf 20 100 Td (Public) Tj ET (Secret) '");
+    assert_eq!(pages_to_flatten(&files(outside), &over).unwrap(), [0]);
+    let data = "BT /F1 10 Tf 30 60 Td (Secret) Tj ET";
+    let form = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 5 0 R >> >> /Length {} >>\nstream\n{data}\nendstream",
+        data.len()
+    );
+    let inside = page_with("BT /Fm1 Do ET", "/XObject << /Fm1 6 0 R >>", "", &[&form]);
+    assert_eq!(pages_to_flatten(&files(inside), &over).unwrap(), [0]);
+    let short = page("BT /F1 10 Tf 12 TL 20 100 Td 1 (Public) \" (Secret) Tj ET");
+    assert_eq!(pages_to_flatten(&files(short), &over).unwrap(), [0]);
+}
+
+#[test]
+fn searches_streams_viewers_decode_and_not_what_redaction_keeps() {
+    // An attachment behind a filter chain the content reader refuses.
+    let packed = miniz_oxide::deflate::compress_to_vec_zlib(b"Notes on Jane Doe", 6);
+    let hex: String = packed.iter().map(|b| format!("{b:02x}")).collect();
+    let chained = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [(a.txt) 5 0 R] >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+        &stream(""),
+        "<< /Type /Filespec /F (a.txt) /EF << /F 6 0 R >> >>",
+        &format!(
+            "<< /Type /EmbeddedFile /Filter [/ASCIIHexDecode /FlateDecode] /Length {} >>\nstream\n{hex}>\nendstream",
+            hex.len() + 1
+        ),
+    ]);
+    // Fonts, dates and language tags stay whatever they say.
+    let kept = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /Lang (doe-DE) >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F9 5 0 R >> >> /Annots [6 0 R] >>",
+        &stream(""),
+        "<< /Type /Font /Subtype /Type0 /BaseFont /Doe /Encoding /Identity-H /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Doe /CIDSystemInfo << /Registry (Doe) /Ordering (Identity) /Supplement 0 >> >>] >>",
+        "<< /Type /Annot /Subtype /Square /Rect [150 150 160 160] /M (D:2024doe) >>",
+    ]);
+    let terms = ["doe"];
+    let areas = [area(0.0, 0.0, 1.0, 1.0)];
+    let redaction = Redaction {
+        terms: &terms,
+        ..plain(&areas)
+    };
+    assert_eq!(redact(&files(chained), &redaction), Err(Error::TermsLeft));
+    let out = redact(&files(kept), &redaction).unwrap();
+    assert!(contains(&out, b"(Doe)") && contains(&out, b"2024doe"));
+    // Binary data (here a picture's shared JBIG2 data) isn't read as text.
+    let binary = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /XObject << /Im1 5 0 R >> >> >>",
+        &stream("q 10 0 0 10 150 150 cm /Im1 Do Q"),
+        "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /DecodeParms << /JBIG2Globals 6 0 R >> /Length 1 >>\nstream\n\x00\nendstream",
+        "<< /Length 8 >>\nstream\n\x01\x02doe\x03\x04\x05\nendstream",
+    ]);
+    assert!(redact(&files(binary), &redaction).is_ok());
+}
+
+#[test]
+fn removes_a_signature_whose_certificate_names_a_term() {
+    let pdf = build(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /SigFlags 3 >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Annots [5 0 R] >>",
+        &stream(""),
+        "<< /Type /Annot /Subtype /Widget /FT /Sig /T (sig) /Rect [150 10 190 30] /V 6 0 R >>",
+        // DER bytes around the signer's name, as in a certificate.
+        "<< /Type /Sig /Filter /Adobe.PPKLite /Contents <3082010a0c084a616e6520446f653082> >>",
+    ]);
+    let terms = ["jane doe"];
+    let areas = [area(0.0, 0.0, 1.0, 1.0)];
+    let redaction = Redaction {
+        terms: &terms,
+        ..plain(&areas)
+    };
+    let out = redact(&files(pdf), &redaction).unwrap();
+    assert!(!contains(&out, b"4a616e6520446f65") && !contains(&out, b"Jane Doe"));
+}
+
+#[test]
+fn searches_attached_files_and_rich_values_but_not_tables_or_configurations() {
+    let terms = ["doe"];
+    let areas = [area(0.0, 0.0, 1.0, 1.0)];
+    let redaction = Redaction {
+        terms: &terms,
+        ..plain(&areas)
+    };
+    let pdf = |catalog: &str, page: &str, objects: &[&str]| {
+        let mut all = vec![
+            format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>"),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R {page} >>"
+            ),
+            stream(""),
+        ];
+        all.extend(objects.iter().map(|o| o.to_string()));
+        build(&all.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    let run = |file: Vec<u8>| redact(&files(file), &redaction);
+    // An attached file without its optional /Type.
+    let untyped = pdf(
+        "/Names << /EmbeddedFiles << /Names [(a.txt) 5 0 R] >> >>",
+        "",
+        &[
+            "<< /Type /Filespec /F (a.txt) /EF << /F 6 0 R >> >>",
+            "<< /Length 17 >>\nstream\nNotes on Jane Doe\nendstream",
+        ],
+    );
+    assert_eq!(run(untyped), Err(Error::TermsLeft));
+    // A rich text value names a term: the field goes.
+    let rich = pdf(
+        "/AcroForm << /Fields [5 0 R] >>",
+        "/Annots [5 0 R]",
+        &[
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (f) /V (x) /RV 6 0 R /Rect [150 10 190 30] >>",
+            "<< /Length 18 >>\nstream\n<p>Jane Doe</p>   \nendstream",
+        ],
+    );
+    let out = run(rich).unwrap();
+    assert!(!contains(&out, b"Jane Doe"));
+    // Kept by design: a palette, a layer configuration, a style.
+    let kept = pdf(
+        "/OCProperties << /OCGs [5 0 R] /D << /Name (Doe review) /ON [5 0 R] >> >>",
+        "/Resources << /ColorSpace << /C1 [/Indexed /DeviceRGB 1 (doe...)] >> >> /Annots [6 0 R]",
+        &[
+            "<< /Type /OCG /Name (Layer one) >>",
+            "<< /Type /Annot /Subtype /FreeText /Rect [150 150 190 170] /DA (/Doe 12 Tf) /Contents (Kept) >>",
+        ],
+    );
+    assert!(run(kept).is_ok());
 }

@@ -237,6 +237,9 @@ enum Piece {
 
 pub(super) struct Redactor<'a> {
     areas: &'a [Area],
+    /// Reads for text alone, as a redacted page is checked: drawings and
+    /// pictures under the areas (the boxes, a page's picture) stay.
+    text_only: bool,
     /// Fonts read, by where their dictionary lies: a direct one shares
     /// the id of the object holding it.
     fonts: HashMap<(usize, usize), Rc<Metrics>>,
@@ -293,6 +296,7 @@ impl<'a> Redactor<'a> {
     pub(super) fn new(areas: &'a [Area]) -> Self {
         Self {
             areas,
+            text_only: false,
             fonts: HashMap::new(),
             forms: Vec::new(),
             work: MAX_WORK,
@@ -302,6 +306,14 @@ impl<'a> Redactor<'a> {
             held: 0,
             read: 0,
             copied: 0,
+        }
+    }
+
+    /// A reader for text alone: see [`Redactor::text_only`].
+    pub(super) fn checking(areas: &'a [Area]) -> Self {
+        Self {
+            text_only: true,
+            ..Self::new(areas)
         }
     }
 
@@ -554,7 +566,18 @@ impl<'a> Redactor<'a> {
                     tm = tlm;
                     lost = None;
                 }
+                // Text is shown inside text objects (9.4): viewers place
+                // text shown outside one in ways that differ.
+                b"Tj" | b"TJ" | b"'" | b"\"" if !in_text && !self.areas.is_empty() => {
+                    return Err(Flatten);
+                }
                 b"Tj" | b"TJ" | b"'" | b"\"" => {
+                    // With too few operands, some viewers skip it, others
+                    // still move to the next line.
+                    let needed = if op.name == b"\"" { 3 } else { 1 };
+                    if op.operands.len() < needed && !self.areas.is_empty() {
+                        return Err(Flatten);
+                    }
                     let mut prefix = Vec::new();
                     if op.name != b"Tj" && op.name != b"TJ" {
                         if op.name == b"\"" {
@@ -584,6 +607,13 @@ impl<'a> Redactor<'a> {
                         run.replace(op.span.start, op.span.end, &prefix)?;
                         run.cut = true;
                     }
+                }
+                // Paths aren't built inside text objects (8.2): some viewers
+                // then move the text to the path's current point.
+                b"m" | b"l" | b"c" | b"v" | b"y" | b"re" | b"h"
+                    if in_text && !self.areas.is_empty() =>
+                {
+                    return Err(Flatten);
                 }
                 b"m" | b"l" | b"c" | b"v" | b"y" | b"re" => {
                     // Their last operands, as viewers read them; with too
@@ -644,6 +674,12 @@ impl<'a> Redactor<'a> {
                         self.graphics_state(resources, name, &mut state);
                     }
                 }
+                // XObjects, inline images and shadings aren't drawn inside
+                // text objects (8.2): viewers that draw one there differ on
+                // what it shows.
+                b"Do" | b"ID" | b"sh" if in_text && !self.areas.is_empty() => {
+                    return Err(Flatten);
+                }
                 b"Do" => {
                     if let Some(Operand::Name(name)) = op.operands.last() {
                         if let Some(new) = self.x_object(
@@ -669,7 +705,9 @@ impl<'a> Redactor<'a> {
                 b"ID" => {
                     // Where its data ends was guessed: what follows may
                     // have been read as part of it.
-                    if !op.sure || self.meets_any(&quad(state.ctm, [0.0, 0.0, 1.0, 1.0])) {
+                    let under =
+                        !self.text_only && self.meets_any(&quad(state.ctm, [0.0, 0.0, 1.0, 1.0]));
+                    if !op.sure || under {
                         return Err(Flatten);
                     }
                 }
@@ -923,7 +961,7 @@ impl<'a> Redactor<'a> {
     /// stays though it meets them; none when it doesn't meet them.
     /// Patterns, whose cells may hold anything, can't be cut.
     fn drops(&self, paint: &[u8], b: [f32; 4], state: &State) -> Result<Option<bool>, Flatten> {
-        if paint == b"n" {
+        if paint == b"n" || self.text_only {
             return Ok(None);
         }
         if !b.iter().all(|v| v.is_finite()) {
@@ -1003,7 +1041,7 @@ impl<'a> Redactor<'a> {
         }
         match dict.get::<Name<'_>>(b"Subtype").as_deref() {
             Some(b"Image") => {
-                if self.meets_any(&quad(state.ctm, [0.0, 0.0, 1.0, 1.0])) {
+                if !self.text_only && self.meets_any(&quad(state.ctm, [0.0, 0.0, 1.0, 1.0])) {
                     return Err(Flatten);
                 }
                 Ok(None)

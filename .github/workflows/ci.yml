@@ -42,6 +42,10 @@ jobs:
       - run: cargo clippy -p png-reduce -p image-wasm --all-targets -- -D warnings
       - run: cargo clippy -p pdf-font -p text-shape -p shape-wasm --all-targets -- -D warnings
       - run: cargo test -p pdf-ops -p pdf-wasm
+      # A longer run of the redaction fuzz test (ADR 0032).
+      - run: cargo test -p pdf-ops redact::tests::fuzz
+        env:
+          REDACT_FUZZ_CASES: "5000"
       - run: cargo test -p pdf-render -p render-wasm
       - run: cargo test -p typeset -p docx -p docx-wasm
       - run: cargo test -p pdf-docx -p pdf-docx-wasm

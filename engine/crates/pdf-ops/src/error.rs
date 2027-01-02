@@ -26,6 +26,9 @@ pub enum Error {
     UnsupportedText,
     /// The document has no form fields to fill.
     NoForm,
+    /// A search term is still in a redacted file outside its pages'
+    /// content, as in an attached file.
+    TermsLeft,
     /// The caller's arguments don't fit together (a bug, not a user mistake).
     BadRequest,
 }
@@ -45,6 +48,7 @@ impl Error {
             Self::InvalidImage { .. } => "invalid_image",
             Self::UnsupportedText => "unsupported_text",
             Self::NoForm => "no_form",
+            Self::TermsLeft => "terms_left",
             Self::BadRequest => "bad_request",
         }
     }
@@ -84,6 +88,10 @@ impl fmt::Display for Error {
                 "The text has characters the bundled fonts can't show."
             ),
             Self::NoForm => write!(f, "This PDF has no form fields to fill."),
+            Self::TermsLeft => write!(
+                f,
+                "A search word is still in the file outside its pages, for example in an attached file, so it wasn't saved. Turn on removing hidden content and try again; if it's on already, the word is somewhere this tool can't remove it from."
+            ),
             Self::BadRequest => write!(f, "Something went wrong. Reload the page and try again."),
             Self::PageOutOfRange { page, count } => write!(
                 f,

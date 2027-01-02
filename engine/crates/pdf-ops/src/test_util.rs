@@ -229,6 +229,16 @@ pub fn zlib_stored(data: &[u8]) -> Vec<u8> {
 /// its left and top in points. `None` locally when poppler is missing;
 /// fails in CI.
 pub fn words(pdf: &[u8], page: usize) -> Option<Vec<(String, f32, f32)>> {
+    Some(
+        word_boxes(pdf, page)?
+            .into_iter()
+            .map(|(text, [x0, y0, ..])| (text, x0, y0))
+            .collect(),
+    )
+}
+
+/// As [`words`], each with its box: left, top, right and bottom.
+pub fn word_boxes(pdf: &[u8], page: usize) -> Option<Vec<(String, [f32; 4])>> {
     let dir = std::env::temp_dir().join(format!("pdf-ops-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join(format!("{}.pdf", COUNTER.fetch_add(1, Ordering::Relaxed)));
@@ -265,7 +275,11 @@ pub fn words(pdf: &[u8], page: usize) -> Option<Vec<(String, f32, f32)>> {
                     .replace("&amp;", "&")
                     .replace("&lt;", "<")
                     .replace("&gt;", ">");
-                (text, attr(tag, "xMin"), attr(tag, "yMin"))
+                let side = |name| attr(tag, name);
+                (
+                    text,
+                    [side("xMin"), side("yMin"), side("xMax"), side("yMax")],
+                )
             })
             .collect(),
     )
